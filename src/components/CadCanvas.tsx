@@ -2995,32 +2995,32 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
   return (
     <div
       className={`relative flex-1 flex flex-col overflow-hidden select-none ${
-        darkCanvas ? 'bg-[#10151C]' : 'bg-[#F8FAFC]'
+        darkCanvas ? 'bg-[#111317]' : 'bg-[#F8F9FB]'
       }`}
     >
       {/* Read-only Reference Notice when viewing A-01 inside Stage 2 */}
       {isReadOnlyDesignOriginal && !floatingActionContext && (
         <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 pointer-events-none">
           <div
-            className={`pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs ${
+            className={`pointer-events-auto h-8 flex items-center gap-2 px-2.5 rounded-lg border text-xs backdrop-blur-md ${
               darkCanvas
-                ? 'bg-slate-900/95 border-slate-700/80 text-slate-300 shadow-lg'
-                : 'bg-white/95 border-slate-200 text-slate-700 shadow-sm'
+                ? 'bg-[#181B20]/90 border-white/10 text-slate-300 shadow-sm'
+                : 'bg-white/95 border-slate-200/90 text-slate-700 shadow-xs'
             }`}
           >
             <Lock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-            <span className="whitespace-nowrap">A-01 原始结构（只读对照）</span>
+            <span className="whitespace-nowrap">A-01 只读</span>
             {onGoToBaselineStage && (
               <button
                 type="button"
                 onClick={onGoToBaselineStage}
-                className={`px-2 py-0.5 rounded font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                className={`px-2 py-0.5 rounded text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
                   darkCanvas
-                    ? 'bg-slate-800 hover:bg-slate-700 text-blue-300'
-                    : 'bg-slate-100 hover:bg-slate-200 text-blue-700'
+                    ? 'bg-white/10 hover:bg-white/15 text-blue-300'
+                    : 'bg-slate-100 hover:bg-slate-200 text-blue-600'
                 }`}
               >
-                去「1 户型校对」编辑
+                去底图编辑
               </button>
             )}
           </div>
@@ -3031,29 +3031,26 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
       {floatingActionContext && (
         <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 pointer-events-none">
           <div
-            className={`pointer-events-auto flex items-center gap-1 px-2 py-1 rounded-lg border text-xs ${
+            className={`pointer-events-auto h-8 flex items-center gap-0.5 px-1.5 rounded-lg border text-xs backdrop-blur-md ${
               darkCanvas
-                ? 'bg-slate-900/95 border-slate-700/80 text-slate-200 shadow-lg'
-                : 'bg-white/95 border-slate-200 text-slate-700 shadow-sm'
+                ? 'bg-[#181B20]/92 border-white/10 text-slate-200 shadow-md'
+                : 'bg-white/95 border-slate-200/90 text-slate-700 shadow-sm'
             }`}
           >
-            <span className="px-1.5 font-medium whitespace-nowrap">{floatingActionContext.label}</span>
-            {(floatingActionContext.canRotate ||
-              floatingActionContext.canDuplicate ||
-              floatingActionContext.canFlip ||
-              floatingActionContext.canDelete) && (
-              <span
-                aria-hidden="true"
-                className={`h-3.5 w-px mx-0.5 ${darkCanvas ? 'bg-slate-700' : 'bg-slate-200'}`}
-              />
-            )}
+            <span className="px-2 text-[11px] font-medium font-mono tabular-nums whitespace-nowrap max-w-[200px] truncate">
+              {floatingActionContext.label}
+            </span>
+            <span
+              aria-hidden="true"
+              className={`h-3.5 w-px mx-0.5 ${darkCanvas ? 'bg-white/10' : 'bg-slate-200'}`}
+            />
             {floatingActionContext.canRotate && (
               <button
                 type="button"
                 onClick={onRotateSelectedFurniture}
-                title="顺时针旋转 90° (R)"
-                className={`px-2 py-1 rounded-md flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
-                  darkCanvas ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
+                title="旋转 90° (R)"
+                className={`h-6 px-1.5 rounded flex items-center gap-1 text-[11px] whitespace-nowrap cursor-pointer transition-colors ${
+                  darkCanvas ? 'hover:bg-white/10 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
                 }`}
               >
                 <RotateCw className="w-3.5 h-3.5" />
@@ -3072,9 +3069,9 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                         ? onDuplicateSelectedLuminaire
                         : onDuplicateSelectedFurniture
                 }
-                title="复制当前对象"
-                className={`px-2 py-1 rounded-md flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
-                  darkCanvas ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
+                title="复制"
+                className={`h-6 px-1.5 rounded flex items-center gap-1 text-[11px] whitespace-nowrap cursor-pointer transition-colors ${
+                  darkCanvas ? 'hover:bg-white/10 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
                 }`}
               >
                 <Copy className="w-3.5 h-3.5" />
@@ -3085,13 +3082,30 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
               <button
                 type="button"
                 onClick={onFlipSelectedOpening}
-                title="切换门扇开启方向"
-                className={`px-2 py-1 rounded-md flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
-                  darkCanvas ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
+                title="翻转开向"
+                className={`h-6 px-1.5 rounded flex items-center gap-1 text-[11px] whitespace-nowrap cursor-pointer transition-colors ${
+                  darkCanvas ? 'hover:bg-white/10 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
                 }`}
               >
                 <FlipHorizontal2 className="w-3.5 h-3.5" />
-                翻转开向
+                翻转
+              </button>
+            )}
+            {onToggleRightPanel && (
+              <button
+                type="button"
+                onClick={onToggleRightPanel}
+                title={rightPanelOpen ? '收起属性 (])' : '编辑属性 (])'}
+                className={`h-6 px-1.5 rounded flex items-center gap-1 text-[11px] whitespace-nowrap cursor-pointer transition-colors ${
+                  rightPanelOpen
+                    ? 'bg-blue-600 text-white'
+                    : darkCanvas
+                      ? 'hover:bg-white/10 text-slate-200'
+                      : 'hover:bg-slate-100 text-slate-700'
+                }`}
+              >
+                <PanelRight className="w-3.5 h-3.5" />
+                属性
               </button>
             )}
             {floatingActionContext.canDelete && (
@@ -3099,101 +3113,28 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                 type="button"
                 onClick={onDeleteSelectedEntity}
                 title="删除 (Delete)"
-                className={`px-2 py-1 rounded-md flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+                className={`w-6 h-6 rounded flex items-center justify-center cursor-pointer transition-colors ${
                   darkCanvas
-                    ? 'hover:bg-red-950/70 text-red-400'
+                    ? 'hover:bg-red-500/20 text-red-400'
                     : 'hover:bg-red-50 text-red-600'
                 }`}
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                删除
               </button>
             )}
           </div>
         </div>
       )}
 
-      {/* Left & Right Sidebar Edge Collapse/Expand Tabs */}
-      {onToggleLeftPanel && (
-        <button
-          type="button"
-          onClick={onToggleLeftPanel}
-          title={leftPanelOpen ? '收起左侧工作栏 ([)' : '展开左侧工作栏 ([)'}
-          aria-label={leftPanelOpen ? '收起左侧工作栏' : '展开左侧工作栏'}
-          className={`absolute left-0 top-1/2 -translate-y-1/2 z-20 w-5 h-12 flex items-center justify-center rounded-r-md border border-l-0 transition-colors cursor-pointer ${
-            darkCanvas
-              ? 'bg-slate-900/90 border-slate-700/80 text-slate-300 hover:bg-slate-800 hover:text-white'
-              : 'bg-white/95 border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 shadow-xs'
-          }`}
-        >
-          {leftPanelOpen ? <ChevronLeft className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-        </button>
-      )}
-      {onToggleRightPanel && (
-        <button
-          type="button"
-          onClick={onToggleRightPanel}
-          title={rightPanelOpen ? '收起右侧属性栏 (])' : '展开右侧属性栏 (])'}
-          aria-label={rightPanelOpen ? '收起右侧属性栏' : '展开右侧属性栏'}
-          className={`absolute right-0 top-1/2 -translate-y-1/2 z-20 w-5 h-12 flex items-center justify-center rounded-l-md border border-r-0 transition-colors cursor-pointer ${
-            darkCanvas
-              ? 'bg-slate-900/90 border-slate-700/80 text-slate-300 hover:bg-slate-800 hover:text-white'
-              : 'bg-white/95 border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 shadow-xs'
-          }`}
-        >
-          {rightPanelOpen ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronLeft className="w-3.5 h-3.5" />}
-        </button>
-      )}
-
-      {/* Floating Top-Right Viewport Controls (No redundant inner menu bar) */}
-      <div className="absolute top-3 right-3 z-10 flex items-center justify-end pointer-events-none">
+      {/* Floating Top-Right Compact Viewport & Inspector Controls */}
+      <div className="absolute top-3 right-3 z-20 flex items-center justify-end pointer-events-none">
         <div
-          className={`pointer-events-auto flex items-center gap-1 p-1 rounded-lg border ${
+          className={`pointer-events-auto h-9 flex items-center gap-0.5 px-1 rounded-lg border backdrop-blur-md ${
             darkCanvas
-              ? 'bg-slate-900/90 border-slate-700/80 text-slate-300'
-              : 'bg-white/95 border-slate-200 text-slate-600 shadow-xs'
+              ? 'bg-[#181B20]/90 border-white/10 text-slate-300 shadow-sm'
+              : 'bg-white/95 border-slate-200/90 text-slate-600 shadow-xs'
           }`}
         >
-          {(onToggleLeftPanel || onToggleRightPanel) && (
-            <>
-              {onToggleLeftPanel && (
-                <button
-                  type="button"
-                  onClick={onToggleLeftPanel}
-                  title={leftPanelOpen ? '收起左侧工作栏 ([)' : '展开左侧工作栏 ([)'}
-                  className={`p-1.5 rounded-md cursor-pointer transition-colors ${
-                    leftPanelOpen
-                      ? darkCanvas
-                        ? 'bg-slate-800 text-white'
-                        : 'bg-slate-200 text-slate-900'
-                      : 'hover:bg-slate-800/30'
-                  }`}
-                >
-                  <PanelLeft className="w-3.5 h-3.5" />
-                </button>
-              )}
-              {onToggleRightPanel && (
-                <button
-                  type="button"
-                  onClick={onToggleRightPanel}
-                  title={rightPanelOpen ? '收起右侧属性栏 (])' : '展开右侧属性栏 (])'}
-                  className={`p-1.5 rounded-md cursor-pointer transition-colors ${
-                    rightPanelOpen
-                      ? darkCanvas
-                        ? 'bg-slate-800 text-white'
-                        : 'bg-slate-200 text-slate-900'
-                      : 'hover:bg-slate-800/30'
-                  }`}
-                >
-                  <PanelRight className="w-3.5 h-3.5" />
-                </button>
-              )}
-              <span
-                aria-hidden="true"
-                className={`h-3.5 w-px mx-0.5 ${darkCanvas ? 'bg-slate-700' : 'bg-slate-200'}`}
-              />
-            </>
-          )}
           {!isQuad && (
             <>
               <button
@@ -3201,7 +3142,9 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                 onClick={onUndo}
                 disabled={!canUndo}
                 title="撤销 (Ctrl+Z)"
-                className="p-1.5 rounded-md hover:bg-slate-800/30 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer ${
+                  darkCanvas ? 'hover:bg-white/10 hover:text-white' : 'hover:bg-slate-100 hover:text-slate-900'
+                }`}
               >
                 <Undo2 className="w-3.5 h-3.5" />
               </button>
@@ -3210,13 +3153,15 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                 onClick={onRedo}
                 disabled={!canRedo}
                 title="重做 (Ctrl+Shift+Z)"
-                className="p-1.5 rounded-md hover:bg-slate-800/30 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer ${
+                  darkCanvas ? 'hover:bg-white/10 hover:text-white' : 'hover:bg-slate-100 hover:text-slate-900'
+                }`}
               >
                 <Redo2 className="w-3.5 h-3.5" />
               </button>
               <span
                 aria-hidden="true"
-                className={`h-3.5 w-px mx-0.5 ${darkCanvas ? 'bg-slate-700' : 'bg-slate-200'}`}
+                className={`h-4 w-px mx-0.5 ${darkCanvas ? 'bg-white/10' : 'bg-slate-200'}`}
               />
             </>
           )}
@@ -3224,17 +3169,17 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
             <button
               type="button"
               onClick={() => setShowOverlay((v) => !v)}
-              title="叠图核对原始位图"
-              className={`px-2.5 py-1.5 text-xs font-medium rounded-md flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+              title="叠图核对原图"
+              className={`h-7 px-2 text-[11px] font-medium rounded-md flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
                 showOverlay
                   ? 'bg-blue-600 text-white'
                   : darkCanvas
-                    ? 'hover:bg-slate-800 hover:text-white'
+                    ? 'hover:bg-white/10 hover:text-white'
                     : 'hover:bg-slate-100 hover:text-slate-900'
               }`}
             >
               <Eye className="w-3.5 h-3.5" />
-              原图叠核
+              叠核
             </button>
           )}
           {overlayBitmapUrl && showOverlay && (
@@ -3246,55 +3191,97 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
               value={overlayOpacity}
               onChange={(e) => setOverlayOpacity(Number(e.target.value))}
               aria-label="原图透明度"
-              className="w-16 mx-1 accent-blue-600"
+              className="w-14 mx-1 accent-blue-600"
             />
           )}
           <button
             type="button"
             onClick={() => setShowGrid((g) => !g)}
-            title="切换 1000mm 模数网格"
-            className={`p-1.5 rounded-md cursor-pointer transition-colors ${
+            title="1000mm 网格"
+            className={`w-7 h-7 rounded-md flex items-center justify-center cursor-pointer transition-colors ${
               showGrid
                 ? darkCanvas
-                  ? 'bg-slate-800 text-white'
-                  : 'bg-slate-200 text-slate-900'
-                : 'hover:opacity-80'
+                  ? 'bg-white/12 text-white'
+                  : 'bg-slate-100 text-slate-900'
+                : darkCanvas
+                  ? 'hover:bg-white/10'
+                  : 'hover:bg-slate-100'
             }`}
           >
             <Grid3X3 className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.min(5, Number((z * 1.2).toFixed(2))))}
-            title="放大"
-            className="p-1.5 rounded-md hover:bg-slate-800/30 cursor-pointer"
-          >
-            <ZoomIn className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
             onClick={() => setZoom((z) => Math.max(0.35, Number((z * 0.83).toFixed(2))))}
             title="缩小"
-            className="p-1.5 rounded-md hover:bg-slate-800/30 cursor-pointer"
+            className={`w-7 h-7 rounded-md flex items-center justify-center cursor-pointer transition-colors ${
+              darkCanvas ? 'hover:bg-white/10 hover:text-white' : 'hover:bg-slate-100 hover:text-slate-900'
+            }`}
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={resetViewport}
+            title="重置缩放适配全图"
+            className={`h-7 px-1.5 rounded-md text-[11px] font-mono tabular-nums cursor-pointer transition-colors ${
+              darkCanvas ? 'hover:bg-white/10 hover:text-white' : 'hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(5, Number((z * 1.2).toFixed(2))))}
+            title="放大"
+            className={`w-7 h-7 rounded-md flex items-center justify-center cursor-pointer transition-colors ${
+              darkCanvas ? 'hover:bg-white/10 hover:text-white' : 'hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={resetViewport}
             title="适配全图"
-            className="p-1.5 rounded-md hover:bg-slate-800/30 cursor-pointer"
+            className={`w-7 h-7 rounded-md flex items-center justify-center cursor-pointer transition-colors ${
+              darkCanvas ? 'hover:bg-white/10 hover:text-white' : 'hover:bg-slate-100 hover:text-slate-900'
+            }`}
           >
             <Maximize2 className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={() => setDarkCanvas((d) => !d)}
-            title={darkCanvas ? '切换施工白图底色' : '切换 CAD 模型空间深色底'}
-            className="p-1.5 rounded-md hover:bg-slate-800/30 cursor-pointer"
+            title={darkCanvas ? '切换白图底色' : '切换深色底图'}
+            className={`w-7 h-7 rounded-md flex items-center justify-center cursor-pointer transition-colors ${
+              darkCanvas ? 'hover:bg-white/10 hover:text-white' : 'hover:bg-slate-100 hover:text-slate-900'
+            }`}
           >
             {darkCanvas ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
           </button>
+          {onToggleRightPanel && (
+            <>
+              <span
+                aria-hidden="true"
+                className={`h-4 w-px mx-0.5 ${darkCanvas ? 'bg-white/10' : 'bg-slate-200'}`}
+              />
+              <button
+                type="button"
+                onClick={onToggleRightPanel}
+                title={rightPanelOpen ? '收起属性抽屉 (])' : '展开属性抽屉 (])'}
+                className={`w-7 h-7 rounded-md flex items-center justify-center cursor-pointer transition-colors ${
+                  rightPanelOpen
+                    ? 'bg-blue-600 text-white'
+                    : darkCanvas
+                      ? 'hover:bg-white/10 hover:text-white'
+                      : 'hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <PanelRight className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -3331,7 +3318,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
             <path
               d="M 1000 0 L 0 0 0 1000"
               fill="none"
-              stroke={darkCanvas ? 'rgba(148,163,184,0.09)' : 'rgba(15,23,42,0.07)'}
+              stroke={darkCanvas ? 'rgba(148,163,184,0.08)' : 'rgba(15,23,42,0.06)'}
               strokeWidth="14"
             />
           </pattern>
@@ -3385,44 +3372,42 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
         </g>
       </svg>
 
-      {/* Clean Empty Canvas State when no floorplan has been parsed or drawn */}
+      {/* Minimal Empty Canvas Prompt */}
       {base.walls.length === 0 && (
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
           <div
-            className={`px-6 py-4 rounded-xl border text-center max-w-sm ${
+            className={`px-5 py-3 rounded-lg border text-center ${
               darkCanvas
-                ? 'bg-slate-900/90 border-slate-700/80 text-slate-300'
-                : 'bg-white/95 border-slate-200 text-slate-700'
+                ? 'bg-[#181B20]/90 border-white/10 text-slate-300'
+                : 'bg-white/95 border-slate-200/90 text-slate-700'
             }`}
           >
-            <div className="text-sm font-semibold">画布暂无户型结构数据</div>
-            <p className="text-xs opacity-75 mt-1.5 leading-relaxed">
-              请在左侧上传黑白 CAD 原始户型图执行 AI 识别，或直接使用「正交绘墙」绘制基准户型。
-            </p>
+            <div className="text-xs font-semibold">暂无户型底图</div>
+            <div className="text-[11px] opacity-65 mt-1">从左侧导入底图、载入样板或正交绘墙</div>
           </div>
         </div>
       )}
 
-      {/* Interactive Construction Drawing Sheet Switcher in Stage 2 (A-01 ~ A-08) */}
+      {/* Single-Baseline Bottom-Center Drawing Sheet Switcher (A-01 ~ A-08) */}
       {!isQuad && designSheet && onSelectDesignSheet && activeProposal && (
-        <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-10 pointer-events-none max-w-[calc(100%-24px)]">
+        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 pointer-events-none max-w-[calc(100%-340px)]">
           <div
-            className={`pointer-events-auto flex items-center gap-1 p-1 rounded-lg border text-xs overflow-x-auto ${
+            className={`pointer-events-auto h-8 flex items-center gap-0.5 px-1 rounded-lg border text-[11px] overflow-x-auto backdrop-blur-md ${
               darkCanvas
-                ? 'bg-slate-900/95 border-slate-700/80 text-slate-300 shadow-lg'
-                : 'bg-white/95 border-slate-200 text-slate-600 shadow-sm'
+                ? 'bg-[#181B20]/92 border-white/10 text-slate-300 shadow-md'
+                : 'bg-white/95 border-slate-200/90 text-slate-600 shadow-sm'
             }`}
           >
             {(
               [
-                { id: 'original', label: 'A-01 原始结构', downstream: false, readOnly: true },
-                { id: 'demolition', label: 'A-02 墙体拆除', downstream: false, readOnly: false },
-                { id: 'construction', label: 'A-03 新建墙体', downstream: false, readOnly: false },
-                { id: 'layout', label: 'A-04 平面布置', downstream: false, readOnly: false },
-                { id: 'mep', label: 'A-05 水电点位', downstream: true, readOnly: false },
-                { id: 'ceiling', label: 'A-06 天花吊顶', downstream: true, readOnly: false },
-                { id: 'lighting', label: 'A-07 灯位灯控', downstream: true, readOnly: false },
-                { id: 'paving', label: 'A-08 地面铺贴', downstream: true, readOnly: false },
+                { id: 'original', code: 'A-01', label: '原图', full: 'A-01 原始结构（只读）', downstream: false, readOnly: true },
+                { id: 'demolition', code: 'A-02', label: '拆墙', full: 'A-02 墙体拆除', downstream: false, readOnly: false },
+                { id: 'construction', code: 'A-03', label: '新建', full: 'A-03 新建墙体', downstream: false, readOnly: false },
+                { id: 'layout', code: 'A-04', label: '布置', full: 'A-04 平面布置', downstream: false, readOnly: false },
+                { id: 'mep', code: 'A-05', label: '水电', full: 'A-05 水电点位', downstream: true, readOnly: false },
+                { id: 'ceiling', code: 'A-06', label: '吊顶', full: 'A-06 天花吊顶', downstream: true, readOnly: false },
+                { id: 'lighting', code: 'A-07', label: '灯控', full: 'A-07 灯位灯控', downstream: true, readOnly: false },
+                { id: 'paving', code: 'A-08', label: '铺贴', full: 'A-08 地面铺贴', downstream: true, readOnly: false },
               ] as const
             ).map((tab) => {
               const active = designSheet === tab.id;
@@ -3434,34 +3419,35 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                   type="button"
                   onClick={() => onSelectDesignSheet(tab.id)}
                   title={
-                    tab.readOnly
-                      ? '只读对照（如需修改承重墙或原始结构，请返回「1 户型校对」）'
-                      : clashCnt > 0
-                        ? `${tab.label}：发现 ${clashCnt} 处跨专业碰撞`
-                        : showStaleDot
-                          ? '上游平面已变更，建议同步深化图（已锁定修改将自动保留）'
-                          : tab.label
+                    clashCnt > 0
+                      ? `${tab.full} · ${clashCnt} 处冲突`
+                      : showStaleDot
+                        ? `${tab.full} · 待同步`
+                        : tab.full
                   }
-                  className={`px-2 py-1.5 rounded-md font-medium whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1 shrink-0 ${
+                  className={`h-6 px-2 rounded-md font-medium whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1 shrink-0 ${
                     active
                       ? 'bg-blue-600 text-white'
                       : tab.readOnly
                         ? darkCanvas
-                          ? 'hover:bg-slate-800 text-slate-400'
-                          : 'hover:bg-slate-100 text-slate-500'
+                          ? 'hover:bg-white/10 text-slate-400'
+                          : 'hover:bg-slate-100 text-slate-400'
                         : darkCanvas
-                          ? 'hover:bg-slate-800 text-slate-300'
+                          ? 'hover:bg-white/10 text-slate-300'
                           : 'hover:bg-slate-100 text-slate-700'
                   }`}
                 >
-                  {tab.readOnly && <Lock className="w-3 h-3 opacity-80 shrink-0" />}
+                  {tab.readOnly && <Lock className="w-2.5 h-2.5 opacity-75 shrink-0" />}
+                  <span className="font-mono text-[10px] opacity-75">{tab.code}</span>
                   <span>{tab.label}</span>
                   {clashCnt > 0 ? (
                     <span
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                        active ? 'bg-red-200' : 'bg-red-500'
+                      className={`text-[10px] font-mono tabular-nums font-semibold ${
+                        active ? 'text-red-200' : 'text-red-500'
                       }`}
-                    />
+                    >
+                      {clashCnt}
+                    </span>
                   ) : showStaleDot ? (
                     <span
                       className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -3476,20 +3462,20 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
               <>
                 <span
                   aria-hidden="true"
-                  className={`h-4 w-px mx-0.5 shrink-0 ${darkCanvas ? 'bg-slate-700' : 'bg-slate-200'}`}
+                  className={`h-3.5 w-px mx-0.5 shrink-0 ${darkCanvas ? 'bg-white/10' : 'bg-slate-200'}`}
                 />
                 <button
                   type="button"
                   onClick={() => onSyncConstructionPlans(true)}
-                  title="上游 A-01~A-04 墙体或家具已变更，点击一键同步 A-05~A-08（自动保留已锁定的手动修改）"
-                  className={`px-2 py-1.5 rounded-md font-medium whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1 border shrink-0 ${
+                  title="同步 A-05~A-08（保留手动锁定）"
+                  className={`h-6 px-2 rounded-md font-medium whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1 shrink-0 ${
                     darkCanvas
-                      ? 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border-amber-500/40'
-                      : 'bg-amber-50 text-amber-800 hover:bg-amber-100 border-amber-300'
+                      ? 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+                      : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
                   }`}
                 >
                   <RefreshCw className="w-3 h-3" />
-                  同步更新
+                  同步
                 </button>
               </>
             )}
@@ -3497,68 +3483,63 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
         </div>
       )}
 
-      {/* Quiet Bottom-Left View & Coordinate Readout */}
+      {/* Quiet Bottom-Left Precision Readout */}
       <div
-        className={`absolute bottom-3 left-3 px-3 py-1.5 rounded-md border text-xs font-mono tabular-nums flex items-center gap-2.5 pointer-events-none ${
+        className={`absolute bottom-3 left-3 h-8 px-2.5 rounded-lg border text-[11px] font-mono tabular-nums flex items-center gap-2 pointer-events-none backdrop-blur-md ${
           darkCanvas
-            ? 'bg-slate-900/90 border-slate-700/80 text-slate-300'
-            : 'bg-white/95 border-slate-200 text-slate-600'
+            ? 'bg-[#181B20]/90 border-white/10 text-slate-300'
+            : 'bg-white/95 border-slate-200/90 text-slate-600'
         }`}
       >
-        <span className="font-sans font-medium">{currentViewLabel}</span>
-        <span aria-hidden="true" className="opacity-35">·</span>
-        <span>X: {cursorWorld[0]}</span>
-        <span aria-hidden="true" className="opacity-35">/</span>
-        <span>Y: {cursorWorld[1]} mm</span>
-        <span aria-hidden="true" className="opacity-35">·</span>
-        <span>{Math.round(zoom * 100)}%</span>
-        <span aria-hidden="true" className="opacity-35">·</span>
-        <span>套内 {document.meta.usable_area_m2} m²</span>
+        <span>
+          {cursorWorld[0]}, {cursorWorld[1]} mm
+        </span>
+        <span aria-hidden="true" className="opacity-30">·</span>
+        <span>{document.meta.usable_area_m2} m²</span>
       </div>
 
-      {/* Unobtrusive Bottom-Right Contextual Hint & Collapsible Shortcut Cheat-Sheet */}
+      {/* Bottom-Right Active Tool Micro-Hint & Shortcut Popover */}
       <div
         ref={shortcutsRef}
-        className="absolute bottom-3 right-3 z-20 flex flex-col items-end gap-2 pointer-events-none"
+        className="absolute bottom-3 right-3 z-20 flex flex-col items-end gap-1.5 pointer-events-none"
       >
         {showShortcuts && (
           <div
-            className={`pointer-events-auto w-64 rounded-lg border p-3 text-xs shadow-lg ${
+            className={`pointer-events-auto w-60 rounded-lg border p-3 text-xs shadow-lg backdrop-blur-md ${
               darkCanvas
-                ? 'bg-slate-900/95 border-slate-700/80 text-slate-200'
-                : 'bg-white/95 border-slate-200 text-slate-700'
+                ? 'bg-[#181B20]/95 border-white/10 text-slate-200'
+                : 'bg-white/95 border-slate-200/90 text-slate-700'
             }`}
           >
             <div className="flex items-center justify-between pb-2 mb-2 border-b border-current/10">
-              <span className="font-semibold">画布操作与快捷键</span>
+              <span className="font-semibold">快捷键</span>
               <button
                 type="button"
                 onClick={() => setShowShortcuts(false)}
-                aria-label="关闭快捷键面板"
+                aria-label="关闭"
                 className="p-0.5 rounded hover:bg-slate-500/20 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 text-[11px]">
               {(
                 [
-                  ['拖动画布平移', '空格 + 左键'],
-                  ['缩放视图', '鼠标滚轮'],
-                  ['家具贴墙吸附', '左键拖拽'],
-                  ['顺时针旋转 90°', 'R'],
-                  ['方向键微调', '↑↓←→ / Shift'],
-                  ['删除选中对象', 'Del'],
-                  ['撤销 / 重做', 'Ctrl+Z / Ctrl+Shift+Z'],
-                  ['收起/展开左右栏', '[  /  ]'],
+                  ['平移画布', 'Space + 拖拽'],
+                  ['缩放视图', '滚轮'],
+                  ['旋转 90°', 'R'],
+                  ['微调位置', '↑↓←→ / Shift'],
+                  ['删除对象', 'Del'],
+                  ['撤销 / 重做', 'Ctrl+Z / Shift+Z'],
+                  ['左 / 右抽屉', '[  /  ]'],
                 ] as const
               ).map(([label, keys]) => (
                 <div key={label} className="flex items-center justify-between gap-2">
                   <span className={darkCanvas ? 'text-slate-400' : 'text-slate-500'}>{label}</span>
                   <kbd
-                    className={`px-1.5 py-0.5 rounded border font-mono text-[11px] whitespace-nowrap ${
+                    className={`px-1.5 py-0.5 rounded border font-mono text-[10px] whitespace-nowrap ${
                       darkCanvas
-                        ? 'bg-slate-800 border-slate-700 text-slate-200'
+                        ? 'bg-white/5 border-white/10 text-slate-200'
                         : 'bg-slate-100 border-slate-200 text-slate-700'
                     }`}
                   >
@@ -3574,46 +3555,46 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
           {(() => {
             const activeHint =
               isSpacePressed || isPanning
-                ? '平移中：空格 + 左键拖动'
+                ? '平移中'
                 : isQuad
                   ? null
                   : activeTool === 'toggle_load'
-                    ? '点击墙体切换承重属性 · Esc 退出'
+                    ? '点墙切承重 · Esc'
                     : activeTool === 'draw_wall'
                       ? draftWallStart
-                        ? '点击终点完成绘墙 · Esc 取消'
-                        : '点击起点绘墙 · Esc 退出'
+                        ? '点终点完成 · Esc'
+                        : '点起点绘墙 · Esc'
                       : activeTool === 'add_mep'
-                        ? '点击放置排污立管 · Esc 退出'
+                        ? '点击放立管 · Esc'
                         : activeTool === 'toggle_demolish'
-                          ? '点击非承重墙切换拆改 · Esc 退出'
+                          ? '点墙切拆改 · Esc'
                           : activeTool === 'draw_new_wall'
                             ? draftWallStart
-                              ? '点击终点完成隔墙 · Esc 取消'
-                              : '点击起点绘制隔墙 · Esc 退出'
+                              ? '点终点完成 · Esc'
+                              : '点起点绘墙 · Esc'
                             : activeTool === 'place_furniture'
-                              ? '左键放置 · R 旋转 · Esc 退出'
+                              ? '点击放置 · R 旋转 · Esc'
                               : activeTool === 'add_door'
-                                ? `点击非承重墙开${newDoorType === 'sliding_door' ? '推拉门' : '平开门'} · Esc 退出`
+                                ? `${newDoorType === 'sliding_door' ? '推拉门' : '平开门'} · 点墙开洞`
                                 : activeTool === 'place_mep_point'
-                                  ? `点击墙面放置「${MEP_POINT_META[pendingMepKind].label}」· Esc 退出`
+                                  ? `${MEP_POINT_META[pendingMepKind].label} · 点击落点`
                                   : activeTool === 'place_hvac_vent'
-                                    ? `点击画布放置「${HVAC_VENT_META[pendingHvacKind].label}」· Esc 退出`
+                                    ? `${HVAC_VENT_META[pendingHvacKind].label} · 点击落位`
                                     : activeTool === 'place_luminaire'
-                                      ? `点击画布放置「${LUMINAIRE_META[pendingLuminaireKind].label}」· Esc 退出`
+                                      ? `${LUMINAIRE_META[pendingLuminaireKind].label} · 点击布置`
                                       : null;
 
             if (!activeHint) return null;
             return (
               <div
-                className={`px-2.5 py-1.5 rounded-md border text-xs pointer-events-none transition-colors ${
+                className={`h-8 px-2.5 rounded-lg border text-[11px] flex items-center pointer-events-none backdrop-blur-md ${
                   isSpacePressed || isPanning
                     ? darkCanvas
-                      ? 'bg-blue-950/90 border-blue-500/60 text-blue-200'
-                      : 'bg-blue-50 border-blue-300 text-blue-700'
+                      ? 'bg-blue-950/90 border-blue-500/50 text-blue-200'
+                      : 'bg-blue-50 border-blue-200 text-blue-700'
                     : darkCanvas
-                      ? 'bg-slate-900/90 border-slate-700/80 text-slate-300'
-                      : 'bg-white/95 border-slate-200 text-slate-600 shadow-xs'
+                      ? 'bg-[#181B20]/90 border-white/10 text-slate-300'
+                      : 'bg-white/95 border-slate-200/90 text-slate-600'
                 }`}
               >
                 {activeHint}
@@ -3624,18 +3605,18 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
           <button
             type="button"
             onClick={() => setShowShortcuts((v) => !v)}
-            title="查看画布操作与快捷键"
-            aria-label="查看画布操作与快捷键"
+            title="快捷键"
+            aria-label="快捷键"
             aria-expanded={showShortcuts}
-            className={`pointer-events-auto p-1.5 rounded-md border transition-colors cursor-pointer ${
+            className={`pointer-events-auto w-8 h-8 rounded-lg border flex items-center justify-center transition-colors cursor-pointer backdrop-blur-md ${
               showShortcuts
                 ? 'bg-blue-600 border-blue-600 text-white'
                 : darkCanvas
-                  ? 'bg-slate-900/90 border-slate-700/80 text-slate-400 hover:text-white hover:bg-slate-800'
-                  : 'bg-white/95 border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 shadow-xs'
+                  ? 'bg-[#181B20]/90 border-white/10 text-slate-400 hover:text-white hover:bg-white/10'
+                  : 'bg-white/95 border-slate-200/90 text-slate-500 hover:text-slate-900 hover:bg-slate-100'
             }`}
           >
-            <Keyboard className="w-4 h-4" />
+            <Keyboard className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>

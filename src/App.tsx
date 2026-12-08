@@ -603,14 +603,6 @@ export default function App() {
     [doc, activeProposal, effectiveBoqSettings, boqUnitPriceOverrides]
   );
 
-  const allProposalBoqReports = useMemo(
-    () =>
-      doc.design_proposals.map((p) =>
-        calculateBimBoq(doc, p, effectiveBoqSettings, boqUnitPriceOverrides)
-      ),
-    [doc, effectiveBoqSettings, boqUnitPriceOverrides]
-  );
-
   const handleUpdateBoqSettings = useCallback(
     (patch: Partial<BoqCalculationSettings>) => {
       setBoqSettings((prev) => ({ ...prev, ...patch }));
@@ -2289,22 +2281,22 @@ export default function App() {
   };
 
   const handleDownloadBoqExcel = useCallback(() => {
-    if (doc.base_structure.walls.length === 0) {
-      showToast('请先载入或解析户型底图，再导出 Excel 工程算量表');
+    if (doc.base_structure.walls.length === 0 || !activeProposal) {
+      showToast('请先在「2. AI 方案」的方案比选中选定一套方案，再导出 Excel 工程算量表');
       return;
     }
-    exportBoqToExcel(boqReport, allProposalBoqReports);
-    showToast('已导出多工作表 Excel 预算底表 (.xlsx)，含实时计算公式');
-  }, [doc.base_structure.walls.length, boqReport, allProposalBoqReports, showToast]);
+    exportBoqToExcel(boqReport);
+    showToast(`已导出「${activeProposal.proposal_name}」Excel 预算底表 (.xlsx)`);
+  }, [doc.base_structure.walls.length, activeProposal, boqReport, showToast]);
 
   const handleDownloadBoqCsv = useCallback(() => {
-    if (doc.base_structure.walls.length === 0) {
-      showToast('请先载入或解析户型底图，再导出 CSV 工程量明细');
+    if (doc.base_structure.walls.length === 0 || !activeProposal) {
+      showToast('请先在「2. AI 方案」的方案比选中选定一套方案，再导出 CSV 工程量明细');
       return;
     }
     exportBoqToCsv(boqReport);
-    showToast('已导出工程量明细 CSV 文件');
-  }, [doc.base_structure.walls.length, boqReport, showToast]);
+    showToast(`已导出「${activeProposal.proposal_name}」工程量明细 CSV`);
+  }, [doc.base_structure.walls.length, activeProposal, boqReport, showToast]);
 
   const navItems: { id: WorkflowStage; label: string }[] = [
     { id: 'base', label: '1. 户型底图' },
@@ -2448,8 +2440,7 @@ export default function App() {
             onUpdateBoqSettings={handleUpdateBoqSettings}
             boqCustomPriceCount={Object.keys(boqUnitPriceOverrides).length}
             onResetBoqPrices={handleResetBoqPrices}
-            onDownloadBoqExcel={handleDownloadBoqExcel}
-            onDownloadBoqCsv={handleDownloadBoqCsv}
+            onGoToDesignStage={() => handleStageChange('design')}
             dxfOptions={dxfOptions}
             onDxfOptionsChange={setDxfOptions}
             showQuadPreview={showQuadPreview}
@@ -2463,23 +2454,18 @@ export default function App() {
         {stage === 'boq' ? (
           <BoqWorkspace
             hasFloorplan={doc.base_structure.walls.length > 0}
+            hasActiveProposal={Boolean(activeProposal)}
             report={boqReport}
-            allProposalReports={allProposalBoqReports}
-            activeProposalId={activeProposal?.proposal_id || null}
             unitPriceOverrides={boqUnitPriceOverrides}
             isConstructionStale={isConstructionStale}
             hasDeepConstructionPlans={Boolean(
               activeProposal?.paving_plan && activeProposal?.ceiling_plan
             )}
-            onSelectProposal={(id) => {
-              setActiveProposalId(id);
-              setSelectedEntity(null);
-            }}
             onUpdateUnitPrice={handleUpdateBoqUnitPrice}
             onSyncConstructionPlans={() => handleSyncConstructionPlans(true, 'all')}
-            onDownloadExcel={handleDownloadBoqExcel}
             onDownloadCsv={handleDownloadBoqCsv}
             onGoToBaseStage={() => handleStageChange('base')}
+            onGoToDesignStage={() => handleStageChange('design')}
             onLoadSample88={DEV_FIXTURES_ENABLED ? () => handleLoadSample88(true) : undefined}
           />
         ) : (

@@ -1,5 +1,15 @@
-import React from 'react';
-import { Lock, Plus, RotateCw, Sparkles, Trash2, Unlock } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  ChevronDown,
+  ChevronRight,
+  Lock,
+  Plus,
+  RotateCw,
+  Sparkles,
+  Trash2,
+  Unlock,
+  X,
+} from 'lucide-react';
 import {
   HVAC_VENT_META,
   LUMINAIRE_META,
@@ -33,6 +43,8 @@ import {
 import { CAD_BLOCK_LIBRARY, getBlockDefinition } from '../shared/cadBlocks';
 
 interface RightInspectorProps {
+  isOpen: boolean;
+  onClose: () => void;
   document: BimDocument;
   activeProposal: DesignProposal | null;
   selectedEntity: SelectedEntity;
@@ -70,7 +82,17 @@ interface RightInspectorProps {
 
 const WALL_THICKNESS_OPTIONS = [100, 120, 180, 200, 240];
 
+const inputCls =
+  'w-full h-7 px-2 text-xs font-mono tabular-nums bg-slate-50/70 border border-slate-200 rounded-md text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600 disabled:opacity-50';
+const textInputCls =
+  'w-full h-7 px-2 text-xs bg-slate-50/70 border border-slate-200 rounded-md text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600 disabled:opacity-50';
+const selectCls =
+  'w-full h-7 px-2 text-xs bg-slate-50/70 border border-slate-200 rounded-md text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600 disabled:opacity-50';
+const labelCls = 'block text-[11px] text-slate-500 mb-1';
+
 export const RightInspector: React.FC<RightInspectorProps> = ({
+  isOpen,
+  onClose,
   document,
   activeProposal,
   selectedEntity,
@@ -105,40 +127,69 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onInsertFurnitureBlock,
   onUpdateMeta,
 }) => {
+  const [openSections, setOpenSections] = useState<Record<string, boolean>>({
+    meta: true,
+    rooms: true,
+    ceiling: false,
+    paving: false,
+    blocks: false,
+  });
+
+  if (!isOpen) return null;
+
+  const toggleSection = (key: string) =>
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+
   const base = document.base_structure;
+
+  const renderLockChip = (isManual: boolean, onToggle: () => void) => (
+    <button
+      type="button"
+      onClick={onToggle}
+      title={isManual ? '已锁定（同步保留），点击解锁' : '自动生成，点击锁定'}
+      className={`h-6 px-1.5 text-[10px] font-medium rounded border flex items-center gap-1 cursor-pointer transition-colors ${
+        isManual
+          ? 'border-blue-300 bg-blue-50 text-blue-700'
+          : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+      }`}
+    >
+      {isManual ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+      {isManual ? '已锁' : '自动'}
+    </button>
+  );
 
   const renderWallInspector = (wall: Wall) => {
     const len = Math.round(wallLengthMm(wall.start, wall.end));
     return (
-      <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <div className="text-xs font-mono text-slate-500">{wall.id}</div>
-            <h3 className="text-sm font-semibold text-slate-900">
-              {wall.is_load_bearing ? '承重墙 / 剪力墙' : '非承重轻质隔墙'}
-            </h3>
+      <div className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[10px] font-mono text-slate-400">{wall.id}</div>
+            <div className="text-xs font-semibold text-slate-900">
+              {wall.is_load_bearing ? '承重墙' : '非承重墙'}
+            </div>
           </div>
           {!isBaselineLocked && (
             <button
               type="button"
               onClick={() => onDeleteWall(wall.id)}
-              title="删除该墙体"
-              className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+              title="删除墙体"
+              className="w-6 h-6 flex items-center justify-center text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer"
             >
-              <Trash2 className="w-4 h-4" />
+              <Trash2 className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
 
-        <div className="space-y-3 border-t border-slate-200 pt-3">
+        <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
           <div className="flex items-center justify-between text-xs">
-            <span className="text-slate-500">几何净长</span>
+            <span className="text-slate-500">净长</span>
             <span className="font-mono tabular-nums font-medium text-slate-900">{len} mm</span>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">结构属性红线</label>
-            <div className="grid grid-cols-2 gap-1.5">
+            <label className={labelCls}>结构属性</label>
+            <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 rounded-md">
               <button
                 type="button"
                 disabled={isBaselineLocked}
@@ -150,13 +201,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     thickness: wall.thickness < 180 ? 200 : wall.thickness,
                   })
                 }
-                className={`py-1.5 px-2 text-xs font-medium rounded-md border transition-colors cursor-pointer disabled:opacity-50 ${
-                  wall.is_load_bearing
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                className={`py-1 text-[11px] font-medium rounded transition-colors cursor-pointer disabled:opacity-50 ${
+                  wall.is_load_bearing ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                承重墙（不可拆）
+                承重
               </button>
               <button
                 type="button"
@@ -169,19 +218,17 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     thickness: wall.thickness > 180 ? 120 : wall.thickness,
                   })
                 }
-                className={`py-1.5 px-2 text-xs font-medium rounded-md border transition-colors cursor-pointer disabled:opacity-50 ${
-                  !wall.is_load_bearing
-                    ? 'bg-cyan-700 text-white border-cyan-700'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                className={`py-1 text-[11px] font-medium rounded transition-colors cursor-pointer disabled:opacity-50 ${
+                  !wall.is_load_bearing ? 'bg-blue-600 text-white' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                非承重（可拆）
+                非承重
               </button>
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">墙厚模数（mm）</label>
+            <label className={labelCls}>墙厚 (mm)</label>
             <div className="grid grid-cols-5 gap-1">
               {WALL_THICKNESS_OPTIONS.map((t) => (
                 <button
@@ -189,7 +236,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   type="button"
                   disabled={isBaselineLocked}
                   onClick={() => onUpdateWall({ ...wall, thickness: t })}
-                  className={`py-1.5 text-xs font-mono tabular-nums rounded-md border cursor-pointer disabled:opacity-50 ${
+                  className={`py-1 text-[11px] font-mono tabular-nums rounded border cursor-pointer disabled:opacity-50 ${
                     wall.thickness === t
                       ? 'bg-blue-600 text-white border-blue-600'
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -203,7 +250,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">起点 X (mm)</label>
+              <label className={labelCls}>起点 X</label>
               <input
                 type="number"
                 step={10}
@@ -212,11 +259,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 onChange={(e) =>
                   onUpdateWall({ ...wall, start: [Number(e.target.value) || 0, wall.start[1]] })
                 }
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md disabled:bg-slate-50"
+                className={inputCls}
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">起点 Y (mm)</label>
+              <label className={labelCls}>起点 Y</label>
               <input
                 type="number"
                 step={10}
@@ -225,11 +272,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 onChange={(e) =>
                   onUpdateWall({ ...wall, start: [wall.start[0], Number(e.target.value) || 0] })
                 }
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md disabled:bg-slate-50"
+                className={inputCls}
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">终点 X (mm)</label>
+              <label className={labelCls}>终点 X</label>
               <input
                 type="number"
                 step={10}
@@ -238,11 +285,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 onChange={(e) =>
                   onUpdateWall({ ...wall, end: [Number(e.target.value) || 0, wall.end[1]] })
                 }
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md disabled:bg-slate-50"
+                className={inputCls}
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">终点 Y (mm)</label>
+              <label className={labelCls}>终点 Y</label>
               <input
                 type="number"
                 step={10}
@@ -251,7 +298,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 onChange={(e) =>
                   onUpdateWall({ ...wall, end: [wall.end[0], Number(e.target.value) || 0] })
                 }
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md disabled:bg-slate-50"
+                className={inputCls}
               />
             </div>
           </div>
@@ -261,56 +308,56 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   };
 
   const renderOpeningInspector = (op: Opening) => (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div>
-        <div className="text-xs font-mono text-slate-500">
-          {op.id} · 宿主墙 {op.wall_id}
+        <div className="text-[10px] font-mono text-slate-400">
+          {op.id} · {op.wall_id}
         </div>
-        <h3 className="text-sm font-semibold text-slate-900">门窗洞口参数（CK / CH / LD）</h3>
+        <div className="text-xs font-semibold text-slate-900">门窗洞口</div>
       </div>
 
-      <div className="space-y-3 border-t border-slate-200 pt-3">
+      <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
         <div>
-          <label className="block text-xs text-slate-500 mb-1">洞口类型</label>
+          <label className={labelCls}>类型</label>
           <select
             disabled={isBaselineLocked}
             value={op.type}
             onChange={(e) => onUpdateOpening({ ...op, type: e.target.value as Opening['type'] })}
-            className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white disabled:bg-slate-50"
+            className={selectCls}
           >
-            <option value="window">普通采光窗 (Window)</option>
-            <option value="bay_window">飘窗 / 落地大窗 (Bay Window)</option>
-            <option value="door">室内平开门 (Door)</option>
-            <option value="entry_door">入户防盗门 (Entry Door)</option>
-            <option value="sliding_door">推拉门 (Sliding Door)</option>
+            <option value="window">普通窗</option>
+            <option value="bay_window">飘窗 / 落地窗</option>
+            <option value="door">平开门</option>
+            <option value="entry_door">入户门</option>
+            <option value="sliding_door">推拉门</option>
           </select>
         </div>
 
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="block text-[11px] text-slate-500 mb-1">洞口宽 CK/MK (mm)</label>
+            <label className={labelCls}>洞宽 (mm)</label>
             <input
               type="number"
               step={50}
               disabled={isBaselineLocked}
               value={op.width}
               onChange={(e) => onUpdateOpening({ ...op, width: Number(e.target.value) || 600 })}
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+              className={inputCls}
             />
           </div>
           <div>
-            <label className="block text-[11px] text-slate-500 mb-1">洞口高 CH/MH (mm)</label>
+            <label className={labelCls}>洞高 (mm)</label>
             <input
               type="number"
               step={50}
               disabled={isBaselineLocked}
               value={op.height}
               onChange={(e) => onUpdateOpening({ ...op, height: Number(e.target.value) || 1500 })}
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+              className={inputCls}
             />
           </div>
           <div>
-            <label className="block text-[11px] text-slate-500 mb-1">窗台离地高 LD (mm)</label>
+            <label className={labelCls}>窗台高 LD</label>
             <input
               type="number"
               step={50}
@@ -319,11 +366,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               onChange={(e) =>
                 onUpdateOpening({ ...op, sill_height_ld: Math.max(0, Number(e.target.value) || 0) })
               }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+              className={inputCls}
             />
           </div>
           <div>
-            <label className="block text-[11px] text-slate-500 mb-1">起点偏移 (mm)</label>
+            <label className={labelCls}>偏移 (mm)</label>
             <input
               type="number"
               step={50}
@@ -335,26 +382,26 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   offset_from_start: Math.max(0, Number(e.target.value) || 0),
                 })
               }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+              className={inputCls}
             />
           </div>
         </div>
 
         {(op.type === 'door' || op.type === 'entry_door') && (
           <div>
-            <label className="block text-xs text-slate-500 mb-1">门扇开启方向</label>
+            <label className={labelCls}>开启方向</label>
             <select
               disabled={isBaselineLocked}
               value={op.swing_dir || 'left_in'}
               onChange={(e) =>
                 onUpdateOpening({ ...op, swing_dir: e.target.value as Opening['swing_dir'] })
               }
-              className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white"
+              className={selectCls}
             >
-              <option value="left_in">左内开 (left_in)</option>
-              <option value="right_in">右内开 (right_in)</option>
-              <option value="left_out">左外开 (left_out)</option>
-              <option value="right_out">右外开 (right_out)</option>
+              <option value="left_in">左内开</option>
+              <option value="right_in">右内开</option>
+              <option value="left_out">左外开</option>
+              <option value="right_out">右外开</option>
             </select>
           </div>
         )}
@@ -363,32 +410,32 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   );
 
   const renderBeamInspector = (beam: Beam) => (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div>
-        <div className="text-xs font-mono text-slate-500">{beam.id}</div>
-        <h3 className="text-sm font-semibold text-slate-900">结构梁位参数（LK / LG）</h3>
+        <div className="text-[10px] font-mono text-slate-400">{beam.id}</div>
+        <div className="text-xs font-semibold text-slate-900">结构梁</div>
       </div>
-      <div className="grid grid-cols-2 gap-2 border-t border-slate-200 pt-3">
+      <div className="grid grid-cols-2 gap-2 border-t border-slate-200/80 pt-2.5">
         <div>
-          <label className="block text-[11px] text-slate-500 mb-1">梁宽 LK (mm)</label>
+          <label className={labelCls}>梁宽 LK</label>
           <input
             type="number"
             step={10}
             disabled={isBaselineLocked}
             value={beam.width_lk}
             onChange={(e) => onUpdateBeam({ ...beam, width_lk: Number(e.target.value) || 200 })}
-            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+            className={inputCls}
           />
         </div>
         <div>
-          <label className="block text-[11px] text-slate-500 mb-1">梁高 LG (mm)</label>
+          <label className={labelCls}>梁高 LG</label>
           <input
             type="number"
             step={10}
             disabled={isBaselineLocked}
             value={beam.height_lg}
             onChange={(e) => onUpdateBeam({ ...beam, height_lg: Number(e.target.value) || 300 })}
-            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+            className={inputCls}
           />
         </div>
       </div>
@@ -396,42 +443,43 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   );
 
   const renderMepInspector = (node: MepNode) => (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div className="flex items-center justify-between">
         <div>
-          <div className="text-xs font-mono text-slate-500">{node.id} · 不可移位红线</div>
-          <h3 className="text-sm font-semibold text-slate-900">管井 / 立管 / 烟道节点</h3>
+          <div className="text-[10px] font-mono text-slate-400">{node.id}</div>
+          <div className="text-xs font-semibold text-slate-900">管井 / 烟道</div>
         </div>
         {!isBaselineLocked && (
           <button
             type="button"
             onClick={() => onDeleteMep(node.id)}
-            className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+            title="删除管井"
+            className="w-6 h-6 flex items-center justify-center text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer"
           >
-            <Trash2 className="w-4 h-4" />
+            <Trash2 className="w-3.5 h-3.5" />
           </button>
         )}
       </div>
 
-      <div className="space-y-3 border-t border-slate-200 pt-3">
+      <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
         <div>
-          <label className="block text-xs text-slate-500 mb-1">机电点位类型</label>
+          <label className={labelCls}>节点类型</label>
           <select
             disabled={isBaselineLocked}
             value={node.type}
             onChange={(e) => onUpdateMep({ ...node, type: e.target.value as MepNode['type'] })}
-            className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white"
+            className={selectCls}
           >
-            <option value="sewage_stack">主排污立管 (sewage_stack)</option>
-            <option value="flue">厨房公共烟道 (flue)</option>
-            <option value="water_riser">给水立管 (water_riser)</option>
-            <option value="floor_drain">地漏排水点 (floor_drain)</option>
+            <option value="sewage_stack">排污立管</option>
+            <option value="flue">公共烟道</option>
+            <option value="water_riser">给水立管</option>
+            <option value="floor_drain">地漏排水</option>
           </select>
         </div>
 
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="block text-[11px] text-slate-500 mb-1">中心 X (mm)</label>
+            <label className={labelCls}>中心 X</label>
             <input
               type="number"
               step={10}
@@ -440,11 +488,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               onChange={(e) =>
                 onUpdateMep({ ...node, center: [Number(e.target.value) || 0, node.center[1]] })
               }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+              className={inputCls}
             />
           </div>
           <div>
-            <label className="block text-[11px] text-slate-500 mb-1">中心 Y (mm)</label>
+            <label className={labelCls}>中心 Y</label>
             <input
               type="number"
               step={10}
@@ -453,7 +501,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               onChange={(e) =>
                 onUpdateMep({ ...node, center: [node.center[0], Number(e.target.value) || 0] })
               }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+              className={inputCls}
             />
           </div>
         </div>
@@ -464,33 +512,33 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const renderFurnitureInspector = (furn: FurnitureBlock, index: number) => {
     const def = getBlockDefinition(furn.block_name);
     return (
-      <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <div className="text-xs font-mono text-slate-500">BLOCK · {furn.block_name}</div>
-            <h3 className="text-sm font-semibold text-slate-900">{def.label}</h3>
+      <div className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[10px] font-mono text-slate-400 truncate">{furn.block_name}</div>
+            <div className="text-xs font-semibold text-slate-900 truncate">{def.label}</div>
           </div>
           <button
             type="button"
             onClick={() => onDeleteFurniture(index)}
-            title="移除图块"
-            className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+            title="删除图块"
+            className="w-6 h-6 flex items-center justify-center text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer shrink-0"
           >
-            <Trash2 className="w-4 h-4" />
+            <Trash2 className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <div className="space-y-3 border-t border-slate-200 pt-3">
+        <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
           <div className="flex items-center justify-between">
-            <span className="text-xs text-slate-500">旋转角度</span>
-            <div className="flex items-center gap-2">
+            <span className="text-[11px] text-slate-500">旋转</span>
+            <div className="flex items-center gap-1.5">
               <span className="text-xs font-mono tabular-nums text-slate-900">{furn.rotation_deg}°</span>
               <button
                 type="button"
                 onClick={() =>
                   onUpdateFurniture(index, { ...furn, rotation_deg: (furn.rotation_deg + 90) % 360 })
                 }
-                className="px-2 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md flex items-center gap-1 cursor-pointer"
+                className="h-6 px-2 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded flex items-center gap-1 cursor-pointer"
               >
                 <RotateCw className="w-3 h-3" />
                 +90°
@@ -500,7 +548,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">插入点 X (mm)</label>
+              <label className={labelCls}>X (mm)</label>
               <input
                 type="number"
                 step={50}
@@ -511,11 +559,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     insert_point: [Number(e.target.value) || 0, furn.insert_point[1]],
                   })
                 }
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+                className={inputCls}
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">插入点 Y (mm)</label>
+              <label className={labelCls}>Y (mm)</label>
               <input
                 type="number"
                 step={50}
@@ -526,11 +574,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     insert_point: [furn.insert_point[0], Number(e.target.value) || 0],
                   })
                 }
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+                className={inputCls}
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">宽 Width (mm)</label>
+              <label className={labelCls}>宽 W</label>
               <input
                 type="number"
                 step={50}
@@ -538,11 +586,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 onChange={(e) =>
                   onUpdateFurniture(index, { ...furn, width: Math.max(300, Number(e.target.value) || 600) })
                 }
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+                className={inputCls}
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">深 Depth (mm)</label>
+              <label className={labelCls}>深 D</label>
               <input
                 type="number"
                 step={50}
@@ -550,41 +598,40 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 onChange={(e) =>
                   onUpdateFurniture(index, { ...furn, depth: Math.max(300, Number(e.target.value) || 600) })
                 }
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+                className={inputCls}
               />
             </div>
           </div>
 
           {(def.clearanceZone || def.utilityNeeds) && (
-            <div className="pt-3 border-t border-slate-200 space-y-1.5 text-xs">
-              <div className="font-medium text-slate-800">安装净区与机电要求</div>
+            <div className="pt-2.5 border-t border-slate-200/80 space-y-1 text-[11px]">
               {def.clearanceZone && (
-                <div className="flex items-center justify-between text-[11px] text-slate-600">
+                <div className="flex items-center justify-between text-slate-500">
                   <span>{def.clearanceZone.label}</span>
-                  <span className="font-mono tabular-nums text-slate-900">
-                    前方 {def.clearanceZone.frontMm} mm
-                    {def.clearanceZone.sideMm ? ` · 侧 ${def.clearanceZone.sideMm} mm` : ''}
+                  <span className="font-mono tabular-nums text-slate-800">
+                    前 {def.clearanceZone.frontMm}
+                    {def.clearanceZone.sideMm ? ` / 侧 ${def.clearanceZone.sideMm}` : ''} mm
                   </span>
                 </div>
               )}
               {def.utilityNeeds?.requiresDrain && (
-                <div className="flex items-center justify-between text-[11px] text-slate-600">
-                  <span>给排水立管限距</span>
-                  <span className="font-mono tabular-nums text-slate-900">
+                <div className="flex items-center justify-between text-slate-500">
+                  <span>排水限距</span>
+                  <span className="font-mono tabular-nums text-slate-800">
                     ≤ {def.utilityNeeds.maxDrainDistMm || 3500} mm
                   </span>
                 </div>
               )}
               {def.utilityNeeds?.requiresFlue && (
-                <div className="flex items-center justify-between text-[11px] text-slate-600">
-                  <span>公共烟道排烟限距</span>
-                  <span className="font-mono tabular-nums text-slate-900">
+                <div className="flex items-center justify-between text-slate-500">
+                  <span>烟道限距</span>
+                  <span className="font-mono tabular-nums text-slate-800">
                     ≤ {def.utilityNeeds.maxFlueDistMm || 3500} mm
                   </span>
                 </div>
               )}
               {def.utilityNeeds?.requiresWater && (
-                <div className="text-[11px] text-slate-600">给水要求：需预留冷/热水进水角阀</div>
+                <div className="text-slate-500">给水：预留冷/热角阀</div>
               )}
             </div>
           )}
@@ -596,29 +643,29 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const renderMepPointInspector = (mp: ProposalMepPoint, index: number) => {
     const elevationPresets = [0, 300, 500, 1100, 1300, 2100];
     return (
-      <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <div className="text-xs font-mono text-slate-500">
-              {mp.id} · {mp.source === 'auto' ? '自动配点' : '手动编辑'}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[10px] font-mono text-slate-400">
+              {mp.id} · {mp.source === 'auto' ? '自动' : '手动'}
             </div>
-            <h3 className="text-sm font-semibold text-slate-900">
-              {mp.system === 'electrical' ? '强弱电点位（A-05）' : '给排水点位（A-05）'}
-            </h3>
+            <div className="text-xs font-semibold text-slate-900">
+              {mp.system === 'electrical' ? '强弱电点位' : '给排水点位'}
+            </div>
           </div>
           <button
             type="button"
             onClick={() => onDeleteMepPoint(index)}
-            title="删除该水电点位"
-            className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+            title="删除点位"
+            className="w-6 h-6 flex items-center justify-center text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer shrink-0"
           >
-            <Trash2 className="w-4 h-4" />
+            <Trash2 className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <div className="space-y-3 border-t border-slate-200 pt-3">
+        <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
           <div>
-            <label className="block text-xs text-slate-500 mb-1">点位类型</label>
+            <label className={labelCls}>类型</label>
             <select
               value={mp.kind}
               onChange={(e) => {
@@ -635,7 +682,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   source: 'manual',
                 });
               }}
-              className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white"
+              className={selectCls}
             >
               {(Object.keys(MEP_POINT_META) as ProposalMepPointKind[]).map((k) => (
                 <option key={k} value={k}>
@@ -646,19 +693,19 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           </div>
 
           <div>
-            <label className="block text-[11px] text-slate-500 mb-1">图面标注名称</label>
+            <label className={labelCls}>标注</label>
             <input
               type="text"
               value={mp.label}
               onChange={(e) => onUpdateMepPoint(index, { ...mp, label: e.target.value, source: 'manual' })}
-              className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md"
+              className={textInputCls}
             />
           </div>
 
           <div>
             <div className="flex items-center justify-between mb-1">
-              <label className="text-[11px] text-slate-500">完成面安装标高 H (mm)</label>
-              <span className="text-[11px] font-mono tabular-nums text-slate-700">H+{mp.elevation_mm}</span>
+              <label className="text-[11px] text-slate-500">标高 H (mm)</label>
+              <span className="text-[11px] font-mono tabular-nums text-slate-800">H+{mp.elevation_mm}</span>
             </div>
             <input
               type="number"
@@ -673,7 +720,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   source: 'manual',
                 })
               }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md mb-1.5"
+              className={`${inputCls} mb-1.5`}
             />
             <div className="grid grid-cols-3 gap-1">
               {elevationPresets.map((h) => (
@@ -681,7 +728,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   key={h}
                   type="button"
                   onClick={() => onUpdateMepPoint(index, { ...mp, elevation_mm: h, source: 'manual' })}
-                  className={`py-1 text-[11px] font-mono tabular-nums rounded-md border cursor-pointer ${
+                  className={`py-0.5 text-[10px] font-mono tabular-nums rounded border cursor-pointer ${
                     mp.elevation_mm === h
                       ? 'bg-blue-600 text-white border-blue-600'
                       : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -695,7 +742,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">定位 X (mm)</label>
+              <label className={labelCls}>X (mm)</label>
               <input
                 type="number"
                 step={10}
@@ -707,11 +754,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     source: 'manual',
                   })
                 }
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+                className={inputCls}
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">定位 Y (mm)</label>
+              <label className={labelCls}>Y (mm)</label>
               <input
                 type="number"
                 step={10}
@@ -723,14 +770,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     source: 'manual',
                   })
                 }
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+                className={inputCls}
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-1.5">
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">回路编号</label>
+              <label className={labelCls}>回路</label>
               <input
                 type="text"
                 value={mp.circuit_code || ''}
@@ -738,26 +785,26 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   onUpdateMepPoint(index, { ...mp, circuit_code: e.target.value, source: 'manual' })
                 }
                 placeholder="N2"
-                className="w-full px-2 py-1.5 text-xs font-mono border border-slate-200 rounded-md"
+                className={inputCls}
               />
             </div>
             <div className="col-span-2">
-              <label className="block text-[11px] text-slate-500 mb-1">回路 / 施工说明</label>
+              <label className={labelCls}>施工备注</label>
               <input
                 type="text"
                 value={mp.circuit_note || ''}
                 onChange={(e) =>
                   onUpdateMepPoint(index, { ...mp, circuit_note: e.target.value, source: 'manual' })
                 }
-                placeholder="如：16A 独立 4mm² 回路、左热右冷..."
-                className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md"
+                placeholder="16A / 左热右冷"
+                className={textInputCls}
               />
             </div>
           </div>
 
           {mp.safety_warning && (
-            <div className="p-2.5 rounded-md bg-amber-50 border border-amber-200 text-[11px] text-amber-800 leading-relaxed">
-              施工提示：{mp.safety_warning}
+            <div className="p-2 rounded-md bg-amber-50 border border-amber-200/80 text-[11px] text-amber-800">
+              {mp.safety_warning}
             </div>
           )}
         </div>
@@ -768,52 +815,52 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const renderNewWallInspector = (nw: NewWall, index: number) => {
     const len = Math.round(wallLengthMm(nw.start, nw.end));
     return (
-      <div className="space-y-4">
-        <div className="flex items-center justify-between">
+      <div className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
           <div>
-            <div className="text-xs font-mono text-slate-500">{nw.id || `nw_${index + 1}`} · 方案新建</div>
-            <h3 className="text-sm font-semibold text-slate-900">新建隔墙属性（A-03）</h3>
+            <div className="text-[10px] font-mono text-slate-400">{nw.id || `nw_${index + 1}`}</div>
+            <div className="text-xs font-semibold text-slate-900">新建隔墙</div>
           </div>
           <button
             type="button"
             onClick={() => onDeleteNewWall(index)}
-            title="删除该新建墙"
-            className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+            title="删除新建墙"
+            className="w-6 h-6 flex items-center justify-center text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer"
           >
-            <Trash2 className="w-4 h-4" />
+            <Trash2 className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <div className="space-y-3 border-t border-slate-200 pt-3">
+        <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
           <div className="flex items-center justify-between text-xs">
-            <span className="text-slate-500">几何净长</span>
+            <span className="text-slate-500">净长</span>
             <span className="font-mono tabular-nums font-medium text-slate-900">{len} mm</span>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">隔墙材质</label>
+            <label className={labelCls}>材质</label>
             <select
               value={nw.material}
               onChange={(e) =>
                 onUpdateNewWall(index, { ...nw, material: e.target.value as NewWall['material'] })
               }
-              className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white"
+              className={selectCls}
             >
-              <option value="light_brick">轻质砖砌筑墙</option>
-              <option value="gypsum_board">轻钢龙骨石膏板隔墙</option>
-              <option value="glass_partition">金属框玻璃隔断</option>
+              <option value="light_brick">轻质砖墙</option>
+              <option value="gypsum_board">石膏板隔墙</option>
+              <option value="glass_partition">玻璃隔断</option>
             </select>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">墙厚模数（mm）</label>
+            <label className={labelCls}>墙厚 (mm)</label>
             <div className="grid grid-cols-4 gap-1">
               {[100, 120, 180, 200].map((t) => (
                 <button
                   key={t}
                   type="button"
                   onClick={() => onUpdateNewWall(index, { ...nw, thickness: t })}
-                  className={`py-1.5 text-xs font-mono tabular-nums rounded-md border cursor-pointer ${
+                  className={`py-1 text-[11px] font-mono tabular-nums rounded border cursor-pointer ${
                     nw.thickness === t
                       ? 'bg-blue-600 text-white border-blue-600'
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -827,7 +874,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">起点 X (mm)</label>
+              <label className={labelCls}>起点 X</label>
               <input
                 type="number"
                 step={50}
@@ -835,11 +882,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 onChange={(e) =>
                   onUpdateNewWall(index, { ...nw, start: [Number(e.target.value) || 0, nw.start[1]] })
                 }
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+                className={inputCls}
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">起点 Y (mm)</label>
+              <label className={labelCls}>起点 Y</label>
               <input
                 type="number"
                 step={50}
@@ -847,11 +894,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 onChange={(e) =>
                   onUpdateNewWall(index, { ...nw, start: [nw.start[0], Number(e.target.value) || 0] })
                 }
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+                className={inputCls}
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">终点 X (mm)</label>
+              <label className={labelCls}>终点 X</label>
               <input
                 type="number"
                 step={50}
@@ -859,11 +906,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 onChange={(e) =>
                   onUpdateNewWall(index, { ...nw, end: [Number(e.target.value) || 0, nw.end[1]] })
                 }
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+                className={inputCls}
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">终点 Y (mm)</label>
+              <label className={labelCls}>终点 Y</label>
               <input
                 type="number"
                 step={50}
@@ -871,7 +918,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 onChange={(e) =>
                   onUpdateNewWall(index, { ...nw, end: [nw.end[0], Number(e.target.value) || 0] })
                 }
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+                className={inputCls}
               />
             </div>
           </div>
@@ -881,27 +928,27 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   };
 
   const renderNewOpeningInspector = (op: Opening, index: number) => (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
         <div>
-          <div className="text-xs font-mono text-slate-500">
-            {op.id} · 宿主墙 {op.wall_id}
+          <div className="text-[10px] font-mono text-slate-400">
+            {op.id} · {op.wall_id}
           </div>
-          <h3 className="text-sm font-semibold text-slate-900">方案新开门洞（A-03 / A-04）</h3>
+          <div className="text-xs font-semibold text-slate-900">新开门洞</div>
         </div>
         <button
           type="button"
           onClick={() => onDeleteNewOpening(index)}
-          title="删除该新开门洞"
-          className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+          title="删除门洞"
+          className="w-6 h-6 flex items-center justify-center text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer"
         >
-          <Trash2 className="w-4 h-4" />
+          <Trash2 className="w-3.5 h-3.5" />
         </button>
       </div>
 
-      <div className="space-y-3 border-t border-slate-200 pt-3">
+      <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
         <div>
-          <label className="block text-xs text-slate-500 mb-1">门洞类型</label>
+          <label className={labelCls}>类型</label>
           <select
             value={op.type}
             onChange={(e) => {
@@ -913,16 +960,16 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 swing_dir: nextType === 'door' ? op.swing_dir || 'left_in' : null,
               });
             }}
-            className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white"
+            className={selectCls}
           >
-            <option value="door">室内平开门</option>
+            <option value="door">平开门</option>
             <option value="sliding_door">推拉门</option>
           </select>
         </div>
 
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="block text-[11px] text-slate-500 mb-1">门宽 MK (mm)</label>
+            <label className={labelCls}>门宽 (mm)</label>
             <input
               type="number"
               step={50}
@@ -930,11 +977,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               onChange={(e) =>
                 onUpdateNewOpening(index, { ...op, width: Math.max(600, Number(e.target.value) || 850) })
               }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+              className={inputCls}
             />
           </div>
           <div>
-            <label className="block text-[11px] text-slate-500 mb-1">起点偏移 (mm)</label>
+            <label className={labelCls}>偏移 (mm)</label>
             <input
               type="number"
               step={50}
@@ -945,20 +992,20 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   offset_from_start: Math.max(0, Number(e.target.value) || 0),
                 })
               }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+              className={inputCls}
             />
           </div>
         </div>
 
         {op.type === 'door' && (
           <div>
-            <label className="block text-xs text-slate-500 mb-1">开启方向</label>
+            <label className={labelCls}>开启方向</label>
             <select
               value={op.swing_dir || 'left_in'}
               onChange={(e) =>
                 onUpdateNewOpening(index, { ...op, swing_dir: e.target.value as Opening['swing_dir'] })
               }
-              className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white"
+              className={selectCls}
             >
               <option value="left_in">左内开</option>
               <option value="right_in">右内开</option>
@@ -975,47 +1022,35 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     const netRawHeight =
       (document.meta.slab_height_mm ?? 2850) - (document.meta.floor_buildup_mm ?? 50);
     return (
-      <div className="space-y-4">
+      <div className="space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-xs font-mono text-slate-500">{zone.id} · A-06 吊顶区</div>
-            <h3 className="text-sm font-semibold text-slate-900 truncate">{zone.room_label}</h3>
+            <div className="text-[10px] font-mono text-slate-400">{zone.id} · A-06</div>
+            <div className="text-xs font-semibold text-slate-900 truncate">{zone.room_label}</div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() =>
-                onUpdateCeilingZone?.(index, {
-                  ...zone,
-                  source: zone.source === 'manual' ? 'auto' : 'manual',
-                })
-              }
-              title={zone.source === 'manual' ? '已手动锁定：同步时保留（点击解锁）' : '自动生成：点击锁定防覆盖'}
-              className={`px-1.5 py-1 text-[10px] font-medium rounded border flex items-center gap-1 cursor-pointer ${
-                zone.source === 'manual'
-                  ? 'border-blue-300 bg-blue-50 text-blue-700'
-                  : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
-              }`}
-            >
-              {zone.source === 'manual' ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-              {zone.source === 'manual' ? '已锁' : '自动'}
-            </button>
+            {renderLockChip(zone.source === 'manual', () =>
+              onUpdateCeilingZone?.(index, {
+                ...zone,
+                source: zone.source === 'manual' ? 'auto' : 'manual',
+              })
+            )}
             {onDeleteCeilingZone && (
               <button
                 type="button"
                 onClick={() => onDeleteCeilingZone(index)}
-                title="删除该吊顶区"
-                className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+                title="删除吊顶区"
+                className="w-6 h-6 flex items-center justify-center text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer"
               >
-                <Trash2 className="w-4 h-4" />
+                <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
         </div>
 
-        <div className="space-y-3 border-t border-slate-200 pt-3">
+        <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
           <div>
-            <label className="block text-xs text-slate-500 mb-1">吊顶形式</label>
+            <label className={labelCls}>吊顶形式</label>
             <select
               value={zone.kind}
               onChange={(e) => {
@@ -1038,18 +1073,18 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   material_label: defaultMat,
                 });
               }}
-              className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white"
+              className={selectCls}
             >
-              <option value="flat_main">大平顶 / 无主灯平顶</option>
-              <option value="perimeter_hvac">空调 / 新风边吊</option>
+              <option value="flat_main">无主灯平顶</option>
+              <option value="perimeter_hvac">空调边吊</option>
               <option value="beam_wrap">包梁吊顶</option>
-              <option value="wet_aluminum">厨卫铝扣板 / 防潮吊顶</option>
+              <option value="wet_aluminum">厨卫铝扣板</option>
             </select>
           </div>
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="block text-xs text-slate-500 mb-1">下吊深度 (mm)</label>
+              <label className={labelCls}>下吊 (mm)</label>
               <input
                 type="number"
                 step={20}
@@ -1064,11 +1099,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     finish_elevation_mm: Math.max(2000, netRawHeight - drop),
                   });
                 }}
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+                className={inputCls}
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-500 mb-1">完成净高 H+ (mm)</label>
+              <label className={labelCls}>净高 H+</label>
               <input
                 type="number"
                 step={20}
@@ -1083,12 +1118,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     drop_mm: Math.max(0, netRawHeight - elev),
                   });
                 }}
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+                className={inputCls}
               />
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-1">
+          <div className="grid grid-cols-5 gap-1">
             {[80, 120, 200, 280, 320].map((d) => (
               <button
                 key={d}
@@ -1100,34 +1135,34 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     finish_elevation_mm: Math.max(2000, netRawHeight - d),
                   })
                 }
-                className={`px-2 py-0.5 text-[11px] font-mono rounded border cursor-pointer ${
+                className={`py-0.5 text-[10px] font-mono tabular-nums rounded border cursor-pointer ${
                   zone.drop_mm === d
-                    ? 'bg-slate-900 text-white border-slate-900'
+                    ? 'bg-blue-600 text-white border-blue-600'
                     : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                 }`}
               >
-                降{d}
+                -{d}
               </button>
             ))}
           </div>
 
           <div>
-            <label className="block text-xs text-slate-500 mb-1">房间名称</label>
+            <label className={labelCls}>房间名称</label>
             <input
               type="text"
               value={zone.room_label}
               onChange={(e) => onUpdateCeilingZone?.(index, { ...zone, room_label: e.target.value })}
-              className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md"
+              className={textInputCls}
             />
           </div>
 
           <div>
-            <label className="block text-xs text-slate-500 mb-1">材质与工艺标注</label>
+            <label className={labelCls}>材质工艺</label>
             <input
               type="text"
               value={zone.material_label}
               onChange={(e) => onUpdateCeilingZone?.(index, { ...zone, material_label: e.target.value })}
-              className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md"
+              className={textInputCls}
             />
           </div>
         </div>
@@ -1136,48 +1171,36 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   };
 
   const renderCurtainBoxInspector = (cb: CurtainBox, index: number) => (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="text-xs font-mono text-slate-500">{cb.id} · A-06 窗帘盒</div>
-          <h3 className="text-sm font-semibold text-slate-900 truncate">{cb.label}</h3>
+          <div className="text-[10px] font-mono text-slate-400">{cb.id} · A-06</div>
+          <div className="text-xs font-semibold text-slate-900 truncate">{cb.label}</div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={() =>
-              onUpdateCurtainBox?.(index, {
-                ...cb,
-                source: cb.source === 'manual' ? 'auto' : 'manual',
-              })
-            }
-            title={cb.source === 'manual' ? '已手动锁定：同步时保留（点击解锁）' : '自动生成：点击锁定防覆盖'}
-            className={`px-1.5 py-1 text-[10px] font-medium rounded border flex items-center gap-1 cursor-pointer ${
-              cb.source === 'manual'
-                ? 'border-blue-300 bg-blue-50 text-blue-700'
-                : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
-            }`}
-          >
-            {cb.source === 'manual' ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-            {cb.source === 'manual' ? '已锁' : '自动'}
-          </button>
+          {renderLockChip(cb.source === 'manual', () =>
+            onUpdateCurtainBox?.(index, {
+              ...cb,
+              source: cb.source === 'manual' ? 'auto' : 'manual',
+            })
+          )}
           {onDeleteCurtainBox && (
             <button
               type="button"
               onClick={() => onDeleteCurtainBox(index)}
-              title="删除该窗帘盒"
-              className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+              title="删除窗帘盒"
+              className="w-6 h-6 flex items-center justify-center text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer"
             >
-              <Trash2 className="w-4 h-4" />
+              <Trash2 className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
       </div>
 
-      <div className="space-y-3 border-t border-slate-200 pt-3">
+      <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
         <div>
-          <label className="block text-xs text-slate-500 mb-1">轨道类型</label>
-          <div className="grid grid-cols-2 gap-1.5">
+          <label className={labelCls}>轨道</label>
+          <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 rounded-md">
             <button
               type="button"
               onClick={() =>
@@ -1188,13 +1211,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   label: '暗藏窗帘盒 W=200',
                 })
               }
-              className={`py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
-                !cb.motorized
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              className={`py-1 text-[11px] font-medium rounded cursor-pointer ${
+                !cb.motorized ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
               }`}
             >
-              手动双轨 200mm
+              手动 200
             </button>
             <button
               type="button"
@@ -1206,20 +1227,18 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   label: '电动双轨窗帘盒 W=250',
                 })
               }
-              className={`py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
-                cb.motorized
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              className={`py-1 text-[11px] font-medium rounded cursor-pointer ${
+                cb.motorized ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
               }`}
             >
-              电动双轨 250mm
+              电动 250
             </button>
           </div>
         </div>
 
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="block text-xs text-slate-500 mb-1">盒宽 W (mm)</label>
+            <label className={labelCls}>宽 W</label>
             <input
               type="number"
               step={10}
@@ -1234,11 +1253,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   label: `${cb.motorized ? '电动双轨窗帘盒' : '暗藏窗帘盒'} W=${w}`,
                 });
               }}
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+              className={inputCls}
             />
           </div>
           <div>
-            <label className="block text-xs text-slate-500 mb-1">净长 L (mm)</label>
+            <label className={labelCls}>长 L</label>
             <input
               type="number"
               step={50}
@@ -1247,18 +1266,18 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               onChange={(e) =>
                 onUpdateCurtainBox?.(index, { ...cb, length_mm: Math.max(400, Number(e.target.value) || 1200) })
               }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+              className={inputCls}
             />
           </div>
         </div>
 
         <div>
-          <label className="block text-xs text-slate-500 mb-1">标注文字</label>
+          <label className={labelCls}>标注</label>
           <input
             type="text"
             value={cb.label}
             onChange={(e) => onUpdateCurtainBox?.(index, { ...cb, label: e.target.value })}
-            className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md"
+            className={textInputCls}
           />
         </div>
       </div>
@@ -1266,47 +1285,35 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   );
 
   const renderHvacVentInspector = (hv: HvacVent, index: number) => (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="text-xs font-mono text-slate-500">{hv.id} · A-06 风口/检修口</div>
-          <h3 className="text-sm font-semibold text-slate-900 truncate">{hv.label}</h3>
+          <div className="text-[10px] font-mono text-slate-400">{hv.id} · A-06</div>
+          <div className="text-xs font-semibold text-slate-900 truncate">{hv.label}</div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={() =>
-              onUpdateHvacVent?.(index, {
-                ...hv,
-                source: hv.source === 'manual' ? 'auto' : 'manual',
-              })
-            }
-            title={hv.source === 'manual' ? '已手动锁定：同步时保留（点击解锁）' : '自动生成：点击锁定防覆盖'}
-            className={`px-1.5 py-1 text-[10px] font-medium rounded border flex items-center gap-1 cursor-pointer ${
-              hv.source === 'manual'
-                ? 'border-blue-300 bg-blue-50 text-blue-700'
-                : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
-            }`}
-          >
-            {hv.source === 'manual' ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-            {hv.source === 'manual' ? '已锁' : '自动'}
-          </button>
+          {renderLockChip(hv.source === 'manual', () =>
+            onUpdateHvacVent?.(index, {
+              ...hv,
+              source: hv.source === 'manual' ? 'auto' : 'manual',
+            })
+          )}
           {onDeleteHvacVent && (
             <button
               type="button"
               onClick={() => onDeleteHvacVent(index)}
-              title="删除该风口/检修口"
-              className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+              title="删除风口"
+              className="w-6 h-6 flex items-center justify-center text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer"
             >
-              <Trash2 className="w-4 h-4" />
+              <Trash2 className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
       </div>
 
-      <div className="space-y-3 border-t border-slate-200 pt-3">
+      <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
         <div>
-          <label className="block text-xs text-slate-500 mb-1">类型</label>
+          <label className={labelCls}>类型</label>
           <select
             value={hv.kind}
             onChange={(e) => {
@@ -1320,7 +1327,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 label: meta.label,
               });
             }}
-            className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white"
+            className={selectCls}
           >
             {(Object.keys(HVAC_VENT_META) as HvacVentKind[]).map((k) => (
               <option key={k} value={k}>
@@ -1331,18 +1338,18 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         </div>
 
         <div>
-          <label className="block text-xs text-slate-500 mb-1">标注名称</label>
+          <label className={labelCls}>标注</label>
           <input
             type="text"
             value={hv.label}
             onChange={(e) => onUpdateHvacVent?.(index, { ...hv, label: e.target.value })}
-            className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md"
+            className={textInputCls}
           />
         </div>
 
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="block text-xs text-slate-500 mb-1">长度 (mm)</label>
+            <label className={labelCls}>长 (mm)</label>
             <input
               type="number"
               step={50}
@@ -1352,11 +1359,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               onChange={(e) =>
                 onUpdateHvacVent?.(index, { ...hv, width_mm: Math.max(150, Number(e.target.value) || 450) })
               }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+              className={inputCls}
             />
           </div>
           <div>
-            <label className="block text-xs text-slate-500 mb-1">宽度 (mm)</label>
+            <label className={labelCls}>宽 (mm)</label>
             <input
               type="number"
               step={10}
@@ -1366,23 +1373,29 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               onChange={(e) =>
                 onUpdateHvacVent?.(index, { ...hv, depth_mm: Math.max(100, Number(e.target.value) || 180) })
               }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+              className={inputCls}
             />
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onUpdateHvacVent?.(index, { ...hv, rotation_deg: (hv.rotation_deg + 90) % 360 })}
-          className="w-full py-1.5 px-2.5 text-xs font-medium rounded-md border border-slate-200 hover:bg-slate-50 flex items-center justify-center gap-1.5 cursor-pointer"
-        >
-          <RotateCw className="w-3.5 h-3.5" />
-          旋转 90°（当前 {hv.rotation_deg}°）
-        </button>
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] text-slate-500">旋转</span>
+          <div className="flex items-center gap-1.5">
+            <span className="text-xs font-mono tabular-nums text-slate-900">{hv.rotation_deg}°</span>
+            <button
+              type="button"
+              onClick={() => onUpdateHvacVent?.(index, { ...hv, rotation_deg: (hv.rotation_deg + 90) % 360 })}
+              className="h-6 px-2 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded flex items-center gap-1 cursor-pointer"
+            >
+              <RotateCw className="w-3 h-3" />
+              +90°
+            </button>
+          </div>
+        </div>
 
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="block text-xs text-slate-500 mb-1">中心 X (mm)</label>
+            <label className={labelCls}>X (mm)</label>
             <input
               type="number"
               step={50}
@@ -1390,11 +1403,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               onChange={(e) =>
                 onUpdateHvacVent?.(index, { ...hv, center: [Number(e.target.value) || 0, hv.center[1]] })
               }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+              className={inputCls}
             />
           </div>
           <div>
-            <label className="block text-xs text-slate-500 mb-1">中心 Y (mm)</label>
+            <label className={labelCls}>Y (mm)</label>
             <input
               type="number"
               step={50}
@@ -1402,7 +1415,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               onChange={(e) =>
                 onUpdateHvacVent?.(index, { ...hv, center: [hv.center[0], Number(e.target.value) || 0] })
               }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+              className={inputCls}
             />
           </div>
         </div>
@@ -1415,47 +1428,35 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     const currentCircuit = circuits.find((c) => c.id === lt.circuit_id);
     const nextNewCircuitId = `C${circuits.length + 1}`;
     return (
-      <div className="space-y-4">
+      <div className="space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-xs font-mono text-slate-500">{lt.id} · A-07 灯具</div>
-            <h3 className="text-sm font-semibold text-slate-900 truncate">{lt.label}</h3>
+            <div className="text-[10px] font-mono text-slate-400">{lt.id} · A-07</div>
+            <div className="text-xs font-semibold text-slate-900 truncate">{lt.label}</div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() =>
-                onUpdateLuminaire?.(index, {
-                  ...lt,
-                  source: lt.source === 'manual' ? 'auto' : 'manual',
-                })
-              }
-              title={lt.source === 'manual' ? '已手动锁定：同步时保留（点击解锁）' : '自动生成：点击锁定防覆盖'}
-              className={`px-1.5 py-1 text-[10px] font-medium rounded border flex items-center gap-1 cursor-pointer ${
-                lt.source === 'manual'
-                  ? 'border-blue-300 bg-blue-50 text-blue-700'
-                  : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
-              }`}
-            >
-              {lt.source === 'manual' ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-              {lt.source === 'manual' ? '已锁' : '自动'}
-            </button>
+            {renderLockChip(lt.source === 'manual', () =>
+              onUpdateLuminaire?.(index, {
+                ...lt,
+                source: lt.source === 'manual' ? 'auto' : 'manual',
+              })
+            )}
             {onDeleteLuminaire && (
               <button
                 type="button"
                 onClick={() => onDeleteLuminaire(index)}
-                title="删除该灯具"
-                className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+                title="删除灯具"
+                className="w-6 h-6 flex items-center justify-center text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer"
               >
-                <Trash2 className="w-4 h-4" />
+                <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
         </div>
 
-        <div className="space-y-3 border-t border-slate-200 pt-3">
+        <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
           <div>
-            <label className="block text-xs text-slate-500 mb-1">灯具类型</label>
+            <label className={labelCls}>类型</label>
             <select
               value={lt.kind}
               onChange={(e) => {
@@ -1472,7 +1473,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       : undefined,
                 });
               }}
-              className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white"
+              className={selectCls}
             >
               {(Object.keys(LUMINAIRE_META) as LuminaireKind[]).map((k) => (
                 <option key={k} value={k}>
@@ -1482,33 +1483,34 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </select>
           </div>
 
-          <div>
-            <label className="block text-xs text-slate-500 mb-1">灯具名称</label>
-            <input
-              type="text"
-              value={lt.label}
-              onChange={(e) => onUpdateLuminaire?.(index, { ...lt, label: e.target.value })}
-              className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md"
-            />
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className={labelCls}>名称</label>
+              <input
+                type="text"
+                value={lt.label}
+                onChange={(e) => onUpdateLuminaire?.(index, { ...lt, label: e.target.value })}
+                className={textInputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>功率色温</label>
+              <input
+                type="text"
+                value={lt.watt_spec}
+                onChange={(e) => onUpdateLuminaire?.(index, { ...lt, watt_spec: e.target.value })}
+                className={inputCls}
+              />
+            </div>
           </div>
 
           <div>
-            <label className="block text-xs text-slate-500 mb-1">功率与色温规格</label>
-            <input
-              type="text"
-              value={lt.watt_spec}
-              onChange={(e) => onUpdateLuminaire?.(index, { ...lt, watt_spec: e.target.value })}
-              className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-md"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs text-slate-500 mb-1">所属灯控回路</label>
-            <div className="flex gap-1.5">
+            <label className={labelCls}>灯控回路</label>
+            <div className="flex gap-1">
               <select
                 value={lt.circuit_id}
                 onChange={(e) => onUpdateLuminaire?.(index, { ...lt, circuit_id: e.target.value })}
-                className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-md bg-white"
+                className={`flex-1 ${selectCls} font-mono`}
               >
                 {circuits.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -1522,8 +1524,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               <button
                 type="button"
                 onClick={() => onUpdateLuminaire?.(index, { ...lt, circuit_id: nextNewCircuitId })}
-                title={`新建独立回路 ${nextNewCircuitId}`}
-                className="px-2 py-1.5 text-xs font-medium rounded-md border border-slate-200 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                title={`新建回路 ${nextNewCircuitId}`}
+                className="h-7 px-2 text-[11px] font-mono font-medium rounded-md border border-slate-200 hover:bg-slate-50 cursor-pointer shrink-0"
               >
                 +{nextNewCircuitId}
               </button>
@@ -1532,10 +1534,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
           {currentCircuit && onUpdateLightingCircuitControl && (
             <div>
-              <label className="block text-xs text-slate-500 mb-1">
-                {currentCircuit.id} 回路控制方式（画布可拖动开关）
-              </label>
-              <div className="grid grid-cols-3 gap-1">
+              <label className={labelCls}>{currentCircuit.id} 控制方式</label>
+              <div className="grid grid-cols-3 gap-0.5 p-0.5 bg-slate-100 rounded-md">
                 {(
                   [
                     { id: '1-way', label: '单控' },
@@ -1547,10 +1547,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     key={opt.id}
                     type="button"
                     onClick={() => onUpdateLightingCircuitControl(currentCircuit.id, opt.id)}
-                    className={`py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
+                    className={`py-1 text-[11px] font-medium rounded cursor-pointer ${
                       currentCircuit.control_type === opt.id
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-500 hover:text-slate-800'
                     }`}
                   >
                     {opt.label}
@@ -1562,7 +1562,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="block text-xs text-slate-500 mb-1">位置 X (mm)</label>
+              <label className={labelCls}>X (mm)</label>
               <input
                 type="number"
                 step={50}
@@ -1578,11 +1578,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       : undefined,
                   });
                 }}
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+                className={inputCls}
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-500 mb-1">位置 Y (mm)</label>
+              <label className={labelCls}>Y (mm)</label>
               <input
                 type="number"
                 step={50}
@@ -1598,7 +1598,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       : undefined,
                   });
                 }}
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+                className={inputCls}
               />
             </div>
           </div>
@@ -1608,35 +1608,23 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   };
 
   const renderPavingZoneInspector = (pz: PavingZone, index: number) => (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="text-xs font-mono text-slate-500">{pz.id} · A-08 地面铺贴区</div>
-          <h3 className="text-sm font-semibold text-slate-900 truncate">{pz.room_label}</h3>
+          <div className="text-[10px] font-mono text-slate-400">{pz.id} · A-08</div>
+          <div className="text-xs font-semibold text-slate-900 truncate">{pz.room_label}</div>
         </div>
-        <button
-          type="button"
-          onClick={() =>
-            onUpdatePavingZone?.(index, {
-              ...pz,
-              source: pz.source === 'manual' ? 'auto' : 'manual',
-            })
-          }
-          title={pz.source === 'manual' ? '已手动锁定：同步时保留材质与起铺点（点击解锁）' : '自动生成：点击锁定防覆盖'}
-          className={`px-1.5 py-1 text-[10px] font-medium rounded border flex items-center gap-1 shrink-0 cursor-pointer ${
-            pz.source === 'manual'
-              ? 'border-blue-300 bg-blue-50 text-blue-700'
-              : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
-          }`}
-        >
-          {pz.source === 'manual' ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-          {pz.source === 'manual' ? '已锁' : '自动'}
-        </button>
+        {renderLockChip(pz.source === 'manual', () =>
+          onUpdatePavingZone?.(index, {
+            ...pz,
+            source: pz.source === 'manual' ? 'auto' : 'manual',
+          })
+        )}
       </div>
 
-      <div className="space-y-3 border-t border-slate-200 pt-3">
+      <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
         <div>
-          <label className="block text-xs font-medium text-slate-700 mb-1.5">一键切换常用材质规格</label>
+          <label className={labelCls}>常用规格</label>
           <div className="space-y-1">
             {PAVING_PRESETS.map((preset) => {
               const active =
@@ -1659,10 +1647,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       grout_mm: preset.grout_mm,
                     })
                   }
-                  className={`w-full px-2.5 py-1.5 rounded-md border text-left text-xs transition-colors cursor-pointer ${
+                  className={`w-full px-2 py-1.5 rounded-md border text-left text-[11px] transition-colors cursor-pointer ${
                     active
                       ? 'border-blue-600 bg-blue-50 text-blue-700 font-medium'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      : 'border-slate-200/80 bg-white text-slate-700 hover:bg-slate-50'
                   }`}
                 >
                   {preset.label}
@@ -1673,22 +1661,20 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         </div>
 
         <div>
-          <label className="block text-xs text-slate-500 mb-1">铺贴方式</label>
-          <div className="grid grid-cols-2 gap-1.5">
+          <label className={labelCls}>铺贴方式</label>
+          <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 rounded-md">
             {(
               [
-                { id: 'straight', label: '正铺 / 通铺' },
-                { id: 'staggered', label: '工字错缝拼' },
+                { id: 'straight', label: '正铺' },
+                { id: 'staggered', label: '工字拼' },
               ] as { id: PavingPatternKind; label: string }[]
             ).map((pat) => (
               <button
                 key={pat.id}
                 type="button"
                 onClick={() => onUpdatePavingZone?.(index, { ...pz, pattern: pat.id })}
-                className={`py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
-                  pz.pattern === pat.id
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                className={`py-1 text-[11px] font-medium rounded cursor-pointer ${
+                  pz.pattern === pat.id ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
                 }`}
               >
                 {pat.label}
@@ -1699,7 +1685,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="block text-xs text-slate-500 mb-1">砖/板宽 (mm)</label>
+            <label className={labelCls}>宽 (mm)</label>
             <input
               type="number"
               step={50}
@@ -1712,11 +1698,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   tile_width_mm: Math.max(100, Number(e.target.value) || 600),
                 })
               }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+              className={inputCls}
             />
           </div>
           <div>
-            <label className="block text-xs text-slate-500 mb-1">砖/板长 (mm)</label>
+            <label className={labelCls}>长 (mm)</label>
             <input
               type="number"
               step={50}
@@ -1729,14 +1715,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   tile_height_mm: Math.max(100, Number(e.target.value) || 600),
                 })
               }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+              className={inputCls}
             />
           </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="block text-xs text-slate-500 mb-1">留缝 (mm)</label>
+            <label className={labelCls}>留缝 (mm)</label>
             <input
               type="number"
               step={0.5}
@@ -1746,11 +1729,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               onChange={(e) =>
                 onUpdatePavingZone?.(index, { ...pz, grout_mm: Math.max(0, Number(e.target.value) || 0) })
               }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+              className={inputCls}
             />
           </div>
           <div>
-            <label className="block text-xs text-slate-500 mb-1">降板高差 (mm)</label>
+            <label className={labelCls}>高差 (mm)</label>
             <input
               type="number"
               step={5}
@@ -1760,18 +1743,18 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               onChange={(e) =>
                 onUpdatePavingZone?.(index, { ...pz, elevation_offset_mm: Number(e.target.value) || 0 })
               }
-              className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
+              className={inputCls}
             />
           </div>
         </div>
 
         <div>
-          <label className="block text-xs text-slate-500 mb-1">材质标注文字</label>
+          <label className={labelCls}>材质标注</label>
           <input
             type="text"
             value={pz.material_label}
             onChange={(e) => onUpdatePavingZone?.(index, { ...pz, material_label: e.target.value })}
-            className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md"
+            className={textInputCls}
           />
         </div>
 
@@ -1779,32 +1762,29 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           <button
             type="button"
             onClick={() => onOptimizePavingZone(index)}
-            className="w-full py-1.5 px-2.5 text-xs font-medium rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 flex items-center justify-center gap-1.5 cursor-pointer"
+            className="w-full h-7 px-2.5 text-[11px] font-medium rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 flex items-center justify-center gap-1.5 cursor-pointer"
           >
-            <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-            自动优化当前房间起铺点
+            <Sparkles className="w-3 h-3 text-blue-600" />
+            优化起铺点
           </button>
         )}
 
-        <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1 text-[11px]">
+        <div className="pt-2 border-t border-slate-200/80 space-y-1 text-[11px] font-mono tabular-nums">
           <div className="flex justify-between">
-            <span className="text-slate-500">净面积</span>
-            <span className="font-mono tabular-nums text-slate-900">{pz.area_m2} m²</span>
+            <span className="font-sans text-slate-500">面积</span>
+            <span className="text-slate-900">{pz.area_m2} m²</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-slate-500">整砖 / 裁切</span>
-            <span className="font-mono tabular-nums text-slate-900">
+            <span className="font-sans text-slate-500">整 / 裁</span>
+            <span className="text-slate-900">
               {pz.full_tile_count} / {pz.cut_tile_count} 片
             </span>
           </div>
           <div className="flex justify-between">
-            <span className="text-slate-500">建议备料 / 损耗</span>
-            <span className="font-mono tabular-nums font-medium text-slate-900">
-              约 {pz.total_order_count} 片 ({pz.waste_percent}%)
+            <span className="font-sans text-slate-500">备料 / 损耗</span>
+            <span className="font-medium text-slate-900">
+              {pz.total_order_count} 片 ({pz.waste_percent}%)
             </span>
-          </div>
-          <div className="text-[10px] text-slate-400 pt-1">
-            提示：在画布上直接拖动红十字「起铺点」可实时平移砖缝分格。
           </div>
         </div>
       </div>
@@ -1812,40 +1792,28 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   );
 
   const renderThresholdInspector = (th: ThresholdStone, index: number) => (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="text-xs font-mono text-slate-500">{th.id} · A-08 门洞收口</div>
-          <h3 className="text-sm font-semibold text-slate-900 truncate">{th.label}</h3>
+          <div className="text-[10px] font-mono text-slate-400">{th.id} · A-08</div>
+          <div className="text-xs font-semibold text-slate-900 truncate">{th.label}</div>
         </div>
-        <button
-          type="button"
-          onClick={() =>
-            onUpdateThreshold?.(index, {
-              ...th,
-              source: th.source === 'manual' ? 'auto' : 'manual',
-            })
-          }
-          title={th.source === 'manual' ? '已手动锁定：同步时保留（点击解锁）' : '自动生成：点击锁定防覆盖'}
-          className={`px-1.5 py-1 text-[10px] font-medium rounded border flex items-center gap-1 shrink-0 cursor-pointer ${
-            th.source === 'manual'
-              ? 'border-blue-300 bg-blue-50 text-blue-700'
-              : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
-          }`}
-        >
-          {th.source === 'manual' ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-          {th.source === 'manual' ? '已锁' : '自动'}
-        </button>
+        {renderLockChip(th.source === 'manual', () =>
+          onUpdateThreshold?.(index, {
+            ...th,
+            source: th.source === 'manual' ? 'auto' : 'manual',
+          })
+        )}
       </div>
 
-      <div className="space-y-3 border-t border-slate-200 pt-3">
+      <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
         <div>
-          <label className="block text-xs text-slate-500 mb-1.5">收口形式</label>
-          <div className="space-y-1.5">
+          <label className={labelCls}>收口形式</label>
+          <div className="space-y-1">
             {(
               [
                 { kind: 'threshold_stone', label: '过门石+止水坎', depth: 200 },
-                { kind: 'metal_strip', label: '极简金属压条', depth: 45 },
+                { kind: 'metal_strip', label: '金属压条', depth: 45 },
                 { kind: 'continuous', label: '通铺无压条', depth: 120 },
               ] as const
             ).map((opt) => (
@@ -1860,10 +1828,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     depth_mm: opt.depth,
                   })
                 }
-                className={`w-full px-2.5 py-2 rounded-md border text-left text-xs font-medium cursor-pointer transition-colors ${
+                className={`w-full px-2.5 py-1.5 rounded-md border text-left text-[11px] font-medium cursor-pointer transition-colors ${
                   th.kind === opt.kind
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : 'bg-white text-slate-700 border-slate-200/80 hover:bg-slate-50'
                 }`}
               >
                 {opt.label}
@@ -1873,12 +1841,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         </div>
 
         <div>
-          <label className="block text-xs text-slate-500 mb-1">标注文字</label>
+          <label className={labelCls}>标注</label>
           <input
             type="text"
             value={th.label}
             onChange={(e) => onUpdateThreshold?.(index, { ...th, label: e.target.value })}
-            className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md"
+            className={textInputCls}
           />
         </div>
       </div>
@@ -1932,229 +1900,347 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   }
 
   return (
-    <aside className="w-[280px] h-full shrink-0 bg-white border-l border-slate-200 flex flex-col overflow-hidden">
-      <div className="flex-1 overflow-y-auto p-4 space-y-5">
+    <aside className="absolute right-3 top-14 bottom-14 z-20 w-[268px] bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-lg shadow-md flex flex-col overflow-hidden">
+      {/* Drawer Header */}
+      <div className="h-9 px-3 border-b border-slate-200/80 flex items-center justify-between shrink-0">
+        <span className="text-xs font-semibold text-slate-900">
+          {inspectorBody ? '对象属性' : '工程属性'}
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          title="收起 (])"
+          aria-label="收起属性抽屉"
+          className="w-6 h-6 flex items-center justify-center rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {/* Drawer Content */}
+      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
         {inspectorBody ? (
           inspectorBody
         ) : (
           <>
-            {/* Project Meta Overview */}
-            <section className="space-y-3">
-              <h3 className="text-sm font-semibold text-slate-900">工程基准参数</h3>
-              <div className="space-y-2.5">
-                <div>
-                  <label className="block text-[11px] text-slate-500 mb-1">项目名称</label>
-                  <input
-                    type="text"
-                    value={document.meta.project_name || ''}
-                    onChange={(e) => onUpdateMeta({ project_name: e.target.value })}
-                    className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[11px] text-slate-500 mb-1">指北针角度 (°)</label>
-                    <input
-                      type="number"
-                      value={document.meta.north_angle_deg}
-                      onChange={(e) =>
-                        onUpdateMeta({ north_angle_deg: Number(e.target.value) || 0 })
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-500 mb-1">套内面积 (m²)</label>
-                    <input
-                      type="number"
-                      step={0.1}
-                      value={document.meta.usable_area_m2}
-                      onChange={(e) =>
-                        onUpdateMeta({ usable_area_m2: Number(e.target.value) || 0 })
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-500 mb-1">板底净高 (mm)</label>
-                    <input
-                      type="number"
-                      step={50}
-                      min={2400}
-                      max={3800}
-                      value={document.meta.slab_height_mm ?? 2850}
-                      onChange={(e) =>
-                        onUpdateMeta({
-                          slab_height_mm: Math.max(2400, Number(e.target.value) || 2850),
-                        })
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-500 mb-1">地面找平厚 (mm)</label>
-                    <input
-                      type="number"
-                      step={10}
-                      min={20}
-                      max={150}
-                      value={document.meta.floor_buildup_mm ?? 50}
-                      onChange={(e) =>
-                        onUpdateMeta({
-                          floor_buildup_mm: Math.max(20, Number(e.target.value) || 50),
-                        })
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md"
-                    />
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            {/* Room Area Breakdown (Post-renovation if available) */}
-            <section className="pt-4 border-t border-slate-200 space-y-2">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold text-slate-800">
-                  {activeProposal?.post_rooms?.length ? '拆改后空间拓扑表' : '功能空间面积表'}
-                </h3>
-                <span className="text-[11px] font-mono tabular-nums text-slate-400">
-                  {activeProposal?.post_rooms?.length || base.rooms.length} 空间
+            {/* Collapsible: Project Meta */}
+            <section className="space-y-2">
+              <button
+                type="button"
+                onClick={() => toggleSection('meta')}
+                className="w-full flex items-center justify-between text-[11px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                <span className="flex items-center gap-1">
+                  {openSections.meta ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                  基准参数
                 </span>
-              </div>
-              <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden text-xs">
-                {activeProposal?.post_rooms?.length
-                  ? activeProposal.post_rooms.map((room) => (
-                      <div key={room.id} className="px-2.5 py-1.5 flex items-center justify-between bg-white">
-                        <span className="text-slate-700 truncate">{room.label}</span>
-                        <span className="font-mono tabular-nums text-slate-500 shrink-0">
-                          {room.area_m2.toFixed(1)} m²
-                        </span>
-                      </div>
-                    ))
-                  : base.rooms.map((room) => (
-                      <div key={room.id} className="px-2.5 py-1.5 flex items-center justify-between bg-white">
-                        <span className="text-slate-700">{room.original_label}</span>
-                        <span className="font-mono tabular-nums text-slate-500">
-                          {polygonAreaM2(room.polygon).toFixed(1)} m²
-                        </span>
-                      </div>
-                    ))}
-              </div>
+                <span className="font-mono tabular-nums text-slate-400">
+                  {document.meta.usable_area_m2} m²
+                </span>
+              </button>
+
+              {openSections.meta && (
+                <div className="space-y-2 pt-0.5">
+                  <div>
+                    <label className={labelCls}>项目名称</label>
+                    <input
+                      type="text"
+                      value={document.meta.project_name || ''}
+                      onChange={(e) => onUpdateMeta({ project_name: e.target.value })}
+                      className={textInputCls}
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className={labelCls}>指北 (°)</label>
+                      <input
+                        type="number"
+                        value={document.meta.north_angle_deg}
+                        onChange={(e) =>
+                          onUpdateMeta({ north_angle_deg: Number(e.target.value) || 0 })
+                        }
+                        className={inputCls}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelCls}>套内 (m²)</label>
+                      <input
+                        type="number"
+                        step={0.1}
+                        value={document.meta.usable_area_m2}
+                        onChange={(e) =>
+                          onUpdateMeta({ usable_area_m2: Number(e.target.value) || 0 })
+                        }
+                        className={inputCls}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelCls}>层高 (mm)</label>
+                      <input
+                        type="number"
+                        step={50}
+                        min={2400}
+                        max={3800}
+                        value={document.meta.slab_height_mm ?? 2850}
+                        onChange={(e) =>
+                          onUpdateMeta({
+                            slab_height_mm: Math.max(2400, Number(e.target.value) || 2850),
+                          })
+                        }
+                        className={inputCls}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelCls}>找平 (mm)</label>
+                      <input
+                        type="number"
+                        step={10}
+                        min={20}
+                        max={150}
+                        value={document.meta.floor_buildup_mm ?? 50}
+                        onChange={(e) =>
+                          onUpdateMeta({
+                            floor_buildup_mm: Math.max(20, Number(e.target.value) || 50),
+                          })
+                        }
+                        className={inputCls}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
             </section>
 
-            {/* Ceiling & Lighting Summary (A-06 / A-07) */}
+            {/* Collapsible: Rooms */}
+            <section className="pt-2.5 border-t border-slate-200/80 space-y-2">
+              <button
+                type="button"
+                onClick={() => toggleSection('rooms')}
+                className="w-full flex items-center justify-between text-[11px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                <span className="flex items-center gap-1">
+                  {openSections.rooms ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                  空间面积
+                </span>
+                <span className="font-mono tabular-nums text-slate-400">
+                  {activeProposal?.post_rooms?.length || base.rooms.length} 室
+                </span>
+              </button>
+
+              {openSections.rooms && (
+                <div className="divide-y divide-slate-100 border border-slate-200/80 rounded-md overflow-hidden text-[11px]">
+                  {activeProposal?.post_rooms?.length
+                    ? activeProposal.post_rooms.map((room) => (
+                        <div
+                          key={room.id}
+                          className="px-2.5 py-1.5 flex items-center justify-between bg-white"
+                        >
+                          <span className="text-slate-700 truncate">{room.label}</span>
+                          <span className="font-mono tabular-nums text-slate-500 shrink-0">
+                            {room.area_m2.toFixed(1)} m²
+                          </span>
+                        </div>
+                      ))
+                    : base.rooms.map((room) => (
+                        <div
+                          key={room.id}
+                          className="px-2.5 py-1.5 flex items-center justify-between bg-white"
+                        >
+                          <span className="text-slate-700 truncate">{room.original_label}</span>
+                          <span className="font-mono tabular-nums text-slate-500 shrink-0">
+                            {polygonAreaM2(room.polygon).toFixed(1)} m²
+                          </span>
+                        </div>
+                      ))}
+                </div>
+              )}
+            </section>
+
+            {/* Collapsible: Ceiling & Lighting (A-06/07) */}
             {activeProposal?.ceiling_plan && (
-              <section className="pt-4 border-t border-slate-200 space-y-2">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-slate-800">天花与灯控汇总 (A-06/07)</h3>
-                  <span className="text-[11px] font-mono tabular-nums text-slate-400">
-                    {activeProposal.ceiling_plan.luminaires.length}灯 · {activeProposal.ceiling_plan.circuits.length}路
+              <section className="pt-2.5 border-t border-slate-200/80 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => toggleSection('ceiling')}
+                  className="w-full flex items-center justify-between text-[11px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                >
+                  <span className="flex items-center gap-1">
+                    {openSections.ceiling ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                    天花灯控
                   </span>
-                </div>
-                <div className="grid grid-cols-3 gap-1.5 text-center">
-                  <div className="py-1.5 bg-slate-50 rounded-md">
-                    <div className="text-xs font-semibold font-mono tabular-nums text-slate-900">
-                      {activeProposal.ceiling_plan.curtain_boxes.length}
+                  <span className="font-mono tabular-nums text-slate-400">
+                    {activeProposal.ceiling_plan.luminaires.length}灯 ·{' '}
+                    {activeProposal.ceiling_plan.circuits.length}路
+                  </span>
+                </button>
+
+                {openSections.ceiling && (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-3 gap-1 text-center">
+                      <div className="py-1 bg-slate-50 rounded">
+                        <div className="text-[11px] font-semibold font-mono tabular-nums text-slate-900">
+                          {activeProposal.ceiling_plan.curtain_boxes.length}
+                        </div>
+                        <div className="text-[10px] text-slate-400">窗帘盒</div>
+                      </div>
+                      <div className="py-1 bg-slate-50 rounded">
+                        <div className="text-[11px] font-semibold font-mono tabular-nums text-slate-900">
+                          {
+                            activeProposal.ceiling_plan.hvac_vents.filter(
+                              (v) => v.kind === 'supply_return'
+                            ).length
+                          }
+                        </div>
+                        <div className="text-[10px] text-slate-400">风口</div>
+                      </div>
+                      <div className="py-1 bg-slate-50 rounded">
+                        <div className="text-[11px] font-semibold font-mono tabular-nums text-slate-900">
+                          {
+                            activeProposal.ceiling_plan.circuits.filter(
+                              (c) => c.control_type !== '1-way'
+                            ).length
+                          }
+                        </div>
+                        <div className="text-[10px] text-slate-400">双控</div>
+                      </div>
                     </div>
-                    <div className="text-[10px] text-slate-500">窗帘盒</div>
-                  </div>
-                  <div className="py-1.5 bg-slate-50 rounded-md">
-                    <div className="text-xs font-semibold font-mono tabular-nums text-slate-900">
-                      {activeProposal.ceiling_plan.hvac_vents.filter((v) => v.kind === 'supply_return').length}
+                    <div className="divide-y divide-slate-100 border border-slate-200/80 rounded-md overflow-hidden text-[11px]">
+                      {activeProposal.ceiling_plan.zones.slice(0, 8).map((z, idx) => (
+                        <button
+                          key={z.id}
+                          type="button"
+                          onClick={() =>
+                            onQuickSelectEntity?.({ kind: 'ceiling_zone', index: idx }, 'ceiling')
+                          }
+                          className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 bg-white hover:bg-blue-50/50 text-left transition-colors cursor-pointer"
+                        >
+                          <span className="text-slate-700 truncate">{z.room_label}</span>
+                          <span className="font-mono tabular-nums text-slate-900 shrink-0">
+                            H+{z.finish_elevation_mm}
+                          </span>
+                        </button>
+                      ))}
                     </div>
-                    <div className="text-[10px] text-slate-500">空调风口</div>
                   </div>
-                  <div className="py-1.5 bg-slate-50 rounded-md">
-                    <div className="text-xs font-semibold font-mono tabular-nums text-slate-900">
-                      {activeProposal.ceiling_plan.circuits.filter((c) => c.control_type !== '1-way').length}
-                    </div>
-                    <div className="text-[10px] text-slate-500">双控回路</div>
-                  </div>
-                </div>
-                <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden text-[11px]">
-                  {activeProposal.ceiling_plan.zones.slice(0, 8).map((z, idx) => (
-                    <button
-                      key={z.id}
-                      type="button"
-                      onClick={() => onQuickSelectEntity?.({ kind: 'ceiling_zone', index: idx }, 'ceiling')}
-                      className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 bg-white hover:bg-blue-50/50 text-left transition-colors cursor-pointer"
-                    >
-                      <span className="text-slate-700 truncate">
-                        {z.room_label} · {z.kind === 'perimeter_hvac' ? '空调边吊' : z.kind === 'wet_aluminum' ? '厨卫吊顶' : '平顶'}
-                      </span>
-                      <span className="font-mono tabular-nums text-slate-900 shrink-0">
-                        H+{z.finish_elevation_mm}
-                      </span>
-                    </button>
-                  ))}
-                </div>
+                )}
               </section>
             )}
 
-            {/* Floor Paving BOM Summary (A-08) */}
+            {/* Collapsible: Paving Summary (A-08) */}
             {activeProposal?.paving_plan && (
-              <section className="pt-4 border-t border-slate-200 space-y-2">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-slate-800">地面铺贴算量 (A-08)</h3>
-                  <span className="text-[11px] font-mono tabular-nums text-slate-400">
-                    均损 {activeProposal.paving_plan.avg_waste_percent}%
+              <section className="pt-2.5 border-t border-slate-200/80 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => toggleSection('paving')}
+                  className="w-full flex items-center justify-between text-[11px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                >
+                  <span className="flex items-center gap-1">
+                    {openSections.paving ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                    地面铺贴
                   </span>
-                </div>
-                <div className="text-[11px] font-mono tabular-nums text-slate-500 flex items-center justify-between">
-                  <span>瓷砖 {activeProposal.paving_plan.total_tile_area_m2} m²</span>
-                  <span>地板 {activeProposal.paving_plan.total_wood_area_m2} m²</span>
-                  <span>
-                    收口 {activeProposal.paving_plan.thresholds.filter((t) => t.kind !== 'continuous').length} 处
+                  <span className="font-mono tabular-nums text-slate-400">
+                    损 {activeProposal.paving_plan.avg_waste_percent}%
                   </span>
-                </div>
-                <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden text-[11px]">
-                  {activeProposal.paving_plan.zones.map((z, idx) => (
-                    <button
-                      key={z.id}
-                      type="button"
-                      onClick={() => onQuickSelectEntity?.({ kind: 'paving_zone', index: idx }, 'paving')}
-                      className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 bg-white hover:bg-blue-50/50 text-left transition-colors cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-slate-800 truncate">{z.room_label}</div>
-                        <div className="text-[10px] text-slate-400 truncate">
-                          {z.tile_width_mm}×{z.tile_height_mm}
-                        </div>
-                      </div>
-                      <span className="font-mono tabular-nums text-slate-600 shrink-0">
-                        {z.total_order_count}片 · {z.waste_percent}%
+                </button>
+
+                {openSections.paving && (
+                  <div className="space-y-2">
+                    <div className="text-[10px] font-mono tabular-nums text-slate-500 flex items-center justify-between">
+                      <span>砖 {activeProposal.paving_plan.total_tile_area_m2}m²</span>
+                      <span>木 {activeProposal.paving_plan.total_wood_area_m2}m²</span>
+                      <span>
+                        收口{' '}
+                        {
+                          activeProposal.paving_plan.thresholds.filter(
+                            (t) => t.kind !== 'continuous'
+                          ).length
+                        }
                       </span>
-                    </button>
-                  ))}
-                </div>
+                    </div>
+                    <div className="divide-y divide-slate-100 border border-slate-200/80 rounded-md overflow-hidden text-[11px]">
+                      {activeProposal.paving_plan.zones.map((z, idx) => (
+                        <button
+                          key={z.id}
+                          type="button"
+                          onClick={() =>
+                            onQuickSelectEntity?.({ kind: 'paving_zone', index: idx }, 'paving')
+                          }
+                          className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 bg-white hover:bg-blue-50/50 text-left transition-colors cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-slate-800 truncate">{z.room_label}</div>
+                            <div className="text-[10px] font-mono text-slate-400">
+                              {z.tile_width_mm}×{z.tile_height_mm}
+                            </div>
+                          </div>
+                          <span className="font-mono tabular-nums text-slate-600 shrink-0">
+                            {z.total_order_count}片 · {z.waste_percent}%
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </section>
             )}
 
-            {/* Standard CAD Block Library Quick Insert */}
+            {/* Collapsible: CAD Block Quick Insert */}
             {activeProposal && (
-              <section className="pt-4 border-t border-slate-200 space-y-2">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-slate-800">预制标准 CAD 图块库</h3>
-                  <span className="text-[11px] text-slate-400">点击插入平面</span>
-                </div>
-                <div className="space-y-1">
-                  {Object.values(CAD_BLOCK_LIBRARY).map((blk) => (
-                    <button
-                      key={blk.block_name}
-                      type="button"
-                      onClick={() => onInsertFurnitureBlock(blk.block_name)}
-                      className="w-full px-2.5 py-1.5 rounded-md border border-slate-200 hover:border-blue-500 hover:bg-blue-50/40 flex items-center justify-between text-left transition-colors cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs text-slate-800 truncate">{blk.label}</div>
-                        <div className="text-[10px] font-mono text-slate-400 truncate">
-                          {blk.block_name}
+              <section className="pt-2.5 border-t border-slate-200/80 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => toggleSection('blocks')}
+                  className="w-full flex items-center justify-between text-[11px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                >
+                  <span className="flex items-center gap-1">
+                    {openSections.blocks ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                    标准图块
+                  </span>
+                  <span className="font-mono tabular-nums text-slate-400">
+                    {Object.keys(CAD_BLOCK_LIBRARY).length}
+                  </span>
+                </button>
+
+                {openSections.blocks && (
+                  <div className="space-y-1">
+                    {Object.values(CAD_BLOCK_LIBRARY).map((blk) => (
+                      <button
+                        key={blk.block_name}
+                        type="button"
+                        onClick={() => onInsertFurnitureBlock(blk.block_name)}
+                        className="w-full px-2 py-1.5 rounded-md border border-slate-200/80 hover:border-blue-500 hover:bg-blue-50/40 flex items-center justify-between text-left transition-colors cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[11px] text-slate-800 truncate">{blk.label}</div>
+                          <div className="text-[10px] font-mono tabular-nums text-slate-400">
+                            {blk.defaultWidth}×{blk.defaultDepth}
+                          </div>
                         </div>
-                      </div>
-                      <Plus className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    </button>
-                  ))}
-                </div>
+                        <Plus className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      </button>
+                    ))}
+                  </div>
+                )}
               </section>
             )}
           </>

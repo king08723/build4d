@@ -10,6 +10,8 @@
   body {
     font-family: var(--font-sans);
     overflow: hidden;
+    background-color: #f8f9fb;
+    color: #111827;
   }
 
   h1, h2, h3, .font-display {
@@ -22,17 +24,21 @@
   }
 }
 
-/* Subtle engineering scrollbars */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Ultra-slim Figma/Linear scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.35);
-  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.32);
+  border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(100, 116, 139, 0.55);

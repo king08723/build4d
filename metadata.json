@@ -1,0 +1,8 @@
+{
+  "name": "图构 CAD — AI 户型识别与平面生成系统",
+  "description": "面向专业室内设计师的 2.5D BIM 户型解析、人机红线校对、AI 多方案空间规划与施工级四联 DXF 导出系统。",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,589 @@
+import {
+  MEP_POINT_META,
+  type BaseStructure,
+  type DesignProposal,
+  type FurnitureBlock,
+  type Opening,
+  type Point2D,
+  type PostRenovationRoom,
+  type ProposalMepPoint,
+  type ProposalMepPointKind,
+  type Wall,
+  wallLengthMm,
+} from '../shared/bimSchema';
+import {
+  type ActiveWallSegment,
+  collectActiveSolidWalls,
+  findPostRoomAtPoint,
+  reconstructPostRenovationRooms,
+} from './roomTopology';
+
+function collectActiveOpenings(base: BaseStructure, proposal: DesignProposal): Opening[] {
+  const demolished = new Set(proposal.demolished_walls.map((d) => d.wall_id));
+  return [
+    ...base.openings.filter((o) => !demolished.has(o.wall_id)),
+    ...(proposal.new_openings || []),
+  ];
+}
+
+/**
+ * Given a projection distance `s` along a wall of length `len`, shifts `s` out of any
+ * door/window opening interval `[offset - pad, offset + width + pad]` to the nearest solid jamb.
+ * Returns null if the wall has no solid segment remaining.
+ */
+function clampDistanceOutsideOpenings(
+  s: number,
+  len: number,
+  wallOpenings: Opening[],
+  padMm = 110
+): number | null {
+  const margin = 80;
+  if (len < margin * 2 + 40) return null;
+
+  // Build blocked intervals sorted by start
+  const blocked = wallOpenings
+    .map((o) => [Math.max(0, o.offset_from_start - padMm), Math.min(len, o.offset_from_start + o.width + padMm)] as [number, number])
+    .sort((a, b) => a[0] - b[0]);
+
+  // Build valid solid intervals
+  const valid: [number, number][] = [];
+  let cursor = margin;
+  for (const [bStart, bEnd] of blocked) {
+    if (bStart > cursor + 40) {
+      valid.push([cursor, bStart]);
+    }
+    cursor = Math.max(cursor, bEnd);
+  }
+  if (len - margin > cursor + 40) {
+    valid.push([cursor, len - margin]);
+  }
+
+  if (valid.length === 0) return null;
+
+  let bestS = valid[0][0];
+  let bestDelta = Infinity;
+  for (const [vStart, vEnd] of valid) {
+    const clamped = Math.max(vStart, Math.min(vEnd, s));
+    const d = Math.abs(clamped - s);
+    if (d < bestDelta) {
+      bestDelta = d;
+      bestS = clamped;
+    }
+  }
+  return bestS;
+}
+
+export interface WallSnapResult {
+  point: Point2D;
+  snapped: boolean;
+  wallId?: string;
+  isLoadBearing?: boolean;
+  shiftedForOpening?: boolean;
+}
+
+/**
+ * Opening-Aware Wall Snapping Engine.
+ * Projects a world point onto the nearest face of an active solid wall within `maxDistMm`,
+ * strictly avoiding door/window opening cutouts so sockets/switches never float inside glazing or doorways.
+ */
+export function snapPointToNearestWall(
+  pt: Point2D,
+  base: BaseStructure,
+  proposal: DesignProposal,
+  maxDistMm = 280
+): WallSnapResult {
+  const walls: ActiveWallSegment[] = collectActiveSolidWalls(base, proposal);
+  const openings = collectActiveOpenings(base, proposal);
+  const openingsByWall = new Map<string, Opening[]>();
+  for (const op of openings) {
+    const list = openingsByWall.get(op.wall_id) || [];
+    list.push(op);
+    openingsByWall.set(op.wall_id, list);
+  }
+
+  let bestScore = Infinity;
+  let bestPt: Point2D = [Math.round(pt[0] / 50) * 50, Math.round(pt[1] / 50) * 50];
+  let snapped = false;
+  let bestWallId: string | undefined;
+  let bestLoadBearing = false;
+  let bestShifted = false;
+
+  for (const w of walls) {
+    const dx = w.end[0] - w.start[0];
+    const dy = w.end[1] - w.start[1];
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 100) continue;
+    const len = Math.sqrt(lenSq);
+    const rawS = ((pt[0] - w.start[0]) * dx + (pt[1] - w.start[1]) * dy) / len;
+    const clampedRawS = Math.max(80, Math.min(len - 80, rawS));
+    const wallOps = openingsByWall.get(w.id) || [];
+    const safeS = clampDistanceOutsideOpenings(clampedRawS, len, wallOps, 100);
+    if (safeS === null) continue;
+
+    const shiftPenalty = Math.abs(safeS - clampedRawS);
+    if (shiftPenalty > 900) continue;
+
+    const ux = dx / len;
+    const uy = dy / len;
+    const projX = w.start[0] + safeS * ux;
+    const projY = w.start[1] + safeS * uy;
+    const perpDist = Math.abs((pt[0] - w.start[0]) * (-uy) + (pt[1] - w.start[1]) * ux);
+    const halfT = w.thickness / 2;
+    const distToFace = Math.abs(perpDist - halfT);
+    const totalDist = Math.hypot(pt[0] - projX, pt[1] - projY);
+
+    if (perpDist <= maxDistMm + halfT && totalDist <= maxDistMm + halfT + 650) {
+      const score = distToFace + shiftPenalty * 0.45;
+      if (score < bestScore) {
+        bestScore = score;
+        const nx = -uy;
+        const ny = ux;
+        const side = (pt[0] - projX) * nx + (pt[1] - projY) * ny >= 0 ? 1 : -1;
+        const faceOffset = halfT + 38;
+        bestPt = [
+          Math.round((projX + side * nx * faceOffset) / 10) * 10,
+          Math.round((projY + side * ny * faceOffset) / 10) * 10,
+        ];
+        snapped = true;
+        bestWallId = w.id;
+        bestLoadBearing = w.is_load_bearing;
+        bestShifted = shiftPenalty > 25;
+      }
+    }
+  }
+
+  return {
+    point: bestPt,
+    snapped,
+    wallId: bestWallId,
+    isLoadBearing: bestLoadBearing,
+    shiftedForOpening: bestShifted,
+  };
+}
+
+/** Transforms a block-local offset (lx, ly) into world coordinates */
+function localToWorld(item: FurnitureBlock, lx: number, ly: number): Point2D {
+  const rad = ((item.rotation_deg % 360) * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return [
+    Math.round((item.insert_point[0] + lx * c - ly * s) / 10) * 10,
+    Math.round((item.insert_point[1] + lx * s + ly * c) / 10) * 10,
+  ];
+}
+
+function pointInsideFurnitureFootprint(pt: Point2D, item: FurnitureBlock, padMm = 60): boolean {
+  const rad = ((-item.rotation_deg % 360) * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const dx = pt[0] - item.insert_point[0];
+  const dy = pt[1] - item.insert_point[1];
+  const lx = dx * c - dy * s;
+  const ly = dx * s + dy * c;
+  return (
+    Math.abs(lx) <= item.width / 2 + padMm &&
+    Math.abs(ly) <= item.depth / 2 + padMm
+  );
+}
+
+export interface AutoMepGenerationResult {
+  points: ProposalMepPoint[];
+  autoCount: number;
+  preservedManualCount: number;
+  openingAvoidedCount: number;
+  shearWallWarningCount: number;
+}
+
+function resolveCircuitCode(
+  kind: ProposalMepPointKind,
+  label: string,
+  room: PostRenovationRoom | null
+): string {
+  if (kind === 'dist_box_strong') return 'MAIN';
+  if (kind === 'dist_box_weak' || kind === 'data_network') return 'W1';
+  if (kind === 'switch_panel') return 'N1';
+  if (kind === 'water_cold_hot' || kind === 'drain_outlet') return 'PL';
+  if (label.includes('冰箱')) return 'N4';
+  if (label.includes('空调') || label.includes('蒸烤')) return 'N7';
+  if (room?.function_kind === 'kitchen' || label.includes('厨') || label.includes('洗碗') || label.includes('烟机')) {
+    return 'N5';
+  }
+  if (room?.function_kind === 'bathroom' || label.includes('台盆') || label.includes('马桶') || label.includes('浴')) {
+    return 'N6';
+  }
+  if (room?.function_kind === 'bedroom' || label.includes('床头')) return 'N3';
+  return 'N2';
+}
+
+/**
+ * Upgraded Deterministic Residential MEP Point Auto-Layout Engine (GB 50096 / JGJ 242).
+ * - Opening-aware wall snapping (avoids windows & door frames)
+ * - Shear-wall horizontal slotting warning
+ * - Wet-zone Zone 0/1 electrical exclusion (shower cabins)
+ * - Automatic Entry PZ30 Strong & Weak Distribution Boxes + Circuit Code assignment
+ * - Sewage stack distance feasibility warning for toilets
+ */
+export function generateMepPointsForProposal(
+  base: BaseStructure,
+  proposal: DesignProposal,
+  options: { preserveManual?: boolean; postRooms?: PostRenovationRoom[] } = { preserveManual: true }
+): AutoMepGenerationResult {
+  const preserveManual = options.preserveManual !== false;
+  const postRooms = options.postRooms || reconstructPostRenovationRooms(base, proposal);
+  const existingManual = preserveManual
+    ? (proposal.mep_points || []).filter((p) => p.source === 'manual')
+    : [];
+
+  const showerBlocks = proposal.furniture_blocks.filter((f) =>
+    f.block_name.toUpperCase().includes('SHOWER')
+  );
+  const sewageStacks = base.mep_nodes.filter((n) => n.type === 'sewage_stack');
+
+  const generated: ProposalMepPoint[] = [];
+  let elecSeq = 1;
+  let plumbSeq = 1;
+  let openingAvoidedCount = 0;
+  let shearWallWarningCount = 0;
+
+  const pushPoint = (
+    kind: ProposalMepPointKind,
+    rawPt: Point2D,
+    label: string,
+    elevationMm?: number,
+    circuitNote?: string,
+    hostBlockName?: string,
+    snapToWall = true,
+    extraWarning?: string
+  ) => {
+    const meta = MEP_POINT_META[kind];
+    let finalPt = rawPt;
+    let isLoadBearing = false;
+
+    if (snapToWall) {
+      const snap = snapPointToNearestWall(rawPt, base, proposal, 460);
+      finalPt = snap.point;
+      isLoadBearing = Boolean(snap.isLoadBearing);
+      if (snap.shiftedForOpening) openingAvoidedCount++;
+    }
+
+    // GB 50096 Zone 0/1 wet-safety exclusion: no electrical sockets inside shower enclosure
+    if (
+      meta.system === 'electrical' &&
+      kind !== 'switch_panel' &&
+      showerBlocks.some((sb) => pointInsideFurnitureFootprint(finalPt, sb, 80))
+    ) {
+      return;
+    }
+
+    // De-duplicate same-kind points within 220mm
+    const allExisting = [...existingManual, ...generated];
+    const tooClose = allExisting.some(
+      (p) => p.kind === kind && Math.hypot(p.position[0] - finalPt[0], p.position[1] - finalPt[1]) < 220
+    );
+    if (tooClose) return;
+
+    const room = findPostRoomAtPoint(finalPt, postRooms);
+    const circuitCode = resolveCircuitCode(kind, label, room);
+
+    const warnings: string[] = [];
+    if (extraWarning) warnings.push(extraWarning);
+    if (isLoadBearing && meta.system === 'electrical') {
+      warnings.push('承重剪力墙：严禁横向长槽(>300mm)，建议浅槽黄腊管');
+      shearWallWarningCount++;
+    }
+
+    const id =
+      meta.system === 'electrical'
+        ? `el_${String(elecSeq++).padStart(2, '0')}`
+        : `pl_${String(plumbSeq++).padStart(2, '0')}`;
+
+    generated.push({
+      id,
+      system: meta.system,
+      kind,
+      position: [Math.round(finalPt[0] / 10) * 10, Math.round(finalPt[1] / 10) * 10],
+      elevation_mm: elevationMm ?? meta.defaultElevationMm,
+      label,
+      circuit_code: circuitCode,
+      circuit_note: circuitNote ?? meta.defaultNote,
+      host_block_name: hostBlockName,
+      host_wall_load_bearing: isLoadBearing,
+      safety_warning: warnings.length > 0 ? warnings.join('；') : undefined,
+      source: 'auto',
+    });
+  };
+
+  // 1. Furniture & Appliance driven MEP points
+  for (const furn of proposal.furniture_blocks) {
+    const upper = furn.block_name.toUpperCase();
+    const halfW = furn.width / 2;
+    const halfD = furn.depth / 2;
+
+    if (upper.includes('BED_18') || upper.includes('BED_15')) {
+      // Both bedside positions along headboard (-Y back edge) with 2-way switch + USB
+      pushPoint(
+        'socket_5hole',
+        localToWorld(furn, -halfW - 220, -halfD + 40),
+        '床头五孔+双控',
+        680,
+        'N3 卧室普插 + 照明双控位',
+        furn.block_name
+      );
+      pushPoint(
+        'socket_5hole',
+        localToWorld(furn, halfW + 220, -halfD + 40),
+        '床头五孔+双控',
+        680,
+        'N3 卧室普插 + USB/双控位',
+        furn.block_name
+      );
+    } else if (upper.includes('BED')) {
+      pushPoint(
+        'socket_5hole',
+        localToWorld(furn, halfW + 180, -halfD + 40),
+        '床头五孔+双控',
+        680,
+        '单人床头插座 + 双控开关',
+        furn.block_name
+      );
+    } else if (upper.includes('TV')) {
+      pushPoint(
+        'socket_5hole',
+        localToWorld(furn, -240, -halfD),
+        '电视强电组',
+        450,
+        '两组五孔 + 预埋DN50穿线管至H+1100',
+        furn.block_name
+      );
+      pushPoint(
+        'data_network',
+        localToWorld(furn, 240, -halfD),
+        '电视弱电网口',
+        450,
+        '超六类千兆/光纤预埋',
+        furn.block_name
+      );
+    } else if (upper.includes('SOFA')) {
+      pushPoint(
+        'socket_5hole',
+        localToWorld(furn, -halfW - 160, -halfD + 80),
+        '沙发侧五孔',
+        300,
+        '落地灯/扫地机/充电位',
+        furn.block_name
+      );
+      pushPoint(
+        'socket_5hole',
+        localToWorld(furn, halfW + 160, -halfD + 80),
+        '沙发侧五孔',
+        300,
+        '电动沙发/边几充电位',
+        furn.block_name
+      );
+    } else if (upper.includes('DESK')) {
+      pushPoint('socket_5hole', localToWorld(furn, -220, -halfD), '书桌五孔', 300, '电脑主机/升降桌位', furn.block_name);
+      pushPoint('data_network', localToWorld(furn, 220, -halfD), '书桌网口', 300, '超六类千兆网口', furn.block_name);
+    } else if (upper.includes('SIDEBOARD')) {
+      pushPoint(
+        'socket_5hole',
+        localToWorld(furn, 0, -halfD),
+        '餐边轨道插',
+        1100,
+        '直饮机/咖啡机带独立开关',
+        furn.block_name
+      );
+    } else if (upper.includes('ISLAND')) {
+      pushPoint('socket_5hole', localToWorld(furn, 350, 0), '中岛轨道插', 900, '中岛台面小家电', furn.block_name, false);
+      pushPoint('water_cold_hot', localToWorld(furn, -halfW * 0.55, 0), '中岛冷热', 500, '水吧台冷热水', furn.block_name, false);
+      pushPoint('drain_outlet', localToWorld(furn, -halfW * 0.55, 160), '中岛排水', 0, 'DN50 地面预埋排水', furn.block_name, false);
+    } else if (upper.includes('FRIDGE')) {
+      pushPoint('socket_high_power', localToWorld(furn, 0, -halfD), '冰箱专用', 500, 'N4 独立 4mm² 不断电回路', furn.block_name);
+    } else if (upper.includes('TOWER') || upper.includes('OVEN')) {
+      pushPoint('socket_high_power', localToWorld(furn, 0, -halfD), '蒸烤箱16A', 1200, 'N7 16A 独立 4mm² 回路', furn.block_name);
+    } else if (upper.includes('DISHWASHER')) {
+      pushPoint('socket_splashproof', localToWorld(furn, -140, -halfD), '洗碗机插', 500, '水槽邻柜 16A 防溅', furn.block_name);
+      pushPoint('water_cold_hot', localToWorld(furn, 120, -halfD), '洗碗机进水', 500, '冷水角阀（邻柜内）', furn.block_name);
+      pushPoint('drain_outlet', localToWorld(furn, 0, -halfD + 120), '洗碗机排水', 0, '接水槽主下水三通', furn.block_name, false);
+    } else if (upper.includes('KITCHEN_COUNTER_2400') || upper.includes('KITCHEN')) {
+      // Avoid stove & sink center: place counter sockets at safe preparation zone
+      pushPoint(
+        'socket_splashproof',
+        localToWorld(furn, -halfW * 0.12, -halfD),
+        '厨台防溅插',
+        1150,
+        'N5 台面小家电带开关（避开灶具水槽）',
+        furn.block_name
+      );
+      pushPoint('socket_5hole', localToWorld(furn, halfW * 0.55, -halfD), '油烟机插', 2150, '烟机吊柜内高置五孔', furn.block_name);
+      if (upper.includes('2400')) {
+        pushPoint('water_cold_hot', localToWorld(furn, -halfW * 0.6, -halfD), '水槽冷热', 500, '左热右冷+净水三通', furn.block_name);
+        pushPoint('drain_outlet', localToWorld(furn, -halfW * 0.6, -halfD + 160), '水槽排水', 0, 'DN50 橱柜下水', furn.block_name, false);
+      }
+    } else if (upper.includes('VANITY') || upper.includes('BASIN')) {
+      pushPoint(
+        'socket_splashproof',
+        localToWorld(furn, halfW * 0.55, -halfD),
+        '台盆防溅插',
+        1250,
+        'N6 吹风机/电动牙刷 IP44 防溅盒',
+        furn.block_name
+      );
+      pushPoint('water_cold_hot', localToWorld(furn, 0, -halfD), '台盆冷热', 500, '左热右冷间距 150mm', furn.block_name);
+      pushPoint('drain_outlet', localToWorld(furn, 0, -halfD + 140), '台盆排水', 0, '建议墙排下水 H+420', furn.block_name, false);
+    } else if (upper.includes('TOILET') || upper.includes('WC')) {
+      let drainWarn: string | undefined;
+      if (sewageStacks.length > 0) {
+        const minDist = Math.min(
+          ...sewageStacks.map((s) => Math.hypot(s.center[0] - furn.insert_point[0], s.center[1] - furn.insert_point[1]))
+        );
+        if (minDist > 1500) {
+          drainWarn = `距排污立管 ${Math.round(minDist)}mm(>1500mm)，建议壁挂假墙或同层降板排水`;
+        }
+      }
+      pushPoint(
+        'socket_splashproof',
+        localToWorld(furn, halfW + 130, -halfD + 60),
+        '智能马桶插',
+        400,
+        'N6 马桶右侧 IP44 防溅盒',
+        furn.block_name
+      );
+      pushPoint(
+        'water_cold_hot',
+        localToWorld(furn, -halfW - 110, -halfD + 60),
+        '马桶冷水角阀',
+        250,
+        '冷水进水口（左/下侧）',
+        furn.block_name,
+        true,
+        drainWarn
+      );
+    } else if (upper.includes('SHOWER')) {
+      pushPoint('water_cold_hot', localToWorld(furn, 0, -halfD), '花洒冷热', 1100, '左热右冷中心距 150mm', furn.block_name);
+      pushPoint('drain_outlet', localToWorld(furn, halfW * 0.55, halfD * 0.55), '淋浴地漏', 0, '深水封长条防臭地漏（最低点）', furn.block_name, false);
+    } else if (upper.includes('WASHER') || upper.includes('DRYER')) {
+      pushPoint('socket_splashproof', localToWorld(furn, -140, -halfD), '洗烘双位插', 1200, 'IP44 防溅盒五孔', furn.block_name);
+      pushPoint('water_cold_hot', localToWorld(furn, 140, -halfD), '洗衣进水', 1100, '洗衣机专用止水龙头', furn.block_name);
+      pushPoint('drain_outlet', localToWorld(furn, 0, -halfD + 140), '洗衣地漏', 0, '洗衣机专用防溢地漏', furn.block_name, false);
+    } else if (upper.includes('AC_')) {
+      pushPoint('socket_high_power', localToWorld(furn, halfW + 100, -halfD), '空调16A', 2150, 'N7 16A 独立 4mm² 回路', furn.block_name);
+    }
+  }
+
+  // 2. Door-adjacent lighting switches + Entry PZ30 Strong & Weak Distribution Boxes
+  const demolished = new Set(proposal.demolished_walls.map((d) => d.wall_id));
+  const wallLookup = new Map<string, Wall>();
+  for (const w of base.walls) wallLookup.set(w.id, w);
+  proposal.new_walls.forEach((nw, idx) => {
+    const id = nw.id || `nw_${String(idx + 1).padStart(2, '0')}`;
+    wallLookup.set(id, {
+      id,
+      start: nw.start,
+      end: nw.end,
+      thickness: nw.thickness,
+      is_load_bearing: false,
+      demolishable: true,
+    });
+  });
+
+  const allDoors = [
+    ...base.openings.filter((o) => !demolished.has(o.wall_id)),
+    ...(proposal.new_openings || []),
+  ].filter((o) => o.type === 'door' || o.type === 'entry_door');
+
+  let placedDistBoxes = false;
+
+  for (const door of allDoors) {
+    const host = wallLookup.get(door.wall_id);
+    if (!host) continue;
+    const len = wallLengthMm(host.start, host.end);
+    if (len < 300) continue;
+    const ux = (host.end[0] - host.start[0]) / len;
+    const uy = (host.end[1] - host.start[1]) / len;
+    // Place lighting switch 180mm past the latch side of the door jamb
+    const hingeRight = door.swing_dir === 'right_in' || door.swing_dir === 'right_out';
+    const switchOffset = hingeRight
+      ? Math.max(120, door.offset_from_start - 180)
+      : Math.min(len - 120, door.offset_from_start + door.width + 180);
+    const nx = -uy;
+    const ny = ux;
+    const inward = door.swing_dir === 'left_out' || door.swing_dir === 'right_out' ? -1 : 1;
+    const rawSwitchPt: Point2D = [
+      host.start[0] + ux * switchOffset + inward * nx * (host.thickness / 2 + 45),
+      host.start[1] + uy * switchOffset + inward * ny * (host.thickness / 2 + 45),
+    ];
+    pushPoint(
+      'switch_panel',
+      rawSwitchPt,
+      door.type === 'entry_door' ? '入户总控开关' : '照明开关',
+      1300,
+      door.type === 'entry_door' ? 'N1 一键总控 + 玄关/客厅双控' : 'N1 门边单/双控照明开关',
+      door.id,
+      true
+    );
+
+    // Place Strong (PZ30) & Weak distribution boxes near entry door
+    if (door.type === 'entry_door' && !placedDistBoxes) {
+      const boxOffset = hingeRight
+        ? Math.max(180, door.offset_from_start - 480)
+        : Math.min(len - 180, door.offset_from_start + door.width + 480);
+      const strongPt: Point2D = [
+        host.start[0] + ux * boxOffset + inward * nx * (host.thickness / 2 + 45),
+        host.start[1] + uy * boxOffset + inward * ny * (host.thickness / 2 + 45),
+      ];
+      const weakOffset = hingeRight
+        ? Math.min(len - 180, door.offset_from_start + door.width + 320)
+        : Math.max(180, door.offset_from_start - 320);
+      const weakPt: Point2D = [
+        host.start[0] + ux * weakOffset + inward * nx * (host.thickness / 2 + 45),
+        host.start[1] + uy * weakOffset + inward * ny * (host.thickness / 2 + 45),
+      ];
+      pushPoint('dist_box_strong', strongPt, '强电总箱 PZ30', 1600, '18回路空开+漏保总箱', door.id, true);
+      pushPoint('dist_box_weak', weakPt, '弱电信息箱', 450, '光纤入户+千兆路由预埋', door.id, true);
+      placedDistBoxes = true;
+    }
+  }
+
+  // 3. Electric curtain motor outlet near wide exterior windows (>= 1800mm)
+  const activeWindows = base.openings.filter(
+    (o) => !demolished.has(o.wall_id) && (o.type === 'window' || o.type === 'bay_window') && o.width >= 1800
+  );
+  for (const win of activeWindows) {
+    const host = wallLookup.get(win.wall_id);
+    if (!host) continue;
+    const len = wallLengthMm(host.start, host.end);
+    if (len < 400) continue;
+    const ux = (host.end[0] - host.start[0]) / len;
+    const uy = (host.end[1] - host.start[1]) / len;
+    const edgeOffset = Math.min(len - 120, win.offset_from_start + win.width + 140);
+    // Project slightly inward toward floorplan centroid
+    const planCenterX = base.walls.reduce((s, w) => s + w.start[0] + w.end[0], 0) / Math.max(1, base.walls.length * 2);
+    const planCenterY = base.walls.reduce((s, w) => s + w.start[1] + w.end[1], 0) / Math.max(1, base.walls.length * 2);
+    const wx = host.start[0] + ux * edgeOffset;
+    const wy = host.start[1] + uy * edgeOffset;
+    const nx = -uy;
+    const ny = ux;
+    const inwardSign = (planCenterX - wx) * nx + (planCenterY - wy) * ny >= 0 ? 1 : -1;
+    const curtainPt: Point2D = [
+      wx + inwardSign * nx * (host.thickness / 2 + 45),
+      wy + inwardSign * ny * (host.thickness / 2 + 45),
+    ];
+    pushPoint(
+      'socket_5hole',
+      curtainPt,
+      '电动窗帘插',
+      2400,
+      '窗帘盒内侧高置五孔（电动窗帘）',
+      win.id,
+      true
+    );
+  }
+
+  return {
+    points: [...existingManual, ...generated],
+    autoCount: generated.length,
+    preservedManualCount: existingManual.length,
+    openingAvoidedCount,
+    shearWallWarningCount,
+  };
+}

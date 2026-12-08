@@ -41,7 +41,7 @@ function pointDistanceToSegment(pt: Point2D, a: Point2D, b: Point2D): number {
   return Math.hypot(pt[0] - (a[0] + t * dx), pt[1] - (a[1] + t * dy));
 }
 
-function isPointBlockedByObstacles(
+export function isPointBlockedByObstacles(
   pt: Point2D,
   beams: Beam[],
   vents: HvacVent[],
@@ -384,7 +384,8 @@ export function generateCeilingAndLightingPlan(
       rawPos: Point2D,
       wattSpec: string,
       label: string,
-      endPos?: Point2D
+      endPos?: Point2D,
+      hostFurn?: FurnitureBlock
     ) => {
       const safe = avoidCeilingObstacles(rawPos, room.polygon, base.beams, hvacVents);
       // Avoid duplicates within 450mm
@@ -395,6 +396,7 @@ export function generateCeilingAndLightingPlan(
       ) {
         return;
       }
+      const hostIdx = hostFurn ? proposal.furniture_blocks.indexOf(hostFurn) : -1;
       const item: LuminairePoint = {
         id: `lt_${String(lightSeq++).padStart(2, '0')}`,
         room_id: room.id,
@@ -405,6 +407,8 @@ export function generateCeilingAndLightingPlan(
         watt_spec: wattSpec,
         label,
         shifted_for_obstacle: safe.shifted,
+        host_furniture_index: hostIdx >= 0 ? hostIdx : undefined,
+        source: 'auto',
       };
       roomLights.push(item);
       luminaires.push(item);
@@ -417,7 +421,7 @@ export function generateCeilingAndLightingPlan(
         return u.includes('VANITY') || u.includes('BASIN');
       });
       if (vanity) {
-        addLight('mirror_light', localToWorld(vanity, 0, -vanity.depth * 0.25), '12W 4000K', '镜前防雾灯');
+        addLight('mirror_light', localToWorld(vanity, 0, -vanity.depth * 0.25), '12W 4000K', '镜前防雾灯', undefined, vanity);
       }
     } else if (room.function_kind === 'kitchen') {
       const stepX = roomW > 2200 ? roomW * 0.28 : 0;
@@ -431,29 +435,29 @@ export function generateCeilingAndLightingPlan(
       const bed = furnInRoom.find((f) => f.block_name.toUpperCase().includes('BED'));
       if (bed) {
         // Place main/recessed lights at bed foot 1/3 line to avoid pillow glare!
-        addLight('downlight', localToWorld(bed, 0, bed.depth * 0.28), '12W 3500K 防眩', '床尾防眩主筒灯');
-        addLight('spotlight', localToWorld(bed, -bed.width * 0.45, bed.depth * 0.35), '7W 3000K', '洗墙射灯');
-        addLight('spotlight', localToWorld(bed, bed.width * 0.45, bed.depth * 0.35), '7W 3000K', '洗墙射灯');
+        addLight('downlight', localToWorld(bed, 0, bed.depth * 0.28), '12W 3500K 防眩', '床尾防眩主筒灯', undefined, bed);
+        addLight('spotlight', localToWorld(bed, -bed.width * 0.45, bed.depth * 0.35), '7W 3000K', '洗墙射灯', undefined, bed);
+        addLight('spotlight', localToWorld(bed, bed.width * 0.45, bed.depth * 0.35), '7W 3000K', '洗墙射灯', undefined, bed);
       } else {
         addLight('downlight', centroid, '15W 3500K', '卧室主照明');
       }
       const wardrobe = furnInRoom.find((f) => f.block_name.toUpperCase().includes('WARDROBE'));
       if (wardrobe) {
-        addLight('spotlight', localToWorld(wardrobe, 0, wardrobe.depth / 2 + 320), '7W 3500K', '衣柜前洗墙射灯');
+        addLight('spotlight', localToWorld(wardrobe, 0, wardrobe.depth / 2 + 320), '7W 3500K', '衣柜前洗墙射灯', undefined, wardrobe);
       }
     } else if (room.function_kind === 'living' || room.function_kind === 'ldk' || room.function_kind === 'dining') {
       // Dining chandelier anchored directly on dining table
       const dining = furnInRoom.find((f) => f.block_name.toUpperCase().includes('DINING'));
       if (dining) {
-        addLight('pendant', dining.insert_point, '36W 3000K 吊灯', '餐厅主吊灯');
+        addLight('pendant', dining.insert_point, '36W 3000K 吊灯', '餐厅主吊灯', undefined, dining);
       }
 
       // TV wall anti-glare wash spotlights
       const tv = furnInRoom.find((f) => f.block_name.toUpperCase().includes('TV'));
       if (tv) {
-        addLight('spotlight', localToWorld(tv, -tv.width * 0.36, 180), '7W 3500K', '电视墙洗墙射灯');
-        addLight('spotlight', localToWorld(tv, 0, 180), '7W 3500K', '电视墙洗墙射灯');
-        addLight('spotlight', localToWorld(tv, tv.width * 0.36, 180), '7W 3500K', '电视墙洗墙射灯');
+        addLight('spotlight', localToWorld(tv, -tv.width * 0.36, 180), '7W 3500K', '电视墙洗墙射灯', undefined, tv);
+        addLight('spotlight', localToWorld(tv, 0, 180), '7W 3500K', '电视墙洗墙射灯', undefined, tv);
+        addLight('spotlight', localToWorld(tv, tv.width * 0.36, 180), '7W 3500K', '电视墙洗墙射灯', undefined, tv);
       }
 
       // Sofa / living linear magnetic track or balanced downlight grid
@@ -461,9 +465,9 @@ export function generateCeilingAndLightingPlan(
       if (sofa) {
         const trackL = localToWorld(sofa, -sofa.width * 0.38, sofa.depth * 0.55);
         const trackR = localToWorld(sofa, sofa.width * 0.38, sofa.depth * 0.55);
-        addLight('linear_strip', trackL, '36W 3500K 磁吸轨道', '客厅磁吸泛光轨道', trackR);
-        addLight('downlight', localToWorld(sofa, -sofa.width * 0.3, -sofa.depth * 0.15), '9W 3500K', '沙发区防眩筒灯');
-        addLight('downlight', localToWorld(sofa, sofa.width * 0.3, -sofa.depth * 0.15), '9W 3500K', '沙发区防眩筒灯');
+        addLight('linear_strip', trackL, '36W 3500K 磁吸轨道', '客厅磁吸泛光轨道', trackR, sofa);
+        addLight('downlight', localToWorld(sofa, -sofa.width * 0.3, -sofa.depth * 0.15), '9W 3500K', '沙发区防眩筒灯', undefined, sofa);
+        addLight('downlight', localToWorld(sofa, sofa.width * 0.3, -sofa.depth * 0.15), '9W 3500K', '沙发区防眩筒灯', undefined, sofa);
       }
 
       if (roomLights.length === 0) {
@@ -491,15 +495,15 @@ export function generateCeilingAndLightingPlan(
       addLight('downlight', centroid, '12W 4000K', `${room.label}主灯`);
       const desk = furnInRoom.find((f) => f.block_name.toUpperCase().includes('DESK'));
       if (desk) {
-        addLight('spotlight', localToWorld(desk, 0, 0), '9W 4000K', '书桌重点照明');
+        addLight('spotlight', localToWorld(desk, 0, 0), '9W 4000K', '书桌重点照明', undefined, desk);
       }
     }
 
-    // 4. Lighting Control Circuit & Multi-Way Switch Arcs
+    // 4. Lighting Control Circuit & Multi-Way Switch Arcs (bound 1:1 to A-05 MEP switch IDs)
     if (roomLights.length > 0) {
-      // Find nearest door switch for this room
       const roomSwitches: Point2D[] = [];
-      let bestSw: Point2D | null = null;
+      const roomSwitchMepIds: (string | null)[] = [];
+      let bestSw: (typeof switches)[number] | null = null;
       let bestSwDist = Infinity;
       for (const sw of switches) {
         const inside = pointInPolygon2D(sw.position, room.polygon);
@@ -507,20 +511,25 @@ export function generateCeilingAndLightingPlan(
         const score = inside ? d * 0.25 : d;
         if (score < bestSwDist && (inside || d < Math.max(roomW, roomH) * 0.95)) {
           bestSwDist = score;
-          bestSw = sw.position;
+          bestSw = sw;
         }
       }
-      if (bestSw) roomSwitches.push(bestSw);
+      if (bestSw) {
+        roomSwitches.push(bestSw.position);
+        roomSwitchMepIds.push(bestSw.id);
+      }
 
       // Bedrooms automatically get 2-way switching linked to bedside switch
       if (room.function_kind === 'bedroom') {
         const bedsideInRoom = bedsidePoints.find((bp) => pointInPolygon2D(bp.position, room.polygon));
-        if (bedsideInRoom) roomSwitches.push(bedsideInRoom.position);
+        if (bedsideInRoom) {
+          roomSwitches.push(bedsideInRoom.position);
+          roomSwitchMepIds.push(bedsideInRoom.id);
+        }
       }
 
       const arcs: LightingCircuit['arcs'] = [];
       if (roomSwitches.length > 0) {
-        // Connect primary switch to nearest luminaire, then chain luminaires cleanly
         const primarySw = roomSwitches[0];
         const sortedLights = [...roomLights].sort(
           (a, b) =>
@@ -531,7 +540,6 @@ export function generateCeilingAndLightingPlan(
         for (let i = 0; i < sortedLights.length - 1; i++) {
           arcs.push(makeControlArc(sortedLights[i].position, sortedLights[i + 1].position, i % 2 === 0 ? 1 : -1));
         }
-        // Secondary 2-way switch connects to primary luminaire
         if (roomSwitches.length >= 2) {
           arcs.push(makeControlArc(roomSwitches[1], sortedLights[0].position, -1));
         }
@@ -543,6 +551,7 @@ export function generateCeilingAndLightingPlan(
         control_type: roomSwitches.length >= 3 ? '3-way' : roomSwitches.length === 2 ? '2-way' : '1-way',
         luminaire_ids: roomLights.map((l) => l.id),
         switch_positions: roomSwitches,
+        switch_mep_ids: roomSwitchMepIds,
         arcs,
       });
     }

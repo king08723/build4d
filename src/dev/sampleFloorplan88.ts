@@ -1,4 +1,5 @@
 import type { BaseStructure, BimDocument, DesignProposal, WorkflowStage } from '../shared/bimSchema';
+import type { BoqCalculationSettings } from '../lib/boqCalculator';
 import { enforceAndSolveProposal } from '../lib/ergonomicSolver';
 import { enrichProposalWithConstructionPlans } from '../lib/constructionSync';
 
@@ -15,6 +16,8 @@ export interface WorkspaceCacheSnapshot {
   doc: BimDocument;
   stage: WorkflowStage;
   activeProposalId: string | null;
+  boqSettings?: BoqCalculationSettings;
+  boqUnitPriceOverrides?: Record<string, number>;
   savedAt: number;
 }
 

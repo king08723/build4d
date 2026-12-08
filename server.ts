@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -715,6 +716,7 @@ app.post('/api/export-dxf', (req, res) => {
 async function startServer() {
   const port = Number(process.env.PORT) || 3000;
   const distDir = path.resolve(__dirname, 'dist');
+  const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV === 'production' && fs.existsSync(distDir)) {
     app.use(express.static(distDir));
@@ -724,13 +726,17 @@ async function startServer() {
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
 
-  app.listen(port, '0.0.0.0', () => {
+  httpServer.listen(port, '0.0.0.0', () => {
     console.log(`[图构 CAD] Server listening on http://0.0.0.0:${port}`);
   });
 }

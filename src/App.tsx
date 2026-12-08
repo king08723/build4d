@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download } from 'lucide-react';
+import { Download, FileSpreadsheet } from 'lucide-react';
 import {
   CAD_LAYERS,
   HVAC_VENT_META,
@@ -9,6 +9,7 @@ import {
   type BimDocument,
   type CadLayerId,
   type CeilingZone,
+  type CrossDisciplineClash,
   type CurtainBox,
   type DesignProposal,
   type DrawingSheetMode,
@@ -37,18 +38,30 @@ import { getBlockDefinition } from './shared/cadBlocks';
 import { type CvPreAnalysisResult, analyzeFloorplanBitmap } from './lib/cvPreAnalyzer';
 import type { RectificationStats } from './lib/floorplanRectifier';
 import { enforceAndSolveProposal, evaluateProposalCompliance } from './lib/ergonomicSolver';
-import { enrichProposalWithConstructionPlans } from './lib/constructionSync';
-import { generateCeilingAndLightingPlan, rebuildLightingCircuits } from './lib/ceilingSolver';
+import {
+  type SyncTargetSheet,
+  enrichProposalWithConstructionPlans,
+  evaluateCrossDisciplineClashes,
+  isConstructionPlanStale,
+} from './lib/constructionSync';
+import { rebuildLightingCircuits } from './lib/ceilingSolver';
 import {
   optimizeSinglePavingZone,
   recalculatePavingZoneMetrics,
   summarizePavingPlan,
 } from './lib/pavingSolver';
 import { DEFAULT_DXF_OPTIONS, type DxfExportOptions, exportBimToDxf } from './lib/dxfExporter';
+import {
+  DEFAULT_BOQ_SETTINGS,
+  type BoqCalculationSettings,
+  calculateBimBoq,
+} from './lib/boqCalculator';
+import { exportBoqToCsv, exportBoqToExcel } from './lib/boqExcelExporter';
 import { CadCanvas, type ProofingTool } from './components/CadCanvas';
 import { LeftSidebar } from './components/LeftSidebar';
 import { RightInspector } from './components/RightInspector';
 import { CodeExportModal } from './components/CodeExportModal';
+import { BoqWorkspace } from './components/BoqWorkspace';
 import {
   DEV_FIXTURES_ENABLED,
   buildSample88BimDocument,
@@ -100,6 +113,163 @@ function pointInPolygon(pt: Point2D, poly: Point2D[]): boolean {
     if (intersect) inside = !inside;
   }
   return inside;
+}
+
+/**
+ * Moves an A-05 MEP point and propagates single-source-of-truth updates in real time:
+ * - Lighting switches / bedside 2-way switches -> bound A-07 circuit switch_positions & arcs
+ * - Floor drains -> bound A-08 wet-zone drain_slope_arrow endpoint
+ */
+function applyMepPointMoveWithCrossLinks(
+  p: DesignProposal,
+  index: number,
+  nextPos: Point2D
+): DesignProposal {
+  const mepList = p.mep_points || [];
+  const target = mepList[index];
+  if (!target) return p;
+  const oldPos = target.position;
+  const nextMepPoints = mepList.map((mp, i) =>
+    i === index ? { ...mp, position: nextPos, source: 'manual' as const } : mp
+  );
+
+  let nextCeilingPlan = p.ceiling_plan;
+  if (
+    nextCeilingPlan &&
+    (target.kind === 'switch_panel' || target.label.includes('床头'))
+  ) {
+    let circuitChanged = false;
+    const updatedCircuits = nextCeilingPlan.circuits.map((c) => {
+      const mepIds = c.switch_mep_ids
+        ? [...c.switch_mep_ids]
+        : c.switch_positions.map(() => null as string | null);
+      let localChanged = false;
+      const updatedPositions = c.switch_positions.map((sp, sIdx) => {
+        const boundMatch = mepIds[sIdx] === target.id;
+        const legacyNear =
+          !mepIds[sIdx] && Math.hypot(sp[0] - oldPos[0], sp[1] - oldPos[1]) <= 160;
+        if (boundMatch || legacyNear) {
+          mepIds[sIdx] = target.id;
+          localChanged = true;
+          return nextPos;
+        }
+        return sp;
+      });
+      if (!localChanged) return c;
+      circuitChanged = true;
+      return {
+        ...c,
+        switch_positions: updatedPositions,
+        switch_mep_ids: mepIds,
+      };
+    });
+    if (circuitChanged) {
+      nextCeilingPlan = {
+        ...nextCeilingPlan,
+        circuits: rebuildLightingCircuits(updatedCircuits, nextCeilingPlan.luminaires),
+      };
+    }
+  }
+
+  let nextPavingPlan = p.paving_plan;
+  if (nextPavingPlan && target.kind === 'drain_outlet') {
+    let pavingChanged = false;
+    const updatedZones = nextPavingPlan.zones.map((z) => {
+      if (!z.drain_slope_arrow) return z;
+      const boundMatch = z.drain_mep_id === target.id;
+      const legacyNear =
+        !z.drain_mep_id &&
+        Math.hypot(z.drain_slope_arrow.to[0] - oldPos[0], z.drain_slope_arrow.to[1] - oldPos[1]) <= 160;
+      if (!boundMatch && !legacyNear) return z;
+      pavingChanged = true;
+      return {
+        ...z,
+        drain_mep_id: target.id,
+        drain_slope_arrow: {
+          ...z.drain_slope_arrow,
+          to: nextPos,
+        },
+      };
+    });
+    if (pavingChanged) {
+      nextPavingPlan = {
+        ...nextPavingPlan,
+        zones: updatedZones,
+      };
+    }
+  }
+
+  return {
+    ...p,
+    mep_points: nextMepPoints,
+    ceiling_plan: nextCeilingPlan,
+    paving_plan: nextPavingPlan,
+  };
+}
+
+/**
+ * Moves an A-04 furniture block and optionally translates its hosted A-05 MEP points
+ * and A-07 luminaires (e.g., dining pendant, bedside outlets/lights, TV spotlights) together.
+ */
+function applyFurnitureMoveWithCrossLinks(
+  p: DesignProposal,
+  index: number,
+  nextCenter: Point2D,
+  linkHosted: boolean
+): DesignProposal {
+  const prevFurn = p.furniture_blocks[index];
+  if (!prevFurn) return p;
+  const dx = Math.round(nextCenter[0] - prevFurn.insert_point[0]);
+  const dy = Math.round(nextCenter[1] - prevFurn.insert_point[1]);
+
+  let nextProposal: DesignProposal = {
+    ...p,
+    furniture_blocks: p.furniture_blocks.map((f, i) =>
+      i === index ? { ...f, insert_point: nextCenter } : f
+    ),
+  };
+
+  if (!linkHosted || (dx === 0 && dy === 0)) {
+    return nextProposal;
+  }
+
+  // 1. Shift hosted A-05 MEP points (and cascade switches/drains into A-07/A-08)
+  const mepList = nextProposal.mep_points || [];
+  for (let i = 0; i < mepList.length; i++) {
+    const mp = mepList[i];
+    if (mp.host_furniture_index === index) {
+      const shiftedPos: Point2D = [mp.position[0] + dx, mp.position[1] + dy];
+      nextProposal = applyMepPointMoveWithCrossLinks(nextProposal, i, shiftedPos);
+    }
+  }
+
+  // 2. Shift hosted A-07 luminaires and rebuild switching arcs
+  if (nextProposal.ceiling_plan) {
+    let lumChanged = false;
+    const nextLuminaires = nextProposal.ceiling_plan.luminaires.map((lt) => {
+      if (lt.host_furniture_index !== index) return lt;
+      lumChanged = true;
+      return {
+        ...lt,
+        position: [lt.position[0] + dx, lt.position[1] + dy] as Point2D,
+        end_position: lt.end_position
+          ? ([lt.end_position[0] + dx, lt.end_position[1] + dy] as Point2D)
+          : undefined,
+      };
+    });
+    if (lumChanged) {
+      nextProposal = {
+        ...nextProposal,
+        ceiling_plan: {
+          ...nextProposal.ceiling_plan,
+          luminaires: nextLuminaires,
+          circuits: rebuildLightingCircuits(nextProposal.ceiling_plan.circuits, nextLuminaires),
+        },
+      };
+    }
+  }
+
+  return nextProposal;
 }
 
 async function runAsyncJob<T>(
@@ -220,7 +390,12 @@ export default function App() {
     }
     return map;
   });
-  const [stage, setStage] = useState<WorkflowStage>(() => initialCache?.stage || 'base');
+  const [stage, setStage] = useState<WorkflowStage>(() => {
+    const cached = initialCache?.stage as string | undefined;
+    if (cached === 'base' || cached === 'design' || cached === 'boq') return cached;
+    if (cached === 'export') return 'design';
+    return 'base';
+  });
   const [activeProposalId, setActiveProposalId] = useState<string | null>(
     () => initialCache?.activeProposalId ?? initialCache?.doc?.design_proposals?.[0]?.proposal_id ?? null
   );
@@ -231,17 +406,6 @@ export default function App() {
   const [activeTool, setActiveTool] = useState<ProofingTool>('select');
   const [leftPanelOpen, setLeftPanelOpen] = useState(true);
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
-
-  useEffect(() => {
-    if (!DEV_FIXTURES_ENABLED) return;
-    if (doc.base_structure.walls.length === 0) return;
-    saveWorkspaceCache({
-      doc,
-      stage,
-      activeProposalId,
-      savedAt: Date.now(),
-    });
-  }, [doc, stage, activeProposalId]);
 
   // Stage 1: Hybrid Vision state
   const [cvResult, setCvResult] = useState<CvPreAnalysisResult | null>(null);
@@ -261,6 +425,7 @@ export default function App() {
   const [focusPoint, setFocusPoint] = useState<Point2D | null>(null);
   const [showRenovationOverlay, setShowRenovationOverlay] = useState(true);
   const [showMepOverlay, setShowMepOverlay] = useState(false);
+  const [linkFurnitureMove, setLinkFurnitureMove] = useState(true);
   const [pendingFurnitureBlock, setPendingFurnitureBlock] = useState<string>('SOFA_3SEAT_2400');
   const [pendingFurnitureRotation, setPendingFurnitureRotation] = useState<number>(0);
   const [pendingMepKind, setPendingMepKind] = useState<ProposalMepPointKind>('socket_5hole');
@@ -268,14 +433,45 @@ export default function App() {
   const [pendingLuminaireKind, setPendingLuminaireKind] = useState<LuminaireKind>('downlight');
   const [newDoorType, setNewDoorType] = useState<'door' | 'sliding_door'>('door');
 
-  // Stage 3: Export & Code Modal state
+  // Stage 3: BOQ Calculation & Pricing state
+  const [boqSettings, setBoqSettings] = useState<BoqCalculationSettings>(() => ({
+    ...DEFAULT_BOQ_SETTINGS,
+    ...(initialCache?.boqSettings || {}),
+    slabHeightMm:
+      initialCache?.doc?.meta?.slab_height_mm ||
+      initialCache?.boqSettings?.slabHeightMm ||
+      DEFAULT_BOQ_SETTINGS.slabHeightMm,
+    floorBuildupMm:
+      initialCache?.doc?.meta?.floor_buildup_mm ??
+      initialCache?.boqSettings?.floorBuildupMm ??
+      DEFAULT_BOQ_SETTINGS.floorBuildupMm,
+  }));
+  const [boqUnitPriceOverrides, setBoqUnitPriceOverrides] = useState<Record<string, number>>(
+    () => initialCache?.boqUnitPriceOverrides || {}
+  );
+
+  useEffect(() => {
+    if (!DEV_FIXTURES_ENABLED) return;
+    if (doc.base_structure.walls.length === 0) return;
+    saveWorkspaceCache({
+      doc,
+      stage,
+      activeProposalId,
+      boqSettings,
+      boqUnitPriceOverrides,
+      savedAt: Date.now(),
+    });
+  }, [doc, stage, activeProposalId, boqSettings, boqUnitPriceOverrides]);
+
+  // Stage 2 integrated Export & Code Modal state
   const [designSheet, setDesignSheet] = useState<ExportSheetId>('layout');
+  const [showQuadPreview, setShowQuadPreview] = useState(false);
   const [dxfOptions, setDxfOptions] = useState<DxfExportOptions>(DEFAULT_DXF_OPTIONS);
   const [codeModalOpen, setCodeModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const sheetMode: DrawingSheetMode =
-    stage === 'base' ? 'original' : stage === 'design' ? designSheet : 'quad';
+    stage === 'base' ? 'original' : showQuadPreview ? 'quad' : designSheet;
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -375,10 +571,92 @@ export default function App() {
     return evaluateProposalCompliance(doc.base_structure, activeProposal);
   }, [doc.base_structure, activeProposal]);
 
+  const isConstructionStale = useMemo(
+    () => isConstructionPlanStale(doc.meta, doc.base_structure, activeProposal),
+    [doc.meta, doc.base_structure, activeProposal]
+  );
+
+  const crossClashes = useMemo(
+    () => evaluateCrossDisciplineClashes(doc.base_structure, activeProposal),
+    [doc.base_structure, activeProposal]
+  );
+
+  const clashCountBySheet = useMemo(() => {
+    const counts: Partial<Record<ExportSheetId, number>> = {};
+    for (const c of crossClashes) {
+      counts[c.sheet] = (counts[c.sheet] || 0) + 1;
+    }
+    return counts;
+  }, [crossClashes]);
+
+  const effectiveBoqSettings = useMemo<BoqCalculationSettings>(
+    () => ({
+      ...boqSettings,
+      slabHeightMm: doc.meta.slab_height_mm || boqSettings.slabHeightMm,
+      floorBuildupMm: doc.meta.floor_buildup_mm ?? boqSettings.floorBuildupMm,
+    }),
+    [boqSettings, doc.meta.slab_height_mm, doc.meta.floor_buildup_mm]
+  );
+
+  const boqReport = useMemo(
+    () => calculateBimBoq(doc, activeProposal, effectiveBoqSettings, boqUnitPriceOverrides),
+    [doc, activeProposal, effectiveBoqSettings, boqUnitPriceOverrides]
+  );
+
+  const allProposalBoqReports = useMemo(
+    () =>
+      doc.design_proposals.map((p) =>
+        calculateBimBoq(doc, p, effectiveBoqSettings, boqUnitPriceOverrides)
+      ),
+    [doc, effectiveBoqSettings, boqUnitPriceOverrides]
+  );
+
+  const handleUpdateBoqSettings = useCallback(
+    (patch: Partial<BoqCalculationSettings>) => {
+      setBoqSettings((prev) => ({ ...prev, ...patch }));
+      if (patch.slabHeightMm !== undefined || patch.floorBuildupMm !== undefined) {
+        setDocNoHistory((prev) => {
+          const nextMeta = {
+            ...prev.meta,
+            ...(patch.slabHeightMm !== undefined ? { slab_height_mm: patch.slabHeightMm } : {}),
+            ...(patch.floorBuildupMm !== undefined ? { floor_buildup_mm: patch.floorBuildupMm } : {}),
+          };
+          return {
+            ...prev,
+            meta: nextMeta,
+          };
+        });
+      }
+    },
+    [setDocNoHistory]
+  );
+
+  const handleUpdateBoqUnitPrice = useCallback((itemId: string, price: number | null) => {
+    setBoqUnitPriceOverrides((prev) => {
+      if (price === null) {
+        const next = { ...prev };
+        delete next[itemId];
+        return next;
+      }
+      return { ...prev, [itemId]: price };
+    });
+  }, []);
+
+  const handleResetBoqPrices = useCallback(() => {
+    setBoqUnitPriceOverrides({});
+    showToast('已恢复当前档位的默认参考单价');
+  }, [showToast]);
+
   const handleStageChange = (next: WorkflowStage) => {
     setStage(next);
     setActiveTool('select');
     setFocusPoint(null);
+    if (next !== 'design') {
+      setShowQuadPreview(false);
+    }
+    if (next === 'boq') {
+      setLeftPanelOpen(true);
+    }
   };
 
   // Stage 1 Handlers
@@ -701,12 +979,9 @@ export default function App() {
   );
 
   const handleMoveFurniture = (index: number, nextCenter: Point2D) => {
-    dragActiveProposal((p) => ({
-      ...p,
-      furniture_blocks: p.furniture_blocks.map((f, i) =>
-        i === index ? { ...f, insert_point: nextCenter } : f
-      ),
-    }));
+    dragActiveProposal((p) =>
+      applyFurnitureMoveWithCrossLinks(p, index, nextCenter, linkFurnitureMove)
+    );
   };
 
   const handleUpdateFurniture = (index: number, furn: FurnitureBlock) => {
@@ -721,6 +996,29 @@ export default function App() {
       commitActiveProposal((p) => ({
         ...p,
         furniture_blocks: p.furniture_blocks.filter((_, i) => i !== index),
+        mep_points: p.mep_points?.map((mp) => {
+          if (mp.host_furniture_index === undefined) return mp;
+          if (mp.host_furniture_index === index) return { ...mp, host_furniture_index: undefined };
+          if (mp.host_furniture_index > index) {
+            return { ...mp, host_furniture_index: mp.host_furniture_index - 1 };
+          }
+          return mp;
+        }),
+        ceiling_plan: p.ceiling_plan
+          ? {
+              ...p.ceiling_plan,
+              luminaires: p.ceiling_plan.luminaires.map((lt) => {
+                if (lt.host_furniture_index === undefined) return lt;
+                if (lt.host_furniture_index === index) {
+                  return { ...lt, host_furniture_index: undefined };
+                }
+                if (lt.host_furniture_index > index) {
+                  return { ...lt, host_furniture_index: lt.host_furniture_index - 1 };
+                }
+                return lt;
+              }),
+            }
+          : undefined,
       }));
       setSelectedEntity(null);
     },
@@ -936,7 +1234,9 @@ export default function App() {
               ceiling_plan: {
                 ...p.ceiling_plan,
                 hvac_vents: p.ceiling_plan.hvac_vents.map((v, i) =>
-                  i === idx ? { ...v, rotation_deg: (v.rotation_deg + 90) % 360 } : v
+                  i === idx
+                    ? { ...v, rotation_deg: (v.rotation_deg + 90) % 360, source: 'manual' as const }
+                    : v
                 ),
               },
             }
@@ -980,20 +1280,34 @@ export default function App() {
   }, [activeProposal, selectedEntity, commitActiveProposal]);
 
   const handleSyncConstructionPlans = useCallback(
-    (preserveManualMep: boolean) => {
+    (preserveManualMep: boolean, targetSheet: SyncTargetSheet = 'all') => {
       if (!activeProposal) return;
       const summary = enrichProposalWithConstructionPlans(
         doc.meta,
         doc.base_structure,
         activeProposal,
-        { preserveManualMep }
+        { preserveManualMep, targetSheet }
       );
       commitActiveProposal(() => summary.proposal);
-      setShowMepOverlay(true);
-      const elec = (summary.proposal.mep_points || []).filter((pt) => pt.system === 'electrical').length;
-      const plumb = (summary.proposal.mep_points || []).length - elec;
+      if (targetSheet === 'all' || targetSheet === 'mep') {
+        setShowMepOverlay(true);
+      }
+      const preservedTotal =
+        summary.preservedManualMep +
+        summary.preservedManualCeilingCount +
+        summary.preservedManualLightingCount +
+        summary.preservedManualPavingCount;
+      const sheetNameMap: Record<SyncTargetSheet, string> = {
+        all: 'A-05~A-08',
+        mep: 'A-05 水电点位图',
+        ceiling: 'A-06 天花吊顶图',
+        lighting: 'A-07 灯位灯控图',
+        paving: 'A-08 地面铺贴图',
+      };
       showToast(
-        `已同步 A-05~A-08：重建 ${summary.postRoomCount} 空间 · 水电 ${elec}/${plumb}（避洞 ${summary.openingAvoidedCount}）· 灯具 ${summary.luminaireCount}（${summary.circuitCount}回路）· 铺贴 ${summary.pavingZoneCount}区`
+        `已同步 ${sheetNameMap[targetSheet]}（重建 ${summary.postRoomCount} 空间${
+          preservedTotal > 0 ? ` · 保留 ${preservedTotal} 项手动锁定` : ''
+        }）`
       );
     },
     [activeProposal, doc.meta, doc.base_structure, commitActiveProposal, showToast]
@@ -1002,7 +1316,13 @@ export default function App() {
   const handleSelectDesignSheet = useCallback(
     (nextSheet: ExportSheetId) => {
       setDesignSheet(nextSheet);
-      setActiveTool('select');
+      setActiveTool(
+        nextSheet === 'demolition'
+          ? 'toggle_demolish'
+          : nextSheet === 'construction'
+            ? 'draw_new_wall'
+            : 'select'
+      );
       setSelectedEntity(null);
       if (
         activeProposal &&
@@ -1064,12 +1384,7 @@ export default function App() {
 
   const handleMoveMepPoint = useCallback(
     (index: number, nextPos: Point2D) => {
-      dragActiveProposal((p) => ({
-        ...p,
-        mep_points: (p.mep_points || []).map((mp, i) =>
-          i === index ? { ...mp, position: nextPos, source: 'manual' } : mp
-        ),
-      }));
+      dragActiveProposal((p) => applyMepPointMoveWithCrossLinks(p, index, nextPos));
     },
     [dragActiveProposal]
   );
@@ -1108,7 +1423,7 @@ export default function App() {
     showToast('已复制当前水电点位');
   }, [activeProposal, selectedEntity, commitActiveProposal, showToast]);
 
-  // A-06 天花吊顶编辑处理函数
+  // A-06 天花吊顶编辑处理函数（编辑自动标记 source: 'manual' 锁定防覆盖，显式切换锁状态时尊重目标值）
   const handleUpdateCeilingZone = useCallback(
     (index: number, updated: CeilingZone) => {
       commitActiveProposal((p) =>
@@ -1117,7 +1432,11 @@ export default function App() {
               ...p,
               ceiling_plan: {
                 ...p.ceiling_plan,
-                zones: p.ceiling_plan.zones.map((z, i) => (i === index ? updated : z)),
+                zones: p.ceiling_plan.zones.map((z, i) => {
+                  if (i !== index) return z;
+                  const explicitToggle = updated.source !== z.source && updated.source !== undefined;
+                  return { ...updated, source: explicitToggle ? updated.source : 'manual' };
+                }),
               },
             }
           : p
@@ -1153,9 +1472,11 @@ export default function App() {
               ...p,
               ceiling_plan: {
                 ...p.ceiling_plan,
-                curtain_boxes: p.ceiling_plan.curtain_boxes.map((cb, i) =>
-                  i === index ? updated : cb
-                ),
+                curtain_boxes: p.ceiling_plan.curtain_boxes.map((cb, i) => {
+                  if (i !== index) return cb;
+                  const explicitToggle = updated.source !== cb.source && updated.source !== undefined;
+                  return { ...updated, source: explicitToggle ? updated.source : 'manual' };
+                }),
               },
             }
           : p
@@ -1197,6 +1518,7 @@ export default function App() {
         depth_mm: meta.defaultDepthMm,
         rotation_deg: 0,
         label: meta.label,
+        source: 'manual',
       };
       const nextIdx = existing.length;
       commitActiveProposal((p) =>
@@ -1211,7 +1533,7 @@ export default function App() {
           : p
       );
       setSelectedEntity({ kind: 'hvac_vent', index: nextIdx });
-      showToast(`已添加「${meta.label}」（按 R 旋转，拖拽调整位置）`);
+      showToast(`已添加「${meta.label}」并自动锁定（按 R 旋转，拖拽调整位置）`);
     },
     [activeProposal, commitActiveProposal, showToast]
   );
@@ -1224,7 +1546,11 @@ export default function App() {
               ...p,
               ceiling_plan: {
                 ...p.ceiling_plan,
-                hvac_vents: p.ceiling_plan.hvac_vents.map((v, i) => (i === index ? updated : v)),
+                hvac_vents: p.ceiling_plan.hvac_vents.map((v, i) => {
+                  if (i !== index) return v;
+                  const explicitToggle = updated.source !== v.source && updated.source !== undefined;
+                  return { ...updated, source: explicitToggle ? updated.source : 'manual' };
+                }),
               },
             }
           : p
@@ -1242,7 +1568,7 @@ export default function App() {
               ceiling_plan: {
                 ...p.ceiling_plan,
                 hvac_vents: p.ceiling_plan.hvac_vents.map((v, i) =>
-                  i === index ? { ...v, center: nextCenter } : v
+                  i === index ? { ...v, center: nextCenter, source: 'manual' } : v
                 ),
               },
             }
@@ -1276,26 +1602,27 @@ export default function App() {
     const list = activeProposal.ceiling_plan.hvac_vents;
     const src = list[selectedEntity.index];
     if (!src) return;
-    const clone: HvacVent = {
-      ...src,
-      id: `hv_m${String(list.length + 1).padStart(2, '0')}`,
-      center: [src.center[0] + 250, src.center[1] + 250],
-    };
-    const nextIdx = list.length;
-    commitActiveProposal((p) =>
-      p.ceiling_plan
-        ? {
-            ...p,
-            ceiling_plan: {
-              ...p.ceiling_plan,
-              hvac_vents: [...p.ceiling_plan.hvac_vents, clone],
-            },
-          }
-        : p
-    );
-    setSelectedEntity({ kind: 'hvac_vent', index: nextIdx });
-    showToast('已复制当前风口 / 检修口');
-  }, [activeProposal, selectedEntity, commitActiveProposal, showToast]);
+      const clone: HvacVent = {
+        ...src,
+        id: `hv_m${String(list.length + 1).padStart(2, '0')}`,
+        center: [src.center[0] + 250, src.center[1] + 250],
+        source: 'manual',
+      };
+      const nextIdx = list.length;
+      commitActiveProposal((p) =>
+        p.ceiling_plan
+          ? {
+              ...p,
+              ceiling_plan: {
+                ...p.ceiling_plan,
+                hvac_vents: [...p.ceiling_plan.hvac_vents, clone],
+              },
+            }
+          : p
+      );
+      setSelectedEntity({ kind: 'hvac_vent', index: nextIdx });
+      showToast('已复制当前风口 / 检修口');
+    }, [activeProposal, selectedEntity, commitActiveProposal, showToast]);
 
   // A-07 灯位灯控编辑处理函数
   const handleAddLuminaireAt = useCallback(
@@ -1318,6 +1645,7 @@ export default function App() {
         circuit_id: circuitId,
         watt_spec: meta.defaultWattSpec,
         label: meta.label,
+        source: 'manual',
       };
       const nextIdx = plan.luminaires.length;
       commitActiveProposal((p) => {
@@ -1333,7 +1661,7 @@ export default function App() {
         };
       });
       setSelectedEntity({ kind: 'luminaire', index: nextIdx });
-      showToast(`已布置「${meta.label}」并接入 ${circuitId} 回路`);
+      showToast(`已布置「${meta.label}」并接入 ${circuitId} 回路（已锁定防覆盖）`);
     },
     [activeProposal, commitActiveProposal, showToast]
   );
@@ -1342,9 +1670,11 @@ export default function App() {
     (index: number, updated: LuminairePoint) => {
       commitActiveProposal((p) => {
         if (!p.ceiling_plan) return p;
-        const nextLuminaires = p.ceiling_plan.luminaires.map((lt, i) =>
-          i === index ? updated : lt
-        );
+        const nextLuminaires = p.ceiling_plan.luminaires.map((lt, i) => {
+          if (i !== index) return lt;
+          const explicitToggle = updated.source !== lt.source && updated.source !== undefined;
+          return { ...updated, source: explicitToggle ? updated.source : 'manual' };
+        });
         return {
           ...p,
           ceiling_plan: {
@@ -1368,6 +1698,7 @@ export default function App() {
                 ...lt,
                 position: nextPos,
                 end_position: nextEndPos !== undefined ? nextEndPos : lt.end_position,
+                source: 'manual' as const,
               }
             : lt
         );
@@ -1416,6 +1747,7 @@ export default function App() {
       end_position: src.end_position
         ? [src.end_position[0] + 250, src.end_position[1] + 250]
         : undefined,
+      source: 'manual',
     };
     const nextIdx = list.length;
     commitActiveProposal((p) => {
@@ -1438,18 +1770,51 @@ export default function App() {
     (circuitIndex: number, switchIndex: number, nextPos: Point2D) => {
       dragActiveProposal((p) => {
         if (!p.ceiling_plan) return p;
-        const nextCircuits = p.ceiling_plan.circuits.map((c, ci) =>
-          ci === circuitIndex
-            ? {
-                ...c,
-                switch_positions: c.switch_positions.map((sp, si) =>
-                  si === switchIndex ? nextPos : sp
-                ),
-              }
-            : c
-        );
+        const targetCircuit = p.ceiling_plan.circuits[circuitIndex];
+        const oldSwPos = targetCircuit?.switch_positions[switchIndex];
+        let boundMepId = targetCircuit?.switch_mep_ids?.[switchIndex] || null;
+        const mepList = p.mep_points || [];
+
+        // Fallback binding for legacy cached proposals without switch_mep_ids
+        if (!boundMepId && oldSwPos) {
+          const nearSw = mepList.find(
+            (mp) =>
+              (mp.kind === 'switch_panel' || mp.label.includes('床头')) &&
+              Math.hypot(mp.position[0] - oldSwPos[0], mp.position[1] - oldSwPos[1]) <= 160
+          );
+          if (nearSw) boundMepId = nearSw.id;
+        }
+
+        // Single-source-of-truth: move bound A-05 MEP switch AND any other circuit sharing the same switch ID
+        const nextMepPoints = boundMepId
+          ? mepList.map((mp) =>
+              mp.id === boundMepId ? { ...mp, position: nextPos, source: 'manual' as const } : mp
+            )
+          : p.mep_points;
+
+        const nextCircuits = p.ceiling_plan.circuits.map((c, ci) => {
+          const mepIds = c.switch_mep_ids
+            ? [...c.switch_mep_ids]
+            : c.switch_positions.map(() => null as string | null);
+          let changed = false;
+          const nextPositions = c.switch_positions.map((sp, si) => {
+            if (ci === circuitIndex && si === switchIndex) {
+              if (boundMepId) mepIds[si] = boundMepId;
+              changed = true;
+              return nextPos;
+            }
+            if (boundMepId && mepIds[si] === boundMepId) {
+              changed = true;
+              return nextPos;
+            }
+            return sp;
+          });
+          return changed ? { ...c, switch_positions: nextPositions, switch_mep_ids: mepIds } : c;
+        });
+
         return {
           ...p,
+          mep_points: nextMepPoints,
           ceiling_plan: {
             ...p.ceiling_plan,
             circuits: rebuildLightingCircuits(nextCircuits, p.ceiling_plan.luminaires),
@@ -1468,16 +1833,20 @@ export default function App() {
         const nextCircuits = p.ceiling_plan.circuits.map((c) => {
           if (c.id !== circuitId) return c;
           const sw = [...c.switch_positions];
+          const mepIds = c.switch_mep_ids
+            ? [...c.switch_mep_ids]
+            : sw.map(() => null as string | null);
           const firstLight = p.ceiling_plan?.luminaires.find((l) => l.circuit_id === circuitId);
           while (sw.length < targetCount) {
             const anchor = sw[sw.length - 1] || firstLight?.position || [1000, 1000];
             sw.push([Math.round(anchor[0] + 600), Math.round(anchor[1] + 450)]);
+            mepIds.push(null);
           }
-          const trimmed = sw.slice(0, targetCount);
           return {
             ...c,
             control_type: controlType,
-            switch_positions: trimmed,
+            switch_positions: sw.slice(0, targetCount),
+            switch_mep_ids: mepIds.slice(0, targetCount),
           };
         });
         return {
@@ -1495,13 +1864,19 @@ export default function App() {
     [commitActiveProposal, showToast]
   );
 
-  // A-08 地面铺贴编辑处理函数
+  // A-08 地面铺贴编辑处理函数（自动标记手动锁定，防止同步时被重置）
   const handleUpdatePavingZone = useCallback(
     (index: number, updated: PavingZone) => {
       commitActiveProposal((p) => {
         if (!p.paving_plan) return p;
-        const nextZone = recalculatePavingZoneMetrics(updated);
-        const nextZones = p.paving_plan.zones.map((z, i) => (i === index ? nextZone : z));
+        const nextZones = p.paving_plan.zones.map((z, i) => {
+          if (i !== index) return z;
+          const explicitToggle = updated.source !== z.source && updated.source !== undefined;
+          return recalculatePavingZoneMetrics({
+            ...updated,
+            source: explicitToggle ? updated.source : 'manual',
+          });
+        });
         return {
           ...p,
           paving_plan: summarizePavingPlan({
@@ -1530,6 +1905,7 @@ export default function App() {
             ...z,
             start_point: nextPoint,
             grid_origin: nextOrigin,
+            source: 'manual',
           });
         });
         return {
@@ -1548,7 +1924,7 @@ export default function App() {
     (index: number) => {
       const target = activeProposal?.paving_plan?.zones[index];
       if (!target) return;
-      const opt = optimizeSinglePavingZone(target);
+      const opt = { ...optimizeSinglePavingZone(target), source: 'manual' as const };
       commitActiveProposal((p) => {
         if (!p.paving_plan) return p;
         const nextZones = p.paving_plan.zones.map((z, i) => (i === index ? opt : z));
@@ -1573,7 +1949,11 @@ export default function App() {
           ...p,
           paving_plan: {
             ...p.paving_plan,
-            thresholds: p.paving_plan.thresholds.map((th, i) => (i === index ? updated : th)),
+            thresholds: p.paving_plan.thresholds.map((th, i) => {
+              if (i !== index) return th;
+              const explicitToggle = updated.source !== th.source && updated.source !== undefined;
+              return { ...updated, source: explicitToggle ? updated.source : 'manual' };
+            }),
           },
         };
       });
@@ -1602,6 +1982,20 @@ export default function App() {
     [activeProposal, doc.meta, doc.base_structure, commitActiveProposal]
   );
 
+  const handleFocusClash = useCallback(
+    (clash: CrossDisciplineClash) => {
+      setStage('design');
+      setDesignSheet(clash.sheet);
+      setActiveTool('select');
+      if (clash.sheet === 'mep') {
+        setShowMepOverlay(true);
+      }
+      setFocusPoint(clash.focusPoint);
+      setSelectedEntity(clash.entity ?? null);
+    },
+    []
+  );
+
   const handleDeleteSelectedEntity = useCallback(() => {
     if (!selectedEntity) return;
     if (selectedEntity.kind === 'furniture') {
@@ -1620,13 +2014,14 @@ export default function App() {
       handleDeleteHvacVent(selectedEntity.index);
     } else if (selectedEntity.kind === 'luminaire') {
       handleDeleteLuminaire(selectedEntity.index);
-    } else if (selectedEntity.kind === 'wall' && !doc.meta.baseline_locked) {
+    } else if (selectedEntity.kind === 'wall' && stage === 'base' && !doc.meta.baseline_locked) {
       handleDeleteWall(selectedEntity.id);
-    } else if (selectedEntity.kind === 'mep' && !doc.meta.baseline_locked) {
+    } else if (selectedEntity.kind === 'mep' && stage === 'base' && !doc.meta.baseline_locked) {
       handleDeleteMep(selectedEntity.id);
     }
   }, [
     selectedEntity,
+    stage,
     doc.meta.baseline_locked,
     handleDeleteFurniture,
     handleDeleteMepPoint,
@@ -1732,23 +2127,25 @@ export default function App() {
         const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
         const idx = selectedEntity.index;
         if (selectedEntity.kind === 'furniture') {
-          commitActiveProposal((p) => ({
-            ...p,
-            furniture_blocks: p.furniture_blocks.map((f, i) =>
-              i === idx
-                ? { ...f, insert_point: [f.insert_point[0] + dx, f.insert_point[1] + dy] }
-                : f
-            ),
-          }));
+          commitActiveProposal((p) => {
+            const cur = p.furniture_blocks[idx];
+            if (!cur) return p;
+            return applyFurnitureMoveWithCrossLinks(
+              p,
+              idx,
+              [cur.insert_point[0] + dx, cur.insert_point[1] + dy],
+              linkFurnitureMove
+            );
+          });
         } else if (selectedEntity.kind === 'mep_point') {
-          commitActiveProposal((p) => ({
-            ...p,
-            mep_points: (p.mep_points || []).map((mp, i) =>
-              i === idx
-                ? { ...mp, position: [mp.position[0] + dx, mp.position[1] + dy], source: 'manual' }
-                : mp
-            ),
-          }));
+          commitActiveProposal((p) => {
+            const cur = (p.mep_points || [])[idx];
+            if (!cur) return p;
+            return applyMepPointMoveWithCrossLinks(p, idx, [
+              cur.position[0] + dx,
+              cur.position[1] + dy,
+            ]);
+          });
         } else if (selectedEntity.kind === 'hvac_vent') {
           commitActiveProposal((p) =>
             p.ceiling_plan
@@ -1757,7 +2154,9 @@ export default function App() {
                   ceiling_plan: {
                     ...p.ceiling_plan,
                     hvac_vents: p.ceiling_plan.hvac_vents.map((v, i) =>
-                      i === idx ? { ...v, center: [v.center[0] + dx, v.center[1] + dy] } : v
+                      i === idx
+                        ? { ...v, center: [v.center[0] + dx, v.center[1] + dy], source: 'manual' }
+                        : v
                     ),
                   },
                 }
@@ -1774,6 +2173,7 @@ export default function App() {
                     end_position: lt.end_position
                       ? ([lt.end_position[0] + dx, lt.end_position[1] + dy] as Point2D)
                       : undefined,
+                    source: 'manual' as const,
                   }
                 : lt
             );
@@ -1796,6 +2196,7 @@ export default function App() {
     activeTool,
     activeProposal,
     selectedEntity,
+    linkFurnitureMove,
     handleUndo,
     handleRedo,
     handleDeleteSelectedEntity,
@@ -1887,10 +2288,28 @@ export default function App() {
     showToast('2.5D BIM JSON 数据契约已导出');
   };
 
+  const handleDownloadBoqExcel = useCallback(() => {
+    if (doc.base_structure.walls.length === 0) {
+      showToast('请先载入或解析户型底图，再导出 Excel 工程算量表');
+      return;
+    }
+    exportBoqToExcel(boqReport, allProposalBoqReports);
+    showToast('已导出多工作表 Excel 预算底表 (.xlsx)，含实时计算公式');
+  }, [doc.base_structure.walls.length, boqReport, allProposalBoqReports, showToast]);
+
+  const handleDownloadBoqCsv = useCallback(() => {
+    if (doc.base_structure.walls.length === 0) {
+      showToast('请先载入或解析户型底图，再导出 CSV 工程量明细');
+      return;
+    }
+    exportBoqToCsv(boqReport);
+    showToast('已导出工程量明细 CSV 文件');
+  }, [doc.base_structure.walls.length, boqReport, showToast]);
+
   const navItems: { id: WorkflowStage; label: string }[] = [
     { id: 'base', label: '1. 户型底图' },
     { id: 'design', label: '2. AI 方案' },
-    { id: 'export', label: '3. 导出图纸' },
+    { id: 'boq', label: '3. 工程算量' },
   ];
 
   return (
@@ -1925,14 +2344,25 @@ export default function App() {
 
         {/* Zone 3: 1 Primary Action */}
         <div className="shrink-0">
-          <button
-            type="button"
-            onClick={handleDownloadDxf}
-            className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            导出 DXF
-          </button>
+          {stage === 'boq' ? (
+            <button
+              type="button"
+              onClick={handleDownloadBoqExcel}
+              className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              导出 Excel
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleDownloadDxf}
+              className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              导出 DXF
+            </button>
+          )}
         </div>
       </header>
 
@@ -2000,6 +2430,12 @@ export default function App() {
             pendingLuminaireKind={pendingLuminaireKind}
             onSelectPendingLuminaireKind={setPendingLuminaireKind}
             onAutoGenerateMepPoints={handleSyncConstructionPlans}
+            isConstructionStale={isConstructionStale}
+            linkFurnitureMove={linkFurnitureMove}
+            onToggleLinkFurnitureMove={setLinkFurnitureMove}
+            crossClashes={crossClashes}
+            onFocusClash={handleFocusClash}
+            onGoToBaselineStage={() => handleStageChange('base')}
             newDoorType={newDoorType}
             onNewDoorTypeChange={setNewDoorType}
             canUndo={canUndo}
@@ -2008,14 +2444,46 @@ export default function App() {
             onUndo={handleUndo}
             onRedo={handleRedo}
             onResetProposal={handleResetProposal}
+            boqSettings={effectiveBoqSettings}
+            onUpdateBoqSettings={handleUpdateBoqSettings}
+            boqCustomPriceCount={Object.keys(boqUnitPriceOverrides).length}
+            onResetBoqPrices={handleResetBoqPrices}
+            onDownloadBoqExcel={handleDownloadBoqExcel}
+            onDownloadBoqCsv={handleDownloadBoqCsv}
             dxfOptions={dxfOptions}
             onDxfOptionsChange={setDxfOptions}
+            showQuadPreview={showQuadPreview}
+            onToggleQuadPreview={setShowQuadPreview}
             onDownloadDxf={handleDownloadDxf}
             onDownloadJson={handleDownloadJson}
             onOpenCodeModal={() => setCodeModalOpen(true)}
           />
         </div>
 
+        {stage === 'boq' ? (
+          <BoqWorkspace
+            hasFloorplan={doc.base_structure.walls.length > 0}
+            report={boqReport}
+            allProposalReports={allProposalBoqReports}
+            activeProposalId={activeProposal?.proposal_id || null}
+            unitPriceOverrides={boqUnitPriceOverrides}
+            isConstructionStale={isConstructionStale}
+            hasDeepConstructionPlans={Boolean(
+              activeProposal?.paving_plan && activeProposal?.ceiling_plan
+            )}
+            onSelectProposal={(id) => {
+              setActiveProposalId(id);
+              setSelectedEntity(null);
+            }}
+            onUpdateUnitPrice={handleUpdateBoqUnitPrice}
+            onSyncConstructionPlans={() => handleSyncConstructionPlans(true, 'all')}
+            onDownloadExcel={handleDownloadBoqExcel}
+            onDownloadCsv={handleDownloadBoqCsv}
+            onGoToBaseStage={() => handleStageChange('base')}
+            onLoadSample88={DEV_FIXTURES_ENABLED ? () => handleLoadSample88(true) : undefined}
+          />
+        ) : (
+          <>
         <CadCanvas
           document={doc}
           activeProposal={activeProposal}
@@ -2072,6 +2540,10 @@ export default function App() {
           rightPanelOpen={rightPanelOpen}
           onToggleLeftPanel={() => setLeftPanelOpen((v) => !v)}
           onToggleRightPanel={() => setRightPanelOpen((v) => !v)}
+          isConstructionStale={isConstructionStale}
+          onSyncConstructionPlans={(preserve) => handleSyncConstructionPlans(preserve, 'all')}
+          clashCountBySheet={clashCountBySheet}
+          onGoToBaselineStage={() => handleStageChange('base')}
         />
 
         <div
@@ -2084,7 +2556,7 @@ export default function App() {
             document={doc}
             activeProposal={activeProposal}
             selectedEntity={selectedEntity}
-            isBaselineLocked={Boolean(doc.meta.baseline_locked)}
+            isBaselineLocked={Boolean(doc.meta.baseline_locked) || stage !== 'base'}
             onUpdateWall={handleUpdateWall}
             onDeleteWall={handleDeleteWall}
             onUpdateNewWall={handleUpdateNewWall}
@@ -2124,15 +2596,10 @@ export default function App() {
                   design_proposals: zChanged
                     ? prev.design_proposals.map((p) =>
                         p.ceiling_plan
-                          ? {
-                              ...p,
-                              ceiling_plan: generateCeilingAndLightingPlan(
-                                nextMeta,
-                                prev.base_structure,
-                                p,
-                                p.post_rooms
-                              ),
-                            }
+                          ? enrichProposalWithConstructionPlans(nextMeta, prev.base_structure, p, {
+                              preserveManualMep: true,
+                              targetSheet: 'ceiling',
+                            }).proposal
                           : p
                       )
                     : prev.design_proposals,
@@ -2141,6 +2608,8 @@ export default function App() {
             }
           />
         </div>
+          </>
+        )}
       </div>
 
       {/* Transient Notification Banner */}

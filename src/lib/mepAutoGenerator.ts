@@ -245,6 +245,8 @@ export function generateMepPointsForProposal(
   let openingAvoidedCount = 0;
   let shearWallWarningCount = 0;
 
+  let currentHostFurnitureIndex: number | undefined = undefined;
+
   const pushPoint = (
     kind: ProposalMepPointKind,
     rawPt: Point2D,
@@ -307,6 +309,7 @@ export function generateMepPointsForProposal(
       circuit_code: circuitCode,
       circuit_note: circuitNote ?? meta.defaultNote,
       host_block_name: hostBlockName,
+      host_furniture_index: hostBlockName ? currentHostFurnitureIndex : undefined,
       host_wall_load_bearing: isLoadBearing,
       safety_warning: warnings.length > 0 ? warnings.join('；') : undefined,
       source: 'auto',
@@ -314,7 +317,9 @@ export function generateMepPointsForProposal(
   };
 
   // 1. Furniture & Appliance driven MEP points
-  for (const furn of proposal.furniture_blocks) {
+  for (let furnIdx = 0; furnIdx < proposal.furniture_blocks.length; furnIdx++) {
+    const furn = proposal.furniture_blocks[furnIdx];
+    currentHostFurnitureIndex = furnIdx;
     const upper = furn.block_name.toUpperCase();
     const halfW = furn.width / 2;
     const halfD = furn.depth / 2;
@@ -469,6 +474,7 @@ export function generateMepPointsForProposal(
       pushPoint('socket_high_power', localToWorld(furn, halfW + 100, -halfD), '空调16A', 2150, 'N7 16A 独立 4mm² 回路', furn.block_name);
     }
   }
+  currentHostFurnitureIndex = undefined;
 
   // 2. Door-adjacent lighting switches + Entry PZ30 Strong & Weak Distribution Boxes
   const demolished = new Set(proposal.demolished_walls.map((d) => d.wall_id));

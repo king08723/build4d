@@ -7,11 +7,13 @@ import {
   FlipHorizontal2,
   Grid3X3,
   Keyboard,
+  Lock,
   Maximize2,
   Moon,
   PanelLeft,
   PanelRight,
   Redo2,
+  RefreshCw,
   RotateCw,
   Sun,
   Trash2,
@@ -121,6 +123,10 @@ interface CadCanvasProps {
   rightPanelOpen?: boolean;
   onToggleLeftPanel?: () => void;
   onToggleRightPanel?: () => void;
+  isConstructionStale?: boolean;
+  onSyncConstructionPlans?: (preserveManual: boolean) => void;
+  clashCountBySheet?: Partial<Record<ExportSheetId, number>>;
+  onGoToBaselineStage?: () => void;
 }
 
 function getWallPolygonPoints(start: Point2D, end: Point2D, thickness: number): string {
@@ -194,7 +200,12 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
   rightPanelOpen = true,
   onToggleLeftPanel,
   onToggleRightPanel,
+  isConstructionStale = false,
+  onSyncConstructionPlans,
+  clashCountBySheet,
+  onGoToBaselineStage,
 }) => {
+  const isReadOnlyDesignOriginal = designSheet === 'original';
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [darkCanvas, setDarkCanvas] = useState(true);
   const [showGrid, setShowGrid] = useState(true);
@@ -609,7 +620,10 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
     }
 
     if (
-      ((activeTool === 'draw_wall' && !isBaselineLocked) || (activeTool === 'draw_new_wall' && activeProposal)) &&
+      ((activeTool === 'draw_wall' && !isBaselineLocked && !isReadOnlyDesignOriginal) ||
+        (activeTool === 'draw_new_wall' &&
+          activeProposal &&
+          (sheetMode === 'construction' || sheetMode === 'layout'))) &&
       !isQuad
     ) {
       const snapped: Point2D = [Math.round(worldPt[0] / 100) * 100, Math.round(worldPt[1] / 100) * 100];
@@ -1772,7 +1786,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                 onClick={(e) => {
                   if (!interactive) return;
                   e.stopPropagation();
-                  if (activeTool === 'add_door' && mode === 'layout') {
+                  if (activeTool === 'add_door' && (mode === 'layout' || mode === 'construction')) {
                     onAddDoorOnWall(
                       wall.id,
                       wall.start,
@@ -1780,9 +1794,9 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                       true,
                       clientToWorld(e.clientX, e.clientY)
                     );
-                  } else if (activeTool === 'toggle_demolish' && mode === 'layout') {
+                  } else if (activeTool === 'toggle_demolish' && (mode === 'layout' || mode === 'demolition')) {
                     onToggleDemolishWall(wall.id);
-                  } else if (activeTool === 'toggle_load' && !isBaselineLocked) {
+                  } else if (activeTool === 'toggle_load' && !isBaselineLocked && !isReadOnlyDesignOriginal) {
                     onToggleWallLoadBearing(wall.id);
                   } else {
                     onSelectEntity({ kind: 'wall', id: wall.id });
@@ -1816,7 +1830,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                 onClick={(e) => {
                   if (!interactive) return;
                   e.stopPropagation();
-                  if (activeTool === 'toggle_demolish' && mode === 'layout') {
+                  if (activeTool === 'toggle_demolish' && (mode === 'layout' || mode === 'demolition')) {
                     onToggleDemolishWall(wall.id);
                   } else {
                     onSelectEntity({ kind: 'wall', id: wall.id });
@@ -1866,7 +1880,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
               onClick={(e) => {
                 if (!interactive) return;
                 e.stopPropagation();
-                if (activeTool === 'add_door' && mode === 'layout') {
+                if (activeTool === 'add_door' && (mode === 'layout' || mode === 'construction')) {
                   onAddDoorOnWall(
                     wall.id,
                     wall.start,
@@ -1874,9 +1888,9 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                     false,
                     clientToWorld(e.clientX, e.clientY)
                   );
-                } else if (activeTool === 'toggle_demolish' && mode === 'layout') {
+                } else if (activeTool === 'toggle_demolish' && (mode === 'layout' || mode === 'demolition')) {
                   onToggleDemolishWall(wall.id);
-                } else if (activeTool === 'toggle_load' && !isBaselineLocked) {
+                } else if (activeTool === 'toggle_load' && !isBaselineLocked && !isReadOnlyDesignOriginal) {
                   onToggleWallLoadBearing(wall.id);
                 } else {
                   onSelectEntity({ kind: 'wall', id: wall.id });
@@ -1911,9 +1925,11 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                 fill={useHatch ? 'url(#ansi31Hatch)' : 'rgba(248, 113, 113, 0.25)'}
                 stroke={isSelected ? '#3B82F6' : layerColorMap['04_WALL_NEW']}
                 strokeWidth={isSelected ? 38 : 30}
-                className={interactive && mode === 'layout' ? 'cursor-pointer' : undefined}
+                className={
+                  interactive && (mode === 'layout' || mode === 'construction') ? 'cursor-pointer' : undefined
+                }
                 onClick={(e) => {
-                  if (!interactive || mode !== 'layout') return;
+                  if (!interactive || (mode !== 'layout' && mode !== 'construction')) return;
                   e.stopPropagation();
                   if (activeTool === 'add_door') {
                     onAddDoorOnWall(
@@ -1965,7 +1981,12 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
               }
             }
             if (!hostWall) return null;
-            return renderOpening(op, hostWall, interactive && mode === 'layout', idx);
+            return renderOpening(
+              op,
+              hostWall,
+              interactive && (mode === 'layout' || mode === 'construction'),
+              idx
+            );
           })}
 
         {/* MEP Nodes (Sewage Stacks, Flues, Water Risers) */}
@@ -2502,6 +2523,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
         {/* Interactive Wall Endpoint Grip Handles when wall is selected & unlocked */}
         {interactive &&
           !isBaselineLocked &&
+          !isReadOnlyDesignOriginal &&
           selectedEntity?.kind === 'wall' &&
           (() => {
             const w = wallMap.get(selectedEntity.id);
@@ -2531,7 +2553,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
 
         {/* Interactive New Wall Endpoint Grip Handles when new_wall is selected */}
         {interactive &&
-          mode === 'layout' &&
+          (mode === 'layout' || mode === 'construction') &&
           selectedEntity?.kind === 'new_wall' &&
           activeProposal &&
           (() => {
@@ -2879,7 +2901,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
         canDelete: true,
       };
     }
-    if (selectedEntity.kind === 'wall' && !isBaselineLocked) {
+    if (selectedEntity.kind === 'wall' && !isBaselineLocked && !isReadOnlyDesignOriginal) {
       const w = wallMap.get(selectedEntity.id);
       if (!w) return null;
       return {
@@ -2890,7 +2912,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
         canDelete: true,
       };
     }
-    if (selectedEntity.kind === 'mep' && !isBaselineLocked) {
+    if (selectedEntity.kind === 'mep' && !isBaselineLocked && !isReadOnlyDesignOriginal) {
       const m = base.mep_nodes.find((n) => n.id === selectedEntity.id);
       if (!m) return null;
       return {
@@ -2968,7 +2990,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
       };
     }
     return null;
-  }, [isQuad, selectedEntity, activeProposal, isBaselineLocked, wallMap, base.mep_nodes]);
+  }, [isQuad, selectedEntity, activeProposal, isBaselineLocked, isReadOnlyDesignOriginal, wallMap, base.mep_nodes]);
 
   return (
     <div
@@ -2976,6 +2998,35 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
         darkCanvas ? 'bg-[#10151C]' : 'bg-[#F8FAFC]'
       }`}
     >
+      {/* Read-only Reference Notice when viewing A-01 inside Stage 2 */}
+      {isReadOnlyDesignOriginal && !floatingActionContext && (
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 pointer-events-none">
+          <div
+            className={`pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs ${
+              darkCanvas
+                ? 'bg-slate-900/95 border-slate-700/80 text-slate-300 shadow-lg'
+                : 'bg-white/95 border-slate-200 text-slate-700 shadow-sm'
+            }`}
+          >
+            <Lock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            <span className="whitespace-nowrap">A-01 原始结构（只读对照）</span>
+            {onGoToBaselineStage && (
+              <button
+                type="button"
+                onClick={onGoToBaselineStage}
+                className={`px-2 py-0.5 rounded font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                  darkCanvas
+                    ? 'bg-slate-800 hover:bg-slate-700 text-blue-300'
+                    : 'bg-slate-100 hover:bg-slate-200 text-blue-700'
+                }`}
+              >
+                去「1 户型校对」编辑
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Contextual Floating Quick-Action Bar on Entity Selection */}
       {floatingActionContext && (
         <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 pointer-events-none">
@@ -3352,11 +3403,11 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
         </div>
       )}
 
-      {/* Interactive Construction Drawing Sheet Switcher in Stage 2 (A-04 ~ A-08) */}
+      {/* Interactive Construction Drawing Sheet Switcher in Stage 2 (A-01 ~ A-08) */}
       {!isQuad && designSheet && onSelectDesignSheet && activeProposal && (
-        <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-10 pointer-events-none">
+        <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-10 pointer-events-none max-w-[calc(100%-24px)]">
           <div
-            className={`pointer-events-auto flex items-center gap-1 p-1 rounded-lg border text-xs ${
+            className={`pointer-events-auto flex items-center gap-1 p-1 rounded-lg border text-xs overflow-x-auto ${
               darkCanvas
                 ? 'bg-slate-900/95 border-slate-700/80 text-slate-300 shadow-lg'
                 : 'bg-white/95 border-slate-200 text-slate-600 shadow-sm'
@@ -3364,31 +3415,84 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
           >
             {(
               [
-                { id: 'layout', label: 'A-04 平面布置' },
-                { id: 'mep', label: 'A-05 水电点位' },
-                { id: 'ceiling', label: 'A-06 天花吊顶' },
-                { id: 'lighting', label: 'A-07 灯位灯控' },
-                { id: 'paving', label: 'A-08 地面铺贴' },
+                { id: 'original', label: 'A-01 原始结构', downstream: false, readOnly: true },
+                { id: 'demolition', label: 'A-02 墙体拆除', downstream: false, readOnly: false },
+                { id: 'construction', label: 'A-03 新建墙体', downstream: false, readOnly: false },
+                { id: 'layout', label: 'A-04 平面布置', downstream: false, readOnly: false },
+                { id: 'mep', label: 'A-05 水电点位', downstream: true, readOnly: false },
+                { id: 'ceiling', label: 'A-06 天花吊顶', downstream: true, readOnly: false },
+                { id: 'lighting', label: 'A-07 灯位灯控', downstream: true, readOnly: false },
+                { id: 'paving', label: 'A-08 地面铺贴', downstream: true, readOnly: false },
               ] as const
             ).map((tab) => {
               const active = designSheet === tab.id;
+              const clashCnt = clashCountBySheet?.[tab.id] || 0;
+              const showStaleDot = tab.downstream && isConstructionStale;
               return (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => onSelectDesignSheet(tab.id)}
-                  className={`px-2.5 py-1.5 rounded-md font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                  title={
+                    tab.readOnly
+                      ? '只读对照（如需修改承重墙或原始结构，请返回「1 户型校对」）'
+                      : clashCnt > 0
+                        ? `${tab.label}：发现 ${clashCnt} 处跨专业碰撞`
+                        : showStaleDot
+                          ? '上游平面已变更，建议同步深化图（已锁定修改将自动保留）'
+                          : tab.label
+                  }
+                  className={`px-2 py-1.5 rounded-md font-medium whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1 shrink-0 ${
                     active
                       ? 'bg-blue-600 text-white'
-                      : darkCanvas
-                        ? 'hover:bg-slate-800 text-slate-300'
-                        : 'hover:bg-slate-100 text-slate-700'
+                      : tab.readOnly
+                        ? darkCanvas
+                          ? 'hover:bg-slate-800 text-slate-400'
+                          : 'hover:bg-slate-100 text-slate-500'
+                        : darkCanvas
+                          ? 'hover:bg-slate-800 text-slate-300'
+                          : 'hover:bg-slate-100 text-slate-700'
                   }`}
                 >
-                  {tab.label}
+                  {tab.readOnly && <Lock className="w-3 h-3 opacity-80 shrink-0" />}
+                  <span>{tab.label}</span>
+                  {clashCnt > 0 ? (
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        active ? 'bg-red-200' : 'bg-red-500'
+                      }`}
+                    />
+                  ) : showStaleDot ? (
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        active ? 'bg-amber-200' : 'bg-amber-400'
+                      }`}
+                    />
+                  ) : null}
                 </button>
               );
             })}
+            {isConstructionStale && onSyncConstructionPlans && (
+              <>
+                <span
+                  aria-hidden="true"
+                  className={`h-4 w-px mx-0.5 shrink-0 ${darkCanvas ? 'bg-slate-700' : 'bg-slate-200'}`}
+                />
+                <button
+                  type="button"
+                  onClick={() => onSyncConstructionPlans(true)}
+                  title="上游 A-01~A-04 墙体或家具已变更，点击一键同步 A-05~A-08（自动保留已锁定的手动修改）"
+                  className={`px-2 py-1.5 rounded-md font-medium whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1 border shrink-0 ${
+                    darkCanvas
+                      ? 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border-amber-500/40'
+                      : 'bg-amber-50 text-amber-800 hover:bg-amber-100 border-amber-300'
+                  }`}
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  同步更新
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}

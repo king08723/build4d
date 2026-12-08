@@ -1,5 +1,5 @@
 import React from 'react';
-import { Plus, RotateCw, Sparkles, Trash2 } from 'lucide-react';
+import { Lock, Plus, RotateCw, Sparkles, Trash2, Unlock } from 'lucide-react';
 import {
   HVAC_VENT_META,
   LUMINAIRE_META,
@@ -976,21 +976,41 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       (document.meta.slab_height_mm ?? 2850) - (document.meta.floor_buildup_mm ?? 50);
     return (
       <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
             <div className="text-xs font-mono text-slate-500">{zone.id} · A-06 吊顶区</div>
-            <h3 className="text-sm font-semibold text-slate-900">{zone.room_label}</h3>
+            <h3 className="text-sm font-semibold text-slate-900 truncate">{zone.room_label}</h3>
           </div>
-          {onDeleteCeilingZone && (
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
-              onClick={() => onDeleteCeilingZone(index)}
-              title="删除该吊顶区"
-              className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+              onClick={() =>
+                onUpdateCeilingZone?.(index, {
+                  ...zone,
+                  source: zone.source === 'manual' ? 'auto' : 'manual',
+                })
+              }
+              title={zone.source === 'manual' ? '已手动锁定：同步时保留（点击解锁）' : '自动生成：点击锁定防覆盖'}
+              className={`px-1.5 py-1 text-[10px] font-medium rounded border flex items-center gap-1 cursor-pointer ${
+                zone.source === 'manual'
+                  ? 'border-blue-300 bg-blue-50 text-blue-700'
+                  : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+              }`}
             >
-              <Trash2 className="w-4 h-4" />
+              {zone.source === 'manual' ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+              {zone.source === 'manual' ? '已锁' : '自动'}
             </button>
-          )}
+            {onDeleteCeilingZone && (
+              <button
+                type="button"
+                onClick={() => onDeleteCeilingZone(index)}
+                title="删除该吊顶区"
+                className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="space-y-3 border-t border-slate-200 pt-3">
@@ -1117,21 +1137,41 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
   const renderCurtainBoxInspector = (cb: CurtainBox, index: number) => (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
           <div className="text-xs font-mono text-slate-500">{cb.id} · A-06 窗帘盒</div>
-          <h3 className="text-sm font-semibold text-slate-900">{cb.label}</h3>
+          <h3 className="text-sm font-semibold text-slate-900 truncate">{cb.label}</h3>
         </div>
-        {onDeleteCurtainBox && (
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={() => onDeleteCurtainBox(index)}
-            title="删除该窗帘盒"
-            className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+            onClick={() =>
+              onUpdateCurtainBox?.(index, {
+                ...cb,
+                source: cb.source === 'manual' ? 'auto' : 'manual',
+              })
+            }
+            title={cb.source === 'manual' ? '已手动锁定：同步时保留（点击解锁）' : '自动生成：点击锁定防覆盖'}
+            className={`px-1.5 py-1 text-[10px] font-medium rounded border flex items-center gap-1 cursor-pointer ${
+              cb.source === 'manual'
+                ? 'border-blue-300 bg-blue-50 text-blue-700'
+                : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+            }`}
           >
-            <Trash2 className="w-4 h-4" />
+            {cb.source === 'manual' ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+            {cb.source === 'manual' ? '已锁' : '自动'}
           </button>
-        )}
+          {onDeleteCurtainBox && (
+            <button
+              type="button"
+              onClick={() => onDeleteCurtainBox(index)}
+              title="删除该窗帘盒"
+              className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="space-y-3 border-t border-slate-200 pt-3">
@@ -1227,21 +1267,41 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
   const renderHvacVentInspector = (hv: HvacVent, index: number) => (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
           <div className="text-xs font-mono text-slate-500">{hv.id} · A-06 风口/检修口</div>
-          <h3 className="text-sm font-semibold text-slate-900">{hv.label}</h3>
+          <h3 className="text-sm font-semibold text-slate-900 truncate">{hv.label}</h3>
         </div>
-        {onDeleteHvacVent && (
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={() => onDeleteHvacVent(index)}
-            title="删除该风口/检修口"
-            className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+            onClick={() =>
+              onUpdateHvacVent?.(index, {
+                ...hv,
+                source: hv.source === 'manual' ? 'auto' : 'manual',
+              })
+            }
+            title={hv.source === 'manual' ? '已手动锁定：同步时保留（点击解锁）' : '自动生成：点击锁定防覆盖'}
+            className={`px-1.5 py-1 text-[10px] font-medium rounded border flex items-center gap-1 cursor-pointer ${
+              hv.source === 'manual'
+                ? 'border-blue-300 bg-blue-50 text-blue-700'
+                : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+            }`}
           >
-            <Trash2 className="w-4 h-4" />
+            {hv.source === 'manual' ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+            {hv.source === 'manual' ? '已锁' : '自动'}
           </button>
-        )}
+          {onDeleteHvacVent && (
+            <button
+              type="button"
+              onClick={() => onDeleteHvacVent(index)}
+              title="删除该风口/检修口"
+              className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="space-y-3 border-t border-slate-200 pt-3">
@@ -1356,21 +1416,41 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     const nextNewCircuitId = `C${circuits.length + 1}`;
     return (
       <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
             <div className="text-xs font-mono text-slate-500">{lt.id} · A-07 灯具</div>
-            <h3 className="text-sm font-semibold text-slate-900">{lt.label}</h3>
+            <h3 className="text-sm font-semibold text-slate-900 truncate">{lt.label}</h3>
           </div>
-          {onDeleteLuminaire && (
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
-              onClick={() => onDeleteLuminaire(index)}
-              title="删除该灯具"
-              className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+              onClick={() =>
+                onUpdateLuminaire?.(index, {
+                  ...lt,
+                  source: lt.source === 'manual' ? 'auto' : 'manual',
+                })
+              }
+              title={lt.source === 'manual' ? '已手动锁定：同步时保留（点击解锁）' : '自动生成：点击锁定防覆盖'}
+              className={`px-1.5 py-1 text-[10px] font-medium rounded border flex items-center gap-1 cursor-pointer ${
+                lt.source === 'manual'
+                  ? 'border-blue-300 bg-blue-50 text-blue-700'
+                  : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+              }`}
             >
-              <Trash2 className="w-4 h-4" />
+              {lt.source === 'manual' ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+              {lt.source === 'manual' ? '已锁' : '自动'}
             </button>
-          )}
+            {onDeleteLuminaire && (
+              <button
+                type="button"
+                onClick={() => onDeleteLuminaire(index)}
+                title="删除该灯具"
+                className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="space-y-3 border-t border-slate-200 pt-3">
@@ -1529,9 +1609,29 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
   const renderPavingZoneInspector = (pz: PavingZone, index: number) => (
     <div className="space-y-4">
-      <div>
-        <div className="text-xs font-mono text-slate-500">{pz.id} · A-08 地面铺贴区</div>
-        <h3 className="text-sm font-semibold text-slate-900">{pz.room_label}</h3>
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-xs font-mono text-slate-500">{pz.id} · A-08 地面铺贴区</div>
+          <h3 className="text-sm font-semibold text-slate-900 truncate">{pz.room_label}</h3>
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            onUpdatePavingZone?.(index, {
+              ...pz,
+              source: pz.source === 'manual' ? 'auto' : 'manual',
+            })
+          }
+          title={pz.source === 'manual' ? '已手动锁定：同步时保留材质与起铺点（点击解锁）' : '自动生成：点击锁定防覆盖'}
+          className={`px-1.5 py-1 text-[10px] font-medium rounded border flex items-center gap-1 shrink-0 cursor-pointer ${
+            pz.source === 'manual'
+              ? 'border-blue-300 bg-blue-50 text-blue-700'
+              : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+          }`}
+        >
+          {pz.source === 'manual' ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+          {pz.source === 'manual' ? '已锁' : '自动'}
+        </button>
       </div>
 
       <div className="space-y-3 border-t border-slate-200 pt-3">
@@ -1713,9 +1813,29 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
   const renderThresholdInspector = (th: ThresholdStone, index: number) => (
     <div className="space-y-4">
-      <div>
-        <div className="text-xs font-mono text-slate-500">{th.id} · A-08 门洞收口</div>
-        <h3 className="text-sm font-semibold text-slate-900">{th.label}</h3>
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-xs font-mono text-slate-500">{th.id} · A-08 门洞收口</div>
+          <h3 className="text-sm font-semibold text-slate-900 truncate">{th.label}</h3>
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            onUpdateThreshold?.(index, {
+              ...th,
+              source: th.source === 'manual' ? 'auto' : 'manual',
+            })
+          }
+          title={th.source === 'manual' ? '已手动锁定：同步时保留（点击解锁）' : '自动生成：点击锁定防覆盖'}
+          className={`px-1.5 py-1 text-[10px] font-medium rounded border flex items-center gap-1 shrink-0 cursor-pointer ${
+            th.source === 'manual'
+              ? 'border-blue-300 bg-blue-50 text-blue-700'
+              : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+          }`}
+        >
+          {th.source === 'manual' ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+          {th.source === 'manual' ? '已锁' : '自动'}
+        </button>
       </div>
 
       <div className="space-y-3 border-t border-slate-200 pt-3">

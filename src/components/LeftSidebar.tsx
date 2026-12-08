@@ -10,6 +10,8 @@ import {
   Eye,
   EyeOff,
   FileJson,
+  FileSpreadsheet,
+  FileText,
   FileUp,
   Hammer,
   Layers,
@@ -38,6 +40,7 @@ import {
   type BimDocument,
   type CadLayerId,
   type ComplianceReport,
+  type CrossDisciplineClash,
   type DesignProposal,
   type ExportSheetId,
   type HvacVentKind,
@@ -49,7 +52,9 @@ import {
 import { CAD_BLOCK_LIBRARY } from '../shared/cadBlocks';
 import type { CvPreAnalysisResult } from '../lib/cvPreAnalyzer';
 import type { RectificationStats } from '../lib/floorplanRectifier';
+import type { SyncTargetSheet } from '../lib/constructionSync';
 import type { DxfExportOptions } from '../lib/dxfExporter';
+import type { BoqCalculationSettings, BoqPricingTier } from '../lib/boqCalculator';
 import type { ProofingTool } from './CadCanvas';
 
 interface LeftSidebarProps {
@@ -99,7 +104,13 @@ interface LeftSidebarProps {
   onSelectPendingHvacKind?: (kind: HvacVentKind) => void;
   pendingLuminaireKind?: LuminaireKind;
   onSelectPendingLuminaireKind?: (kind: LuminaireKind) => void;
-  onAutoGenerateMepPoints: (preserveManual: boolean) => void;
+  onAutoGenerateMepPoints: (preserveManual: boolean, targetSheet?: SyncTargetSheet) => void;
+  isConstructionStale?: boolean;
+  linkFurnitureMove?: boolean;
+  onToggleLinkFurnitureMove?: (val: boolean) => void;
+  crossClashes?: CrossDisciplineClash[];
+  onFocusClash?: (clash: CrossDisciplineClash) => void;
+  onGoToBaselineStage?: () => void;
   newDoorType: 'door' | 'sliding_door';
   onNewDoorTypeChange: (t: 'door' | 'sliding_door') => void;
   canUndo: boolean;
@@ -108,9 +119,18 @@ interface LeftSidebarProps {
   onUndo: () => void;
   onRedo: () => void;
   onResetProposal: () => void;
-  // Stage 4 Export props
+  // Stage 3 BOQ props
+  boqSettings: BoqCalculationSettings;
+  onUpdateBoqSettings: (patch: Partial<BoqCalculationSettings>) => void;
+  boqCustomPriceCount: number;
+  onResetBoqPrices: () => void;
+  onDownloadBoqExcel: () => void;
+  onDownloadBoqCsv: () => void;
+  // Stage 2 integrated Export props
   dxfOptions: DxfExportOptions;
   onDxfOptionsChange: (next: DxfExportOptions) => void;
+  showQuadPreview?: boolean;
+  onToggleQuadPreview?: (val: boolean) => void;
   onDownloadDxf: () => void;
   onDownloadJson: () => void;
   onOpenCodeModal: () => void;
@@ -169,6 +189,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   pendingLuminaireKind = 'downlight',
   onSelectPendingLuminaireKind,
   onAutoGenerateMepPoints,
+  isConstructionStale = false,
+  linkFurnitureMove = true,
+  onToggleLinkFurnitureMove,
+  crossClashes = [],
+  onFocusClash,
+  onGoToBaselineStage,
   newDoorType,
   onNewDoorTypeChange,
   canUndo,
@@ -177,8 +203,16 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onUndo,
   onRedo,
   onResetProposal,
+  boqSettings,
+  onUpdateBoqSettings,
+  boqCustomPriceCount,
+  onResetBoqPrices,
+  onDownloadBoqExcel,
+  onDownloadBoqCsv,
   dxfOptions,
   onDxfOptionsChange,
+  showQuadPreview = false,
+  onToggleQuadPreview,
   onDownloadDxf,
   onDownloadJson,
   onOpenCodeModal,
@@ -197,7 +231,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const plumbCount = mepPoints.length - elecCount;
 
   const [layersExpanded, setLayersExpanded] = useState(false);
-  const [aciTableExpanded, setAciTableExpanded] = useState(false);
+  const [exportExpanded, setExportExpanded] = useState(false);
+  const [proposalListExpanded, setProposalListExpanded] = useState<boolean>(true);
   const [importExpanded, setImportExpanded] = useState<boolean>(!hasWalls);
   const [proofingExpanded, setProofingExpanded] = useState<boolean>(hasWalls);
   const [generatorExpanded, setGeneratorExpanded] = useState<boolean>(!hasProposals);
@@ -222,6 +257,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     const justFinishedGenerating = prevGeneratingRef.current && !isGeneratingProposals;
     if ((justFinishedGenerating && hasProposals && !designError) || (!prevHasProposalsRef.current && hasProposals)) {
       setGeneratorExpanded(false);
+      setProposalListExpanded(true);
     } else if (prevHasProposalsRef.current && !hasProposals) {
       setGeneratorExpanded(true);
     }
@@ -671,19 +707,44 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               )}
             </section>
 
-            {/* Proposal Switcher */}
+            {/* Proposal Switcher (Auto-collapses after user picks a proposal) */}
             <section className="pt-4 border-t border-slate-200 space-y-2">
-              <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() =>
+                  document.design_proposals.length > 0 && setProposalListExpanded((v) => !v)
+                }
+                className={`w-full flex items-center justify-between text-left ${
+                  document.design_proposals.length > 0 ? 'cursor-pointer' : 'cursor-default'
+                }`}
+              >
                 <h3 className="text-xs font-semibold text-slate-800">方案比选</h3>
-                <span className="text-xs font-mono tabular-nums text-slate-500">
+                <span className="flex items-center gap-1 text-xs font-mono tabular-nums text-slate-500">
                   {document.design_proposals.length} 套方案
+                  {document.design_proposals.length > 0 &&
+                    (proposalListExpanded ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                    ))}
                 </span>
-              </div>
+              </button>
 
               {document.design_proposals.length === 0 ? (
                 <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-500">
                   暂无生成方案，请点击上方按钮生成三套互斥平面布置方案。
                 </div>
+              ) : !proposalListExpanded && activeProposal ? (
+                <button
+                  type="button"
+                  onClick={() => setProposalListExpanded(true)}
+                  className="w-full text-left px-3 py-2 rounded-lg border border-blue-200 bg-blue-50/40 hover:bg-blue-50 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="text-xs font-medium text-slate-900 truncate">
+                    {activeProposal.proposal_name}
+                  </span>
+                  <span className="text-[11px] text-blue-600 shrink-0">切换</span>
+                </button>
               ) : (
                 <div className="space-y-2">
                   {document.design_proposals.map((prop: DesignProposal) => {
@@ -692,7 +753,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       <button
                         key={prop.proposal_id}
                         type="button"
-                        onClick={() => onSelectProposal(prop.proposal_id)}
+                        onClick={() => {
+                          onSelectProposal(prop.proposal_id);
+                          setProposalListExpanded(false);
+                        }}
                         className={`w-full text-left p-3 rounded-lg border transition-colors cursor-pointer ${
                           active
                             ? 'border-blue-600 bg-blue-50/50'
@@ -752,58 +816,119 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(designSheet === 'ceiling'
-                    ? [
-                        { id: 'select' as const, label: '选择 / 移风口', icon: MousePointer2 },
-                        { id: 'place_hvac_vent' as const, label: '添风口 / 检修口', icon: Wind },
-                      ]
-                    : designSheet === 'lighting'
+                {designSheet === 'original' ? (
+                  <div className="p-2.5 rounded-lg border border-slate-200 bg-slate-50 space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-slate-800">
+                      <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>A-01 原始结构为只读对照</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 leading-relaxed">
+                      多套 AI 方案共享同一结构底图。如需修改承重墙、原始隔墙或管道井，请返回「1 户型校对」。
+                    </p>
+                    {onGoToBaselineStage && (
+                      <button
+                        type="button"
+                        onClick={onGoToBaselineStage}
+                        className="w-full py-1.5 px-2.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition-colors cursor-pointer"
+                      >
+                        前往「1 户型校对」编辑底图
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(designSheet === 'demolition'
                       ? [
-                          { id: 'select' as const, label: '选择 / 移灯位', icon: MousePointer2 },
-                          { id: 'place_luminaire' as const, label: '布置灯具', icon: Lightbulb },
+                          { id: 'toggle_demolish' as const, label: '点选拆墙 / 恢复', icon: Hammer },
+                          { id: 'select' as const, label: '选择查看', icon: MousePointer2 },
                         ]
-                      : designSheet === 'paving'
-                        ? [{ id: 'select' as const, label: '点选铺贴 / 拖起铺点', icon: MousePointer2 }]
-                        : [
-                            { id: 'select' as const, label: '选择 / 移家具', icon: MousePointer2 },
-                            { id: 'place_furniture' as const, label: '添家具', icon: Sofa },
-                            { id: 'toggle_demolish' as const, label: '点选拆墙', icon: Hammer },
+                      : designSheet === 'construction'
+                        ? [
                             { id: 'draw_new_wall' as const, label: '画新建墙', icon: PenLine },
                             { id: 'add_door' as const, label: '开新门洞', icon: DoorOpen },
-                            { id: 'place_mep_point' as const, label: '水电配点', icon: Zap },
+                            { id: 'select' as const, label: '选择 / 调端点', icon: MousePointer2 },
                           ]
-                  ).map((tool) => {
-                    const Icon = tool.icon;
-                    const active = activeTool === tool.id;
-                    return (
-                      <button
-                        key={tool.id}
-                        type="button"
-                        onClick={() => onSelectTool(tool.id)}
-                        className={`px-2.5 py-2 text-xs font-medium rounded-md border flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
-                          designSheet === 'paving' ? 'col-span-2 justify-center' : ''
-                        } ${
-                          active
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                        }`}
-                      >
-                        <Icon className="w-3.5 h-3.5 shrink-0" />
-                        {tool.label}
-                      </button>
-                    );
-                  })}
-                </div>
+                        : designSheet === 'mep'
+                          ? [
+                              { id: 'select' as const, label: '选择 / 移点位', icon: MousePointer2 },
+                              { id: 'place_mep_point' as const, label: '水电配点', icon: Zap },
+                            ]
+                          : designSheet === 'ceiling'
+                            ? [
+                                { id: 'select' as const, label: '选择 / 移风口', icon: MousePointer2 },
+                                { id: 'place_hvac_vent' as const, label: '添风口 / 检修口', icon: Wind },
+                              ]
+                            : designSheet === 'lighting'
+                              ? [
+                                  { id: 'select' as const, label: '选择 / 移灯位', icon: MousePointer2 },
+                                  { id: 'place_luminaire' as const, label: '布置灯具', icon: Lightbulb },
+                                ]
+                              : designSheet === 'paving'
+                                ? [{ id: 'select' as const, label: '点选铺贴 / 拖起铺点', icon: MousePointer2 }]
+                                : [
+                                    { id: 'select' as const, label: '选择 / 移家具', icon: MousePointer2 },
+                                    { id: 'place_furniture' as const, label: '添家具', icon: Sofa },
+                                    { id: 'toggle_demolish' as const, label: '点选拆墙', icon: Hammer },
+                                    { id: 'draw_new_wall' as const, label: '画新建墙', icon: PenLine },
+                                    { id: 'add_door' as const, label: '开新门洞', icon: DoorOpen },
+                                    { id: 'place_mep_point' as const, label: '水电配点', icon: Zap },
+                                  ]
+                    ).map((tool) => {
+                      const Icon = tool.icon;
+                      const active = activeTool === tool.id;
+                      const fullSpan =
+                        designSheet === 'paving' ||
+                        (designSheet === 'construction' && tool.id === 'select');
+                      return (
+                        <button
+                          key={tool.id}
+                          type="button"
+                          onClick={() => onSelectTool(tool.id)}
+                          className={`px-2.5 py-2 text-xs font-medium rounded-md border flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+                            fullSpan ? 'col-span-2 justify-center' : ''
+                          } ${
+                            active
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          {tool.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {designSheet === 'demolition' && activeProposal && (
+                  <div className="flex items-center justify-between text-[11px] px-0.5 text-slate-500">
+                    <span>已标记拆除 {activeProposal.demolished_walls.length} 段非承重墙</span>
+                    <span className="text-amber-700">承重墙红线自动保护</span>
+                  </div>
+                )}
+
+                {designSheet === 'construction' && activeProposal && (
+                  <div className="flex items-center justify-between text-[11px] px-0.5 text-slate-500">
+                    <span>
+                      新建墙 {activeProposal.new_walls.length} 段 · 新开门洞 {activeProposal.new_openings.length} 处
+                    </span>
+                    <span className="text-slate-400">可拖红点调墙长</span>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
-                    onClick={() => onAutoGenerateMepPoints(true)}
-                    className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                    onClick={() => onAutoGenerateMepPoints(true, 'all')}
+                    title="同步刷新 A-05~A-08（自动保留已锁定的手动修改）"
+                    className={`px-2.5 py-1.5 text-xs font-medium rounded-md border flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+                      isConstructionStale
+                        ? 'border-amber-400 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
                   >
                     <Zap className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                    重算深化图
+                    {isConstructionStale ? '待同步深化图' : '同步深化图'}
                   </button>
                   <button
                     type="button"
@@ -814,6 +939,22 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     自动避让
                   </button>
                 </div>
+
+                {(designSheet === 'mep' ||
+                  designSheet === 'ceiling' ||
+                  designSheet === 'lighting' ||
+                  designSheet === 'paving') && (
+                  <div className="flex items-center justify-between text-[11px] px-0.5">
+                    <span className="text-slate-400">手动修改项已自动锁定防覆盖</span>
+                    <button
+                      type="button"
+                      onClick={() => onAutoGenerateMepPoints(true, designSheet)}
+                      className="text-blue-600 hover:text-blue-700 font-medium whitespace-nowrap cursor-pointer"
+                    >
+                      仅刷新当前图
+                    </button>
+                  </div>
+                )}
 
                 {/* Inline Furniture Picker when place_furniture is active */}
                 {activeTool === 'place_furniture' && (
@@ -1041,6 +1182,18 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       </span>
                     )}
                   </div>
+
+                  {onToggleLinkFurnitureMove && (
+                    <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={linkFurnitureMove}
+                        onChange={(e) => onToggleLinkFurnitureMove(e.target.checked)}
+                        className="rounded border-slate-300 accent-blue-600"
+                      />
+                      拖动家具联动宿主水电与灯位
+                    </label>
+                  )}
                 </div>
 
                 <p className="text-[11px] text-slate-500 leading-relaxed">
@@ -1119,176 +1272,416 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 )}
               </section>
             )}
+
+            {/* Cross-Discipline Clash Audit (A-01 ~ A-08) */}
+            {activeProposal && (
+              <section className="pt-4 border-t border-slate-200 space-y-2">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-slate-800">跨专业碰撞校核（A-01~A-08）</h3>
+                  <span
+                    className={`text-xs font-mono tabular-nums ${
+                      crossClashes.length === 0 ? 'text-emerald-600' : 'text-red-600 font-medium'
+                    }`}
+                  >
+                    {crossClashes.length === 0 ? '0 冲突' : `${crossClashes.length} 处待处理`}
+                  </span>
+                </div>
+
+                {crossClashes.length === 0 ? (
+                  <div className="p-2.5 rounded-md border border-slate-200 bg-white text-xs text-slate-600 flex items-center gap-2">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span>梁底避让、门洞避让、涉水安全与开关对位均通过</span>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {crossClashes.map((clash) => {
+                      const sheetTag =
+                        clash.sheet === 'mep'
+                          ? 'A-05'
+                          : clash.sheet === 'ceiling'
+                            ? 'A-06'
+                            : clash.sheet === 'lighting'
+                              ? 'A-07'
+                              : 'A-08';
+                      return (
+                        <button
+                          key={clash.id}
+                          type="button"
+                          onClick={() => onFocusClash?.(clash)}
+                          className="w-full text-left p-2.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-xs transition-colors cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-slate-800 flex items-center gap-1.5">
+                              {clash.severity === 'fail' ? (
+                                <ShieldAlert className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                              ) : (
+                                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                              )}
+                              {clash.title}
+                            </span>
+                            <span className="text-[10px] font-mono text-blue-600 shrink-0">{sheetTag}</span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">{clash.detail}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Compact Collapsible CAD / BIM Drawing Export */}
+            {hasWalls && (
+              <section className="pt-4 border-t border-slate-200 space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => setExportExpanded((v) => !v)}
+                  className="w-full flex items-center justify-between text-xs font-semibold text-slate-800 hover:text-slate-900 cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Download className="w-3.5 h-3.5 text-blue-600" />
+                    导出图纸
+                  </span>
+                  <span className="flex items-center gap-1.5 text-[11px] font-normal font-mono tabular-nums text-slate-500">
+                    {dxfOptions.sheets.length}张 · DXF/JSON
+                    {exportExpanded ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                  </span>
+                </button>
+
+                {exportExpanded && (
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-2 gap-x-2 gap-y-1 p-2.5 rounded-lg border border-slate-200 bg-slate-50">
+                      {(
+                        [
+                          { key: 'original', label: 'A-01 原始结构' },
+                          { key: 'demolition', label: 'A-02 墙体拆除' },
+                          { key: 'construction', label: 'A-03 新建墙体' },
+                          { key: 'layout', label: 'A-04 平面布置' },
+                          { key: 'mep', label: 'A-05 水电点位' },
+                          { key: 'ceiling', label: 'A-06 天花吊顶' },
+                          { key: 'lighting', label: 'A-07 灯位灯控' },
+                          { key: 'paving', label: 'A-08 地面铺贴' },
+                        ] as const
+                      ).map((item) => (
+                        <label
+                          key={item.key}
+                          className="flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer py-0.5 whitespace-nowrap"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={dxfOptions.sheets.includes(item.key)}
+                            onChange={() => toggleSheetOption(item.key)}
+                            className="rounded border-slate-300 accent-blue-600"
+                          />
+                          {item.label}
+                        </label>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={dxfOptions.includeDimensions}
+                          onChange={(e) =>
+                            onDxfOptionsChange({ ...dxfOptions, includeDimensions: e.target.checked })
+                          }
+                          className="rounded border-slate-300 accent-blue-600"
+                        />
+                        尺寸链
+                      </label>
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={dxfOptions.includeRoomTags}
+                          onChange={(e) =>
+                            onDxfOptionsChange({ ...dxfOptions, includeRoomTags: e.target.checked })
+                          }
+                          className="rounded border-slate-300 accent-blue-600"
+                        />
+                        房间标注
+                      </label>
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={dxfOptions.includeTitleBlocks}
+                          onChange={(e) =>
+                            onDxfOptionsChange({ ...dxfOptions, includeTitleBlocks: e.target.checked })
+                          }
+                          className="rounded border-slate-300 accent-blue-600"
+                        />
+                        图框
+                      </label>
+                      {onToggleQuadPreview && (
+                        <label className="flex items-center gap-1 cursor-pointer text-blue-700">
+                          <input
+                            type="checkbox"
+                            checked={showQuadPreview}
+                            onChange={(e) => onToggleQuadPreview(e.target.checked)}
+                            className="rounded border-slate-300 accent-blue-600"
+                          />
+                          多图并排预览
+                        </label>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={onDownloadDxf}
+                      className="w-full py-2 px-3 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      导出 .DXF 施工图
+                    </button>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={onDownloadJson}
+                        className="py-1.5 px-2.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md transition-colors flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <FileJson className="w-3 h-3" />
+                        BIM JSON
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onOpenCodeModal}
+                        className="py-1.5 px-2.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md transition-colors flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Code2 className="w-3 h-3" />
+                        Python 代码
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
           </>
         )}
 
-        {/* STAGE 3: CAD DXF & BIM DELIVERY */}
-        {stage === 'export' && (
+        {/* STAGE 3: BIM AUTOMATED BOQ & COST ESTIMATION */}
+        {stage === 'boq' && (
           <>
             <section className="space-y-3">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">3. 导出施工图纸</h2>
+                <h2 className="text-sm font-semibold text-slate-900">3. 自动工程算量（BOQ）</h2>
                 <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                  右侧画布会随下方勾选实时预览对应施工图；导出文件可直接用 AutoCAD / 天正 / SketchUp 打开。
+                  直连毫米级 BIM 墙体、门窗洞口、房间多边形与定制图块，自动计算工程量并一键导出 Excel 预算底表。
                 </p>
               </div>
 
-              <div className="space-y-1.5 border border-slate-200 rounded-lg p-3 bg-slate-50">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-xs font-semibold text-slate-700">包含图纸（勾选同步预览）</span>
-                </div>
-                {(
-                  [
-                    { key: 'original', label: 'A-01 原始结构图（承重墙与管井）' },
-                    { key: 'demolition', label: 'A-02 墙体拆除图（黄色虚线拆除段）' },
-                    { key: 'construction', label: 'A-03 新建墙体图（红色斜线新砌墙）' },
-                    { key: 'layout', label: 'A-04 平面布置图（独立家具图块）' },
-                    { key: 'mep', label: 'A-05 水电点位图（强弱电/配电箱/排水）' },
-                    { key: 'ceiling', label: 'A-06 天花吊顶图（梁高/空调风口/窗帘盒）' },
-                    { key: 'lighting', label: 'A-07 灯位灯控图（防眩灯位与双控回路）' },
-                    { key: 'paving', label: 'A-08 地面铺贴图（分材/起铺点/过门石）' },
-                  ] as const
-                ).map((item) => (
-                  <label key={item.key} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer py-0.5">
-                    <input
-                      type="checkbox"
-                      checked={dxfOptions.sheets.includes(item.key)}
-                      onChange={() => toggleSheetOption(item.key)}
-                      className="rounded border-slate-300 accent-blue-600"
-                    />
-                    {item.label}
-                  </label>
-                ))}
-
-                {activeProposal && (
-                  <div className="pt-2 mt-1 border-t border-slate-200 flex items-center justify-between gap-2 text-[11px]">
-                    {mepPoints.length > 0 || activeProposal.ceiling_plan ? (
-                      <span className="font-mono tabular-nums text-slate-500">
-                        水电 {elecCount}/{plumbCount} · 灯 {activeProposal.ceiling_plan?.luminaires.length || 0} · 铺贴{' '}
-                        {activeProposal.paving_plan?.zones.length || 0}区
-                      </span>
-                    ) : (
-                      <span className="text-amber-700">尚未生成深化施工图</span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onAutoGenerateMepPoints(true)}
-                      className="text-blue-600 hover:text-blue-700 font-medium whitespace-nowrap cursor-pointer"
-                    >
-                      同步重算
-                    </button>
+              {/* Active Proposal Switcher */}
+              {document.design_proposals.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-slate-700">核算方案</div>
+                  <div className="space-y-1">
+                    {document.design_proposals.map((p) => {
+                      const active = p.proposal_id === activeProposal?.proposal_id;
+                      return (
+                        <button
+                          key={p.proposal_id}
+                          type="button"
+                          onClick={() => onSelectProposal(p.proposal_id)}
+                          className={`w-full text-left px-2.5 py-2 rounded-lg border text-xs transition-colors cursor-pointer ${
+                            active
+                              ? 'border-blue-600 bg-blue-50/70 text-blue-900 font-medium'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="truncate">{p.proposal_name}</div>
+                        </button>
+                      );
+                    })}
                   </div>
-                )}
-              </div>
-
-              <div className="space-y-1.5 border border-slate-200 rounded-lg p-3 bg-white">
-                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={dxfOptions.includeDimensions}
-                    onChange={(e) =>
-                      onDxfOptionsChange({ ...dxfOptions, includeDimensions: e.target.checked })
-                    }
-                    className="rounded border-slate-300 accent-blue-600"
-                  />
-                  生成外围轴线尺寸链
-                </label>
-                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={dxfOptions.includeRoomTags}
-                    onChange={(e) =>
-                      onDxfOptionsChange({ ...dxfOptions, includeRoomTags: e.target.checked })
-                    }
-                    className="rounded border-slate-300 accent-blue-600"
-                  />
-                  标注房间名称与套内面积
-                </label>
-                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={dxfOptions.includeTitleBlocks}
-                    onChange={(e) =>
-                      onDxfOptionsChange({ ...dxfOptions, includeTitleBlocks: e.target.checked })
-                    }
-                    className="rounded border-slate-300 accent-blue-600"
-                  />
-                  附带标准图框与指北针
-                </label>
-              </div>
-
-              <button
-                type="button"
-                onClick={onDownloadDxf}
-                className="w-full py-2.5 px-4 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                导出施工级 .DXF 图纸
-              </button>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={onDownloadJson}
-                  className="py-2 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <FileJson className="w-3.5 h-3.5" />
-                  导出 BIM JSON
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenCodeModal}
-                  className="py-2 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Code2 className="w-3.5 h-3.5" />
-                  JSON / Python
-                </button>
-              </div>
-            </section>
-
-            {/* Collapsible Layer Standard Summary Table */}
-            <section className="pt-4 border-t border-slate-200 space-y-2">
-              <button
-                type="button"
-                onClick={() => setAciTableExpanded((v) => !v)}
-                className="w-full flex items-center justify-between text-xs font-medium text-slate-700 hover:text-slate-900 cursor-pointer"
-              >
-                <span>导出图层规范映射（ACI）</span>
-                {aciTableExpanded ? (
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                ) : (
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-                )}
-              </button>
-
-              {aciTableExpanded && (
-                <div className="border border-slate-200 rounded-lg overflow-hidden text-[11px]">
-                  <table className="w-full">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
-                      <tr>
-                        <th className="py-1.5 px-2 text-left font-medium">图层名</th>
-                        <th className="py-1.5 px-2 text-right font-medium">ACI / 线型</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
-                      {CAD_LAYERS.map((l) => (
-                        <tr key={l.id}>
-                          <td className="py-1.5 px-2 text-slate-800 flex items-center gap-1.5">
-                            <span
-                              className="w-2 h-2 rounded-xs shrink-0"
-                              style={{ backgroundColor: l.lightColor }}
-                            />
-                            {l.id}
-                          </td>
-                          <td className="py-1.5 px-2 text-right text-slate-500">
-                            {l.aciColor} / {l.linetype === 'DASHED' ? '虚线' : '实线'}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
                 </div>
               )}
+
+              {/* Geometric Calculation Parameters */}
+              <div className="space-y-2.5 border border-slate-200 rounded-lg p-3 bg-slate-50">
+                <div className="text-xs font-semibold text-slate-700">BIM 算量几何基准</div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 block">建筑层高 (mm)</span>
+                    <input
+                      type="number"
+                      min={2200}
+                      max={4500}
+                      step={50}
+                      value={boqSettings.slabHeightMm}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v) && v >= 2200) {
+                          onUpdateBoqSettings({ slabHeightMm: v });
+                        }
+                      }}
+                      className="w-full px-2 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:border-blue-500"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 block">地面铺贴厚 (mm)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={200}
+                      step={10}
+                      value={boqSettings.floorBuildupMm}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v) && v >= 0) {
+                          onUpdateBoqSettings({ floorBuildupMm: v });
+                        }
+                      }}
+                      className="w-full px-2 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:border-blue-500"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 block">通顶衣柜高 (mm)</span>
+                    <input
+                      type="number"
+                      min={1800}
+                      max={3200}
+                      step={50}
+                      value={boqSettings.wardrobeHeightMm}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v) && v >= 1800) {
+                          onUpdateBoqSettings({ wardrobeHeightMm: v });
+                        }
+                      }}
+                      className="w-full px-2 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:border-blue-500"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 block">卫生间防水高 (mm)</span>
+                    <input
+                      type="number"
+                      min={300}
+                      max={3000}
+                      step={100}
+                      value={boqSettings.bathWaterproofHeightMm}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v) && v >= 300) {
+                          onUpdateBoqSettings({ bathWaterproofHeightMm: v });
+                        }
+                      }}
+                      className="w-full px-2 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:border-blue-500"
+                    />
+                  </label>
+                </div>
+
+                <label className="space-y-1 block">
+                  <div className="flex items-center justify-between text-[11px] text-slate-500">
+                    <span>工程管理费率 (%)</span>
+                    <span className="font-mono tabular-nums text-slate-700">
+                      {boqSettings.managementFeePercent}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={15}
+                    step={1}
+                    value={boqSettings.managementFeePercent}
+                    onChange={(e) =>
+                      onUpdateBoqSettings({ managementFeePercent: Number(e.target.value) })
+                    }
+                    className="w-full accent-blue-600 cursor-pointer"
+                  />
+                </label>
+
+                <div className="pt-1.5 border-t border-slate-200 space-y-1.5">
+                  <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={boqSettings.deductSkirtingBehindTallCabinets}
+                      onChange={(e) =>
+                        onUpdateBoqSettings({ deductSkirtingBehindTallCabinets: e.target.checked })
+                      }
+                      className="rounded border-slate-300 accent-blue-600"
+                    />
+                    自动扣除通顶衣柜/高柜背后踢脚线
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={boqSettings.includeMepAndLighting}
+                      onChange={(e) =>
+                        onUpdateBoqSettings({ includeMepAndLighting: e.target.checked })
+                      }
+                      className="rounded border-slate-300 accent-blue-600"
+                    />
+                    纳入水电点位与灯具安装估算
+                  </label>
+                </div>
+              </div>
+
+              {/* Reference Unit Price Tier */}
+              <div className="space-y-2 border border-slate-200 rounded-lg p-3 bg-white">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-700">参考综合单价档位</span>
+                  {boqCustomPriceCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={onResetBoqPrices}
+                      className="text-[11px] text-blue-600 hover:text-blue-700 font-medium cursor-pointer"
+                    >
+                      重置 {boqCustomPriceCount} 项改价
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+                  {(
+                    [
+                      { id: 'economy', label: '经济实用' },
+                      { id: 'standard', label: '品质改善' },
+                      { id: 'premium', label: '高端全案' },
+                    ] as { id: BoqPricingTier; label: string }[]
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => onUpdateBoqSettings({ pricingTier: t.id })}
+                      className={`py-1.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        boqSettings.pricingTier === t.id
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  可在右侧清单中直接编辑任意分项单价，导出的 Excel 含实时公式，打开即可二次调价。
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={onDownloadBoqExcel}
+                className="w-full py-2.5 px-4 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                导出 Excel 预算底表 (.xlsx)
+              </button>
+
+              <button
+                type="button"
+                onClick={onDownloadBoqCsv}
+                className="w-full py-2 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5 text-slate-500" />
+                导出工程量明细 (.CSV)
+              </button>
             </section>
           </>
         )}

@@ -324,10 +324,12 @@ export function generatePavingPlan(
 
     // Wet-zone floor slope arrow pointing toward floor drain (if inside room)
     let slopeArrow: { from: Point2D; to: Point2D } | undefined;
+    let drainMepId: string | undefined;
     if (room.function_kind === 'bathroom' || room.function_kind === 'balcony') {
       const drainInRoom = drains.find((dr) => pointInPolygon2D(dr.position, room.polygon));
       if (drainInRoom) {
         slopeArrow = { from: centroid, to: drainInRoom.position };
+        drainMepId = drainInRoom.id;
       }
     }
 
@@ -352,6 +354,8 @@ export function generatePavingPlan(
       waste_percent: opt.wastePercent,
       min_sliver_ratio: opt.minSliverRatio,
       drain_slope_arrow: slopeArrow,
+      drain_mep_id: drainMepId,
+      source: 'auto',
     });
   }
 

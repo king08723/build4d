@@ -327,6 +327,7 @@ export interface ProposalMepPoint {
   circuit_code?: string;
   circuit_note?: string;
   host_block_name?: string;
+  host_furniture_index?: number;
   host_wall_load_bearing?: boolean;
   safety_warning?: string;
   source: 'auto' | 'manual';
@@ -427,6 +428,7 @@ export interface CeilingZone {
   finish_elevation_mm: number; // Net height from finished floor (+2550 etc.)
   material_label: string;
   note?: string;
+  source?: 'auto' | 'manual';
 }
 
 export interface CurtainBox {
@@ -438,6 +440,7 @@ export interface CurtainBox {
   motorized: boolean;
   finish_elevation_mm: number;
   label: string;
+  source?: 'auto' | 'manual';
 }
 
 export type HvacVentKind = 'supply_return' | 'erv_outlet' | 'inspection_hatch';
@@ -451,6 +454,7 @@ export interface HvacVent {
   depth_mm: number;
   rotation_deg: number;
   label: string;
+  source?: 'auto' | 'manual';
 }
 
 export const HVAC_VENT_META: Record<
@@ -494,6 +498,8 @@ export interface LuminairePoint {
   watt_spec: string;
   label: string;
   shifted_for_obstacle?: boolean;
+  host_furniture_index?: number;
+  source?: 'auto' | 'manual';
 }
 
 export interface LightingCircuit {
@@ -502,6 +508,8 @@ export interface LightingCircuit {
   control_type: '1-way' | '2-way' | '3-way';
   luminaire_ids: string[];
   switch_positions: Point2D[];
+  /** Parallel array binding each switch position to its A-05 ProposalMepPoint.id (single source of truth) */
+  switch_mep_ids?: (string | null)[];
   arcs: { from: Point2D; control: Point2D; to: Point2D }[];
 }
 
@@ -629,6 +637,9 @@ export interface PavingZone {
   waste_percent: number;
   min_sliver_ratio: number; // Smallest cut strip ratio along primary sightlines
   drain_slope_arrow?: { from: Point2D; to: Point2D };
+  /** Bound A-05 drain_outlet MEP point ID so moving the drain updates the floor slope arrow */
+  drain_mep_id?: string;
+  source?: 'auto' | 'manual';
 }
 
 export interface ThresholdStone {
@@ -640,6 +651,7 @@ export interface ThresholdStone {
   width_mm: number;
   depth_mm: number;
   label: string;
+  source?: 'auto' | 'manual';
 }
 
 export interface PavingPlanData {
@@ -662,6 +674,18 @@ export interface DesignProposal {
   post_rooms?: PostRenovationRoom[];
   ceiling_plan?: CeilingPlanData;
   paving_plan?: PavingPlanData;
+  /** Deterministic fingerprint of upstream A-01~A-04 state when A-05~A-08 was last synced */
+  synced_upstream_hash?: string;
+}
+
+export interface CrossDisciplineClash {
+  id: string;
+  severity: 'fail' | 'warn';
+  sheet: 'mep' | 'ceiling' | 'lighting' | 'paving';
+  title: string;
+  detail: string;
+  focusPoint: Point2D;
+  entity?: SelectedEntity;
 }
 
 export interface BimDocument {
@@ -682,7 +706,7 @@ export type ExportSheetId =
 
 export type DrawingSheetMode = ExportSheetId | 'quad';
 
-export type WorkflowStage = 'base' | 'design' | 'export';
+export type WorkflowStage = 'base' | 'design' | 'boq';
 
 export type SelectedEntity =
   | { kind: 'wall'; id: string }

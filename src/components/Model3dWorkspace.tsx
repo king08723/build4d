@@ -1,0 +1,1611 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Box,
+  Camera,
+  CheckCircle2,
+  Compass,
+  Eye,
+  EyeOff,
+  Footprints,
+  Layers,
+  Orbit,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
+  RotateCcw,
+  Ruler,
+  Scissors,
+  Sliders,
+} from 'lucide-react';
+import {
+  type Beam,
+  type BimDocument,
+  type BimMeta,
+  type DesignProposal,
+  type Opening,
+  type Point2D,
+  type ProposalMepPoint,
+  type SelectedEntity,
+  type SpatialClash3D,
+  polygonCentroid,
+} from '../shared/bimSchema';
+import {
+  type Bim3dBuildResult,
+  type LayerKey3D,
+  type MaterialPreset3D,
+  buildBim3dScene,
+} from '../lib/bim3dBuilder';
+import { detectSpatialClashes3D } from '../lib/bim3dClashDetector';
+import {
+  captureViewportPng,
+  downloadSketchUpHelperRuby,
+  exportBim3dToGlb,
+  exportBim3dToObj,
+  exportBim3dToSketchUpDae,
+} from '../lib/bim3dExporters';
+
+export type CameraViewMode = 'orbit' | 'walk' | 'elevation';
+export type ElevationFacing = 'north' | 'south' | 'east' | 'west';
+
+export interface Model3dExportActions {
+  exportGlb: () => Promise<void>;
+  exportObj: () => void;
+  exportSketchUpDae: () => void;
+  exportSketchUpRuby: () => void;
+  capturePng: () => void;
+}
+
+interface Model3dWorkspaceProps {
+  document: BimDocument;
+  finalizedProposal: DesignProposal | null;
+  wardrobeHeightMm: number;
+  onUpdateMeta: (patch: Partial<BimMeta>) => void;
+  onUpdateOpening: (updated: Opening) => void;
+  onUpdateNewOpening: (index: number, updated: Opening) => void;
+  onUpdateBeam: (updated: Beam) => void;
+  onUpdateMepPoint: (index: number, updated: ProposalMepPoint) => void;
+  onGoToBaseStage: () => void;
+  onGoToDesignStage: () => void;
+  onLoadSample88?: () => void;
+  onRegisterExporters?: (actions: Model3dExportActions | null) => void;
+  onNotify?: (msg: string) => void;
+}
+
+const LAYER_META: { key: LayerKey3D; label: string }[] = [
+  { key: 'walls', label: '结构墙与隔墙' },
+  { key: 'openings', label: '门窗洞口' },
+  { key: 'beams', label: '结构梁与立管' },
+  { key: 'floor', label: '楼板与地坪' },
+  { key: 'ceiling', label: '天花吊顶' },
+  { key: 'furniture', label: '定制与家具' },
+  { key: 'mep', label: '水电点位' },
+  { key: 'clashes', label: '防踩坑红框' },
+];
+
+const FACING_LABELS: Record<ElevationFacing, string> = {
+  north: '北',
+  south: '南',
+  east: '东',
+  west: '西',
+};
+
+const MM_TO_M = 0.001;
+
+export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
+  document,
+  finalizedProposal,
+  wardrobeHeightMm,
+  onUpdateMeta,
+  onUpdateOpening,
+  onUpdateNewOpening,
+  onUpdateBeam,
+  onUpdateMepPoint,
+  onGoToBaseStage,
+  onGoToDesignStage,
+  onLoadSample88,
+  onRegisterExporters,
+  onNotify,
+}) => {
+  const hasFloorplan = document.base_structure.walls.length > 0;
+  const slabHeightMm = document.meta.slab_height_mm ?? 2850;
+  const floorBuildupMm = document.meta.floor_buildup_mm ?? 50;
+  const netHeightMm = Math.max(2200, slabHeightMm - floorBuildupMm);
+
+  const [preset, setPreset] = useState<MaterialPreset3D>('clay');
+  const [cameraMode, setCameraMode] = useState<CameraViewMode>('orbit');
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(true);
+  const [rightTab, setRightTab] = useState<'clashes' | 'params'>('clashes');
+
+  const [layerVisible, setLayerVisible] = useState<Record<LayerKey3D, boolean>>({
+    walls: true,
+    openings: true,
+    beams: true,
+    floor: true,
+    ceiling: false, // Hidden by default so interior layout & beams are immediately clear
+    furniture: true,
+    mep: true,
+    clashes: true,
+  });
+
+  // Elevation section rail height (mm). Default = full height + 200 (no cut)
+  const [sectionHeightMm, setSectionHeightMm] = useState<number>(slabHeightMm + 100);
+  const [sectionEnabled, setSectionEnabled] = useState<boolean>(false);
+
+  const [selectedEntity, setSelectedEntity] = useState<SelectedEntity>(null);
+  const [highlightedClashId, setHighlightedClashId] = useState<string | null>(null);
+  const [activeElevation, setActiveElevation] = useState<{
+    roomId: string;
+    roomLabel: string;
+    facing: ElevationFacing;
+  } | null>(null);
+
+  // Clear stale proposal-specific selection when finalized proposal changes
+  useEffect(() => {
+    setHighlightedClashId(null);
+    setSelectedEntity((prev) =>
+      prev && (prev.kind === 'new_opening' || prev.kind === 'mep_point' || prev.kind === 'furniture')
+        ? null
+        : prev
+    );
+  }, [finalizedProposal?.proposal_id]);
+
+  // Sync section slider ceiling cap if slabHeightMm increases
+  useEffect(() => {
+    if (!sectionEnabled) {
+      setSectionHeightMm(slabHeightMm + 100);
+    }
+  }, [slabHeightMm, sectionEnabled]);
+
+  const clashes = useMemo(
+    () =>
+      detectSpatialClashes3D(document, finalizedProposal, {
+        mode: 'proposal',
+        wardrobeHeightMm,
+      }),
+    [document, finalizedProposal, wardrobeHeightMm]
+  );
+
+  const failCount = clashes.filter((c) => c.severity === 'fail').length;
+  const warnCount = clashes.filter((c) => c.severity === 'warn').length;
+
+  const roomsList = useMemo(() => {
+    if (finalizedProposal?.post_rooms?.length) {
+      return finalizedProposal.post_rooms.map((r) => ({
+        id: r.id,
+        label: r.label,
+        polygon: r.polygon,
+      }));
+    }
+    return document.base_structure.rooms.map((r) => ({
+      id: r.id,
+      label: r.original_label,
+      polygon: r.polygon,
+    }));
+  }, [finalizedProposal, document.base_structure.rooms]);
+
+  const lowestBeamBottomMm = useMemo(() => {
+    let minBot = netHeightMm;
+    for (const b of document.base_structure.beams) {
+      minBot = Math.min(minBot, netHeightMm - b.height_lg);
+    }
+    return minBot;
+  }, [document.base_structure.beams, netHeightMm]);
+
+  // Three.js refs
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const perspCamRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const orthoCamRef = useRef<THREE.OrthographicCamera | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const buildRef = useRef<Bim3dBuildResult | null>(null);
+
+  // Shared clipping planes: [0] horizontal elevation cut, [1] front-wall elevation view cut
+  const horizontalClipRef = useRef(new THREE.Plane(new THREE.Vector3(0, -1, 0), 10));
+  const elevationClipRef = useRef(new THREE.Plane(new THREE.Vector3(0, 0, -1), 100));
+  const cameraModeRef = useRef<CameraViewMode>(cameraMode);
+  cameraModeRef.current = cameraMode;
+
+  // Walk mode state
+  const walkStateRef = useRef({
+    yaw: Math.PI / 4,
+    pitch: -0.05,
+    keys: new Set<string>(),
+    dragging: false,
+    lastX: 0,
+    lastY: 0,
+    movedDistance: 0,
+  });
+
+  // Camera smooth animation target
+  const camAnimRef = useRef<{
+    active: boolean;
+    endPos: THREE.Vector3;
+    endTarget: THREE.Vector3;
+  } | null>(null);
+
+  const hasInitializedCameraRef = useRef(false);
+
+  const resetOrbitCamera = useCallback(() => {
+    const build = buildRef.current;
+    const cam = perspCamRef.current;
+    const controls = controlsRef.current;
+    if (!build || !cam || !controls) return;
+    const { minX, maxX, minY, maxY, maxZ } = build.boundsMm;
+    const cx = ((minX + maxX) / 2) * MM_TO_M;
+    const cz = ((minY + maxY) / 2) * MM_TO_M;
+    const span = Math.max(maxX - minX, maxY - minY, 6000) * MM_TO_M;
+
+    elevationClipRef.current.constant = 500;
+    setActiveElevation(null);
+    setCameraMode('orbit');
+    controls.enabled = true;
+    camAnimRef.current = {
+      active: true,
+      endPos: new THREE.Vector3(cx + span * 0.72, (maxZ * MM_TO_M) + span * 0.68, cz + span * 0.78),
+      endTarget: new THREE.Vector3(cx, (maxZ * MM_TO_M) * 0.35, cz),
+    };
+  }, []);
+
+  // Initialize WebGLRenderer, Scene, Cameras, OrbitControls & render loop
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || !hasFloorplan) return;
+
+    const width = container.clientWidth || 800;
+    const height = container.clientHeight || 600;
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      preserveDrawingBuffer: true, // Needed for instant PNG white-model snapshots
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(width, height);
+    renderer.localClippingEnabled = true;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.06;
+    container.appendChild(renderer.domElement);
+    rendererRef.current = renderer;
+
+    const scene = new THREE.Scene();
+    sceneRef.current = scene;
+
+    // Studio drafting lights (soft key + sky fill for architectural clay modeling)
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0xd8dee9, 1.15);
+    scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight(0xfffdf8, 1.35);
+    keyLight.position.set(16, 26, 14);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.shadow.camera.near = 1;
+    keyLight.shadow.camera.far = 65;
+    const d = 18;
+    keyLight.shadow.camera.left = -d;
+    keyLight.shadow.camera.right = d;
+    keyLight.shadow.camera.top = d;
+    keyLight.shadow.camera.bottom = -d;
+    keyLight.shadow.bias = -0.0005;
+    scene.add(keyLight);
+
+    const fillLight = new THREE.DirectionalLight(0xe0f2fe, 0.55);
+    fillLight.position.set(-14, 12, -12);
+    scene.add(fillLight);
+
+    const grid = new THREE.GridHelper(32, 32, 0xcbd5e1, 0xe2e8f0);
+    grid.position.set(5, -0.085, 5);
+    scene.add(grid);
+
+    const perspCam = new THREE.PerspectiveCamera(45, width / height, 0.08, 180);
+    perspCam.position.set(12, 10, 14);
+    perspCamRef.current = perspCam;
+
+    const aspect = width / height;
+    const orthoHalfH = 2.6;
+    const orthoCam = new THREE.OrthographicCamera(
+      -orthoHalfH * aspect,
+      orthoHalfH * aspect,
+      orthoHalfH,
+      -orthoHalfH,
+      0.05,
+      120
+    );
+    orthoCamRef.current = orthoCam;
+
+    const controls = new OrbitControls(perspCam, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.maxPolarAngle = Math.PI * 0.495;
+    controls.minDistance = 0.8;
+    controls.maxDistance = 55;
+    controlsRef.current = controls;
+
+    // Resize handling
+    const resizeObs = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = entry.contentRect.width;
+        const h = entry.contentRect.height;
+        if (w <= 0 || h <= 0) continue;
+        renderer.setSize(w, h);
+        perspCam.aspect = w / h;
+        perspCam.updateProjectionMatrix();
+        const halfH = (orthoCam.top - orthoCam.bottom) / 2;
+        const nextAsp = w / h;
+        orthoCam.left = -halfH * nextAsp;
+        orthoCam.right = halfH * nextAsp;
+        orthoCam.updateProjectionMatrix();
+      }
+    });
+    resizeObs.observe(container);
+
+    // Raycast click selection & Walk pointer controls
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let downX = 0;
+    let downY = 0;
+
+    const onPointerDown = (e: PointerEvent) => {
+      downX = e.clientX;
+      downY = e.clientY;
+      camAnimRef.current = null;
+      if (cameraModeRef.current === 'walk') {
+        walkStateRef.current.dragging = true;
+        walkStateRef.current.lastX = e.clientX;
+        walkStateRef.current.lastY = e.clientY;
+        walkStateRef.current.movedDistance = 0;
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (cameraModeRef.current !== 'walk' || !walkStateRef.current.dragging) return;
+      const dx = e.clientX - walkStateRef.current.lastX;
+      const dy = e.clientY - walkStateRef.current.lastY;
+      walkStateRef.current.lastX = e.clientX;
+      walkStateRef.current.lastY = e.clientY;
+      walkStateRef.current.movedDistance += Math.abs(dx) + Math.abs(dy);
+      walkStateRef.current.yaw -= dx * 0.0045;
+      walkStateRef.current.pitch = Math.max(
+        -1.0,
+        Math.min(1.0, walkStateRef.current.pitch - dy * 0.004)
+      );
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (cameraModeRef.current === 'walk') {
+        walkStateRef.current.dragging = false;
+      }
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
+      const build = buildRef.current;
+      if (!build) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      const activeCam = cameraModeRef.current === 'elevation' ? orthoCam : perspCam;
+      raycaster.setFromCamera(pointer, activeCam);
+      const hits = raycaster.intersectObjects(build.pickables, false);
+      const visibleHit = hits.find((h) => {
+        let cur: THREE.Object3D | null = h.object;
+        while (cur) {
+          if (!cur.visible) return false;
+          cur = cur.parent;
+        }
+        return Boolean(h.object.userData?.entity);
+      });
+      if (visibleHit) {
+        const ent = visibleHit.object.userData.entity as SelectedEntity;
+        setSelectedEntity(ent);
+        if (visibleHit.object.userData.clashId) {
+          setHighlightedClashId(String(visibleHit.object.userData.clashId));
+          setRightTab('clashes');
+        } else {
+          setRightTab('params');
+        }
+        setRightOpen(true);
+      } else {
+        setSelectedEntity(null);
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (cameraModeRef.current !== 'walk') return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      walkStateRef.current.keys.add(e.key.toLowerCase());
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      walkStateRef.current.keys.delete(e.key.toLowerCase());
+    };
+
+    const dom = renderer.domElement;
+    dom.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+
+    let rafId = 0;
+    let prevTime = performance.now();
+
+    const animate = (now: number) => {
+      rafId = requestAnimationFrame(animate);
+      const dt = Math.min(0.05, (now - prevTime) / 1000);
+      prevTime = now;
+
+      const mode = cameraModeRef.current;
+
+      if (mode === 'walk') {
+        const ws = walkStateRef.current;
+        const speed = 2.6 * dt;
+        const forward = new THREE.Vector3(-Math.sin(ws.yaw), 0, -Math.cos(ws.yaw));
+        const right = new THREE.Vector3(Math.cos(ws.yaw), 0, -Math.sin(ws.yaw));
+
+        if (ws.keys.has('w') || ws.keys.has('arrowup')) {
+          perspCam.position.addScaledVector(forward, speed);
+        }
+        if (ws.keys.has('s') || ws.keys.has('arrowdown')) {
+          perspCam.position.addScaledVector(forward, -speed);
+        }
+        if (ws.keys.has('a') || ws.keys.has('arrowleft')) {
+          perspCam.position.addScaledVector(right, -speed);
+        }
+        if (ws.keys.has('d') || ws.keys.has('arrowright')) {
+          perspCam.position.addScaledVector(right, speed);
+        }
+        perspCam.position.y = 1.65;
+
+        const lookTarget = new THREE.Vector3(
+          perspCam.position.x - Math.sin(ws.yaw) * Math.cos(ws.pitch),
+          perspCam.position.y + Math.sin(ws.pitch),
+          perspCam.position.z - Math.cos(ws.yaw) * Math.cos(ws.pitch)
+        );
+        perspCam.lookAt(lookTarget);
+        renderer.render(scene, perspCam);
+        return;
+      }
+
+      if (camAnimRef.current?.active) {
+        const anim = camAnimRef.current;
+        const cam = mode === 'elevation' ? orthoCam : perspCam;
+        cam.position.lerp(anim.endPos, 0.14);
+        controls.target.lerp(anim.endTarget, 0.14);
+        if (
+          cam.position.distanceTo(anim.endPos) < 0.03 &&
+          controls.target.distanceTo(anim.endTarget) < 0.03
+        ) {
+          cam.position.copy(anim.endPos);
+          controls.target.copy(anim.endTarget);
+          anim.active = false;
+        }
+      }
+
+      controls.update();
+      renderer.render(scene, mode === 'elevation' ? orthoCam : perspCam);
+    };
+
+    rafId = requestAnimationFrame(animate);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      resizeObs.disconnect();
+      dom.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      controls.dispose();
+      if (buildRef.current) {
+        scene.remove(buildRef.current.root);
+        buildRef.current.dispose();
+        buildRef.current = null;
+      }
+      renderer.dispose();
+      if (dom.parentNode === container) {
+        container.removeChild(dom);
+      }
+      rendererRef.current = null;
+      sceneRef.current = null;
+      perspCamRef.current = null;
+      orthoCamRef.current = null;
+      controlsRef.current = null;
+      hasInitializedCameraRef.current = false;
+    };
+  }, [hasFloorplan]);
+
+  // Rebuild 3D geometry whenever BIM document / proposal / mode / selection changes
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene || !hasFloorplan) return;
+
+    if (buildRef.current) {
+      scene.remove(buildRef.current.root);
+      buildRef.current.dispose();
+    }
+
+    const nextBuild = buildBim3dScene(document, finalizedProposal, clashes, {
+      mode: 'proposal',
+      wardrobeHeightMm,
+      clippingPlanes: [horizontalClipRef.current, elevationClipRef.current],
+      preset,
+      selectedEntity,
+      highlightedClashId,
+    });
+
+    (Object.keys(layerVisible) as LayerKey3D[]).forEach((k) => {
+      nextBuild.layerGroups[k].visible = layerVisible[k];
+    });
+
+    scene.add(nextBuild.root);
+    buildRef.current = nextBuild;
+
+    if (!hasInitializedCameraRef.current) {
+      hasInitializedCameraRef.current = true;
+      const { minX, maxX, minY, maxY, maxZ } = nextBuild.boundsMm;
+      const cx = ((minX + maxX) / 2) * MM_TO_M;
+      const cz = ((minY + maxY) / 2) * MM_TO_M;
+      const span = Math.max(maxX - minX, maxY - minY, 6000) * MM_TO_M;
+      if (perspCamRef.current && controlsRef.current) {
+        perspCamRef.current.position.set(cx + span * 0.72, maxZ * MM_TO_M + span * 0.68, cz + span * 0.78);
+        controlsRef.current.target.set(cx, (maxZ * MM_TO_M) * 0.35, cz);
+        controlsRef.current.update();
+      }
+    }
+  }, [
+    document,
+    finalizedProposal,
+    clashes,
+    wardrobeHeightMm,
+    selectedEntity,
+    highlightedClashId,
+    hasFloorplan,
+  ]);
+
+  // Fast preset switch without rebuilding scene geometry
+  useEffect(() => {
+    buildRef.current?.applyPreset(preset);
+  }, [preset]);
+
+  // Fast layer visibility toggle
+  useEffect(() => {
+    const build = buildRef.current;
+    if (!build) return;
+    (Object.keys(layerVisible) as LayerKey3D[]).forEach((k) => {
+      build.layerGroups[k].visible = layerVisible[k];
+    });
+  }, [layerVisible]);
+
+  // Sync horizontal section clipping plane
+  useEffect(() => {
+    horizontalClipRef.current.constant = sectionEnabled ? sectionHeightMm * MM_TO_M : 20;
+  }, [sectionEnabled, sectionHeightMm]);
+
+  // Switch between Orbit / Walk / Elevation camera controllers
+  const switchCameraMode = useCallback(
+    (nextMode: CameraViewMode) => {
+      const controls = controlsRef.current;
+      const perspCam = perspCamRef.current;
+      const orthoCam = orthoCamRef.current;
+      const build = buildRef.current;
+      if (!controls || !perspCam || !orthoCam || !build) return;
+
+      if (nextMode === 'walk') {
+        elevationClipRef.current.constant = 500;
+        setActiveElevation(null);
+        controls.enabled = false;
+        const firstRoom = roomsList[0];
+        const centerPt: Point2D = firstRoom
+          ? polygonCentroid(firstRoom.polygon)
+          : [
+              (build.boundsMm.minX + build.boundsMm.maxX) / 2,
+              (build.boundsMm.minY + build.boundsMm.maxY) / 2,
+            ];
+        perspCam.position.set(centerPt[0] * MM_TO_M, 1.65, centerPt[1] * MM_TO_M);
+        walkStateRef.current.yaw = Math.PI * 0.25;
+        walkStateRef.current.pitch = -0.04;
+        setCameraMode('walk');
+        onNotify?.('已进入 1.65m 第一人称漫游：WASD 移动，鼠标拖拽环顾');
+      } else if (nextMode === 'orbit') {
+        elevationClipRef.current.constant = 500;
+        setActiveElevation(null);
+        controls.object = perspCam;
+        controls.enableRotate = true;
+        controls.enabled = true;
+        controls.maxPolarAngle = Math.PI * 0.495;
+        setCameraMode('orbit');
+      } else {
+        setCameraMode('elevation');
+      }
+    },
+    [roomsList, onNotify]
+  );
+
+  // Jump into a room's 4-way orthographic elevation view with front-wall clipping
+  const enterRoomElevation = useCallback(
+    (roomId: string, roomLabel: string, poly: Point2D[], facing: ElevationFacing) => {
+      const controls = controlsRef.current;
+      const orthoCam = orthoCamRef.current;
+      const container = containerRef.current;
+      if (!controls || !orthoCam || !container || poly.length < 3) return;
+
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const [x, y] of poly) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+
+      const cxM = ((minX + maxX) / 2) * MM_TO_M;
+      const czM = ((minY + maxY) / 2) * MM_TO_M;
+      const spanXM = Math.max(2.4, (maxX - minX) * MM_TO_M);
+      const spanZM = Math.max(2.4, (maxY - minY) * MM_TO_M);
+      const midYM = (netHeightMm * MM_TO_M) / 2;
+
+      const aspect = (container.clientWidth || 800) / (container.clientHeight || 600);
+      const viewWidthM = facing === 'north' || facing === 'south' ? spanXM : spanZM;
+      const halfH = Math.max(netHeightMm * MM_TO_M * 0.72, viewWidthM / (2 * aspect) + 0.45);
+      orthoCam.top = halfH;
+      orthoCam.bottom = -halfH;
+      orthoCam.left = -halfH * aspect;
+      orthoCam.right = halfH * aspect;
+      orthoCam.zoom = 1;
+      orthoCam.updateProjectionMatrix();
+
+      const dist = 12;
+      const eye = new THREE.Vector3(cxM, midYM, czM);
+      const target = new THREE.Vector3(cxM, midYM, czM);
+
+      // Set front-wall clipping plane so foreground walls outside the room are cleanly sliced away
+      if (facing === 'north') {
+        eye.z = czM + dist;
+        elevationClipRef.current.set(new THREE.Vector3(0, 0, -1), maxY * MM_TO_M - 0.12);
+      } else if (facing === 'south') {
+        eye.z = czM - dist;
+        elevationClipRef.current.set(new THREE.Vector3(0, 0, 1), -(minY * MM_TO_M + 0.12));
+      } else if (facing === 'east') {
+        eye.x = cxM - dist;
+        elevationClipRef.current.set(new THREE.Vector3(1, 0, 0), -(minX * MM_TO_M + 0.12));
+      } else {
+        eye.x = cxM + dist;
+        elevationClipRef.current.set(new THREE.Vector3(-1, 0, 0), maxX * MM_TO_M - 0.12);
+      }
+
+      controls.object = orthoCam;
+      controls.enableRotate = false;
+      controls.enabled = true;
+      orthoCam.position.copy(eye);
+      controls.target.copy(target);
+      controls.update();
+
+      setActiveElevation({ roomId, roomLabel, facing });
+      setCameraMode('elevation');
+      onNotify?.(`已切换至「${roomLabel} · ${FACING_LABELS[facing]}向正交立面」`);
+    },
+    [netHeightMm, onNotify]
+  );
+
+  // Teleport camera in walk mode or focus in orbit mode
+  const focusRoom = useCallback(
+    (roomId: string, poly: Point2D[]) => {
+      const center = polygonCentroid(poly);
+      const perspCam = perspCamRef.current;
+      const controls = controlsRef.current;
+      if (!perspCam || !controls) return;
+
+      if (cameraMode === 'walk') {
+        perspCam.position.set(center[0] * MM_TO_M, 1.65, center[1] * MM_TO_M);
+        return;
+      }
+      elevationClipRef.current.constant = 500;
+      setActiveElevation(null);
+      controls.object = perspCam;
+      controls.enableRotate = true;
+      controls.enabled = true;
+      setCameraMode('orbit');
+      const cxM = center[0] * MM_TO_M;
+      const czM = center[1] * MM_TO_M;
+      camAnimRef.current = {
+        active: true,
+        endPos: new THREE.Vector3(cxM + 2.8, 3.2, czM + 3.2),
+        endTarget: new THREE.Vector3(cxM, 1.1, czM),
+      };
+      void roomId;
+    },
+    [cameraMode]
+  );
+
+  const focusClash = useCallback((clash: SpatialClash3D) => {
+    setHighlightedClashId(clash.id);
+    if (clash.entity) setSelectedEntity(clash.entity);
+    setLayerVisible((prev) => ({ ...prev, clashes: true }));
+    const perspCam = perspCamRef.current;
+    const controls = controlsRef.current;
+    if (!perspCam || !controls) return;
+
+    elevationClipRef.current.constant = 500;
+    setActiveElevation(null);
+    controls.object = perspCam;
+    controls.enableRotate = true;
+    controls.enabled = true;
+    setCameraMode('orbit');
+
+    const [fx, fy, fz] = clash.focusPointMm;
+    const target = new THREE.Vector3(fx * MM_TO_M, fz * MM_TO_M, fy * MM_TO_M);
+    camAnimRef.current = {
+      active: true,
+      endPos: new THREE.Vector3(target.x + 2.4, Math.max(1.8, target.y + 1.4), target.z + 2.6),
+      endTarget: target,
+    };
+  }, []);
+
+  // Register exporters for App.tsx header split-button
+  const sanitizeExportSegment = (raw: string) =>
+    raw.replace(/[\\/:*?"<>|\s]+/g, '_').replace(/^_+|_+$/g, '');
+  const sourceSegment = finalizedProposal
+    ? sanitizeExportSegment(finalizedProposal.proposal_name || finalizedProposal.proposal_id) ||
+      finalizedProposal.proposal_id
+    : '定案方案';
+  const projectBaseName = `${sanitizeExportSegment(document.meta.project_name || 'floorplan') || 'floorplan'}_${sourceSegment}`;
+
+  const exportActions = useMemo<Model3dExportActions>(
+    () => ({
+      exportGlb: async () => {
+        const build = buildRef.current;
+        if (!build) return;
+        await exportBim3dToGlb(build.exportGroup, projectBaseName);
+        onNotify?.(`已导出 1:1 BIM 模型 (${projectBaseName}.glb)`);
+      },
+      exportObj: () => {
+        const build = buildRef.current;
+        if (!build) return;
+        exportBim3dToObj(build.exportGroup, projectBaseName);
+        onNotify?.(`已导出分层 OBJ 模型 (${projectBaseName}.obj)`);
+      },
+      exportSketchUpDae: () => {
+        const build = buildRef.current;
+        if (!build) return;
+        exportBim3dToSketchUpDae(build.exportGroup, projectBaseName);
+        onNotify?.(`已导出 SketchUp 毫米级模型 (${projectBaseName}_SketchUp.dae)`);
+      },
+      exportSketchUpRuby: () => {
+        downloadSketchUpHelperRuby(projectBaseName);
+        onNotify?.(`已下载 SketchUp 自动建图层(Tag)与审图场景脚本 (${projectBaseName}_SketchUp_Tags.rb)`);
+      },
+      capturePng: () => {
+        const renderer = rendererRef.current;
+        const scene = sceneRef.current;
+        const activeCam =
+          cameraModeRef.current === 'elevation' ? orthoCamRef.current : perspCamRef.current;
+        if (!renderer || !scene || !activeCam) return;
+        renderer.render(scene, activeCam);
+        captureViewportPng(renderer.domElement, projectBaseName);
+        onNotify?.('已保存当前视角 3D 白模 PNG（可直接用于 AI 渲染控图）');
+      },
+    }),
+    [projectBaseName, document.meta.project_name, onNotify]
+  );
+
+  useEffect(() => {
+    if (!hasFloorplan || !finalizedProposal) {
+      onRegisterExporters?.(null);
+      return;
+    }
+    onRegisterExporters?.(exportActions);
+    return () => onRegisterExporters?.(null);
+  }, [hasFloorplan, finalizedProposal, exportActions, onRegisterExporters]);
+
+  // Resolve selected entity data for vertical parameter micro-tuning
+  const selectedOpening = useMemo(() => {
+    if (!selectedEntity) return null;
+    if (selectedEntity.kind === 'opening') {
+      const op = document.base_structure.openings.find((o) => o.id === selectedEntity.id);
+      return op ? { op, isNew: false as const, index: -1 } : null;
+    }
+    if (selectedEntity.kind === 'new_opening' && finalizedProposal) {
+      const op = finalizedProposal.new_openings[selectedEntity.index];
+      return op ? { op, isNew: true as const, index: selectedEntity.index } : null;
+    }
+    return null;
+  }, [selectedEntity, document.base_structure.openings, finalizedProposal]);
+
+  const selectedBeam = useMemo(() => {
+    if (selectedEntity?.kind !== 'beam') return null;
+    return document.base_structure.beams.find((b) => b.id === selectedEntity.id) || null;
+  }, [selectedEntity, document.base_structure.beams]);
+
+  const selectedMepPoint = useMemo(() => {
+    if (selectedEntity?.kind !== 'mep_point' || !finalizedProposal?.mep_points) return null;
+    const mp = finalizedProposal.mep_points[selectedEntity.index];
+    return mp ? { mp, index: selectedEntity.index } : null;
+  }, [selectedEntity, finalizedProposal]);
+
+  const selectedFurniture = useMemo(() => {
+    if (selectedEntity?.kind !== 'furniture' || !finalizedProposal) return null;
+    return finalizedProposal.furniture_blocks[selectedEntity.index] || null;
+  }, [selectedEntity, finalizedProposal]);
+
+  if (!hasFloorplan || !finalizedProposal) {
+    return (
+      <main className="flex-1 min-w-0 h-full overflow-y-auto bg-[#EEF1F5] flex items-center justify-center p-8">
+        <div className="max-w-sm w-full bg-white border border-slate-200/80 rounded-lg p-6 text-center space-y-4 shadow-xs">
+          <div className="w-10 h-10 mx-auto rounded-md bg-slate-100 text-slate-700 flex items-center justify-center">
+            <Box className="w-5 h-5" />
+          </div>
+          <div className="space-y-1">
+            <h2 className="text-sm font-semibold text-slate-900">
+              {!hasFloorplan ? '暂无 3D 白模数据' : '尚未确定定案方案'}
+            </h2>
+            <p className="text-xs text-slate-500">
+              {!hasFloorplan
+                ? '请先在「1. 户型底图」导入或绘制户型结构，并在「2. AI 方案」中确定定案方案'
+                : '请先在「2. AI 方案」中点击「设为定案」，3D 白模将仅展示定案方案'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={!hasFloorplan ? onGoToBaseStage : onGoToDesignStage}
+              className="h-8 px-3 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {!hasFloorplan ? '前往 1. 户型底图' : '前往 2. AI 方案'}
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+            {!hasFloorplan && onLoadSample88 && (
+              <button
+                type="button"
+                onClick={onLoadSample88}
+                className="h-8 px-3 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer"
+              >
+                加载 88㎡ 示例户型
+              </button>
+            )}
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <div
+      className="relative flex-1 flex min-w-0 h-full overflow-hidden select-none"
+      style={{
+        background: 'var(--studio-3d-bg)',
+      }}
+    >
+      {/* Left Collapsible Drafting Drawer */}
+      <aside
+        className={`shrink-0 h-full bg-white/92 backdrop-blur-md border-r border-slate-300/60 flex flex-col transition-all duration-200 z-20 ${
+          leftOpen ? 'w-64' : 'w-0 overflow-hidden border-r-0'
+        }`}
+      >
+        <div className="h-10 px-3 border-b border-slate-200/80 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+            <Layers className="w-3.5 h-3.5 text-blue-600" />
+            <span>白模图层与立面</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLeftOpen(false)}
+            className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+            title="收起左侧面板"
+          >
+            <PanelLeftClose className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-3 space-y-4 text-xs">
+          {/* Finalized Proposal (read-only) */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-medium text-slate-500">定案模型</span>
+              <button
+                type="button"
+                onClick={onGoToDesignStage}
+                className="text-blue-600 hover:text-blue-700 font-medium cursor-pointer"
+              >
+                平面图
+              </button>
+            </div>
+            <div className="h-8 px-2.5 rounded-md border border-emerald-600/40 bg-emerald-50/40 text-[11px] font-medium flex items-center justify-between gap-1.5">
+              <span className="text-slate-900 truncate">{finalizedProposal.proposal_name}</span>
+              <span className="px-1 py-px text-[9px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-600/50 rounded-xs shrink-0">
+                定案
+              </span>
+            </div>
+          </div>
+
+          {/* Material Preset */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-slate-500">白模材质预设</div>
+            <div className="grid grid-cols-3 p-0.5 rounded-md bg-slate-100 border border-slate-200/80">
+              {(
+                [
+                  { id: 'clay', label: '素白模' },
+                  { id: 'semantic', label: 'BIM 色' },
+                  { id: 'xray', label: '透视防撞' },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setPreset(item.id)}
+                  className={`h-7 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                    preset === item.id
+                      ? 'bg-white text-blue-600 shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Layer Visibility */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-slate-500">BIM 构件图层</div>
+            <div className="space-y-1">
+              {LAYER_META.map((layer) => {
+                const on = layerVisible[layer.key];
+                return (
+                  <button
+                    key={layer.key}
+                    type="button"
+                    onClick={() =>
+                      setLayerVisible((prev) => ({ ...prev, [layer.key]: !prev[layer.key] }))
+                    }
+                    className={`w-full h-7 px-2 rounded-md border flex items-center justify-between text-[11px] transition-colors cursor-pointer ${
+                      on
+                        ? 'bg-white border-slate-200 text-slate-800'
+                        : 'bg-slate-50/70 border-transparent text-slate-400'
+                    }`}
+                  >
+                    <span>{layer.label}</span>
+                    {on ? (
+                      <Eye className="w-3.5 h-3.5 text-blue-600" />
+                    ) : (
+                      <EyeOff className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Room 4-Way Elevation Navigator */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
+              <span>房间与 4 向正交立面</span>
+              <span className="font-mono text-[10px] text-slate-400">{roomsList.length} 空间</span>
+            </div>
+            <div className="space-y-1.5">
+              {roomsList.map((room) => {
+                const isRoomElev = activeElevation?.roomId === room.id;
+                return (
+                  <div
+                    key={room.id}
+                    className={`p-2 rounded-md border transition-colors ${
+                      isRoomElev
+                        ? 'bg-blue-50/70 border-blue-200'
+                        : 'bg-white border-slate-200/80'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-1.5">
+                      <button
+                        type="button"
+                        onClick={() => focusRoom(room.id, room.polygon)}
+                        className="text-[11px] font-medium text-slate-800 hover:text-blue-600 truncate cursor-pointer"
+                        title="点击聚焦该房间"
+                      >
+                        {room.label}
+                      </button>
+                      <span className="text-[10px] text-slate-400 font-mono">立面</span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {(['north', 'south', 'east', 'west'] as ElevationFacing[]).map((dir) => {
+                        const activeDir = isRoomElev && activeElevation?.facing === dir;
+                        return (
+                          <button
+                            key={dir}
+                            type="button"
+                            onClick={() => enterRoomElevation(room.id, room.label, room.polygon, dir)}
+                            className={`h-6 rounded text-[10px] font-medium border transition-colors cursor-pointer ${
+                              activeDir
+                                ? 'bg-blue-600 border-blue-600 text-white'
+                                : 'bg-slate-50 border-slate-200/80 text-slate-600 hover:bg-blue-50 hover:text-blue-700'
+                            }`}
+                          >
+                            {FACING_LABELS[dir]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main WebGL Viewport */}
+      <div className="relative flex-1 min-w-0 h-full overflow-hidden">
+        <div ref={containerRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
+
+        {/* Collapsed Drawer Restore Buttons */}
+        {!leftOpen && (
+          <button
+            type="button"
+            onClick={() => setLeftOpen(true)}
+            className="absolute top-3 left-3 z-20 h-8 px-2.5 rounded-md bg-white/92 backdrop-blur border border-slate-300/70 shadow-xs text-xs font-medium text-slate-700 hover:text-slate-900 flex items-center gap-1.5 cursor-pointer"
+          >
+            <PanelLeftOpen className="w-3.5 h-3.5 text-blue-600" />
+            图层与立面
+          </button>
+        )}
+        {!rightOpen && (
+          <button
+            type="button"
+            onClick={() => setRightOpen(true)}
+            className="absolute top-3 right-14 z-20 h-8 px-2.5 rounded-md bg-white/92 backdrop-blur border border-slate-300/70 shadow-xs text-xs font-medium text-slate-700 hover:text-slate-900 flex items-center gap-1.5 cursor-pointer"
+          >
+            <PanelRightOpen className="w-3.5 h-3.5 text-blue-600" />
+            防踩坑 ({failCount + warnCount})
+          </button>
+        )}
+
+        {/* Top-Left HUD Badge */}
+        <div className="hidden xl:flex absolute top-3 left-3 pointer-events-none z-10 items-center gap-2" style={{ marginLeft: leftOpen ? 0 : 108 }}>
+          <div className="px-2.5 py-1 rounded-md bg-white/90 backdrop-blur border border-slate-300/60 shadow-2xs flex items-center gap-2 text-[11px] text-slate-700">
+            <span className="font-mono font-semibold text-slate-900">1:1 BIM</span>
+            <span className="h-3 w-px bg-slate-200" />
+            <span className="font-mono tabular-nums">层高 {slabHeightMm}mm</span>
+            <span className="h-3 w-px bg-slate-200" />
+            <span className="font-mono tabular-nums">净高 {netHeightMm}mm</span>
+            {activeElevation && (
+              <>
+                <span className="h-3 w-px bg-slate-200" />
+                <span className="text-blue-600 font-medium">
+                  {activeElevation.roomLabel} · {FACING_LABELS[activeElevation.facing]}向正交立面
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Left Orthographic Elevation Scale Bar (shown in elevation mode) */}
+        {cameraMode === 'elevation' && (
+          <div className="absolute left-3 top-14 bottom-16 w-14 pointer-events-none z-10 flex flex-col justify-between py-2 px-1.5 rounded-md bg-white/85 backdrop-blur border border-slate-300/60 font-mono text-[10px] text-slate-600 tabular-nums">
+            <div className="flex items-center justify-between border-b border-slate-300 pb-0.5">
+              <span>+{netHeightMm}</span>
+              <span className="text-[9px] text-slate-400">顶</span>
+            </div>
+            <div className="flex items-center justify-between text-purple-700">
+              <span>+{lowestBeamBottomMm}</span>
+              <span className="text-[9px]">梁</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span>+2100</span>
+              <span className="text-[9px] text-slate-400">门</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span>+1130</span>
+              <span className="text-[9px] text-slate-400">龙头</span>
+            </div>
+            <div className="flex items-center justify-between border-t border-slate-400 pt-0.5 font-semibold text-slate-900">
+              <span>±0.000</span>
+              <span className="text-[9px] text-slate-400">地</span>
+            </div>
+          </div>
+        )}
+
+        {/* Differentiation Anchor: Elevation Section Rail (right edge of 3D viewport) */}
+        <div className="absolute right-3 top-14 bottom-16 w-11 z-10 flex flex-col items-center py-2 px-1 rounded-lg bg-white/90 backdrop-blur-md border border-slate-300/70 shadow-xs">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !sectionEnabled;
+              setSectionEnabled(next);
+              if (next && sectionHeightMm > netHeightMm) {
+                setSectionHeightMm(Math.round(netHeightMm * 0.65));
+              }
+            }}
+            title={sectionEnabled ? '关闭水平高程剖切' : '开启水平高程剖切尺'}
+            className={`w-8 h-7 rounded flex items-center justify-center transition-colors cursor-pointer mb-1.5 ${
+              sectionEnabled
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            <Scissors className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="font-mono text-[9px] font-semibold text-slate-700 tabular-nums mb-1">
+            {sectionEnabled ? `${sectionHeightMm}` : '全高'}
+          </div>
+
+          <div className="relative flex-1 w-full flex items-center justify-center my-1">
+            {/* Reference elevation ticks */}
+            <div className="absolute inset-y-1 left-1 w-2 flex flex-col justify-between pointer-events-none">
+              {[0, 0.25, 0.5, 0.75, 1].map((t) => (
+                <span key={t} className="block w-full h-px bg-slate-300" />
+              ))}
+            </div>
+            <input
+              type="range"
+              min={300}
+              max={slabHeightMm}
+              step={50}
+              value={Math.min(slabHeightMm, sectionHeightMm)}
+              onChange={(e) => {
+                setSectionEnabled(true);
+                setSectionHeightMm(Number(e.target.value));
+              }}
+              aria-label="高程水平剖切标高"
+              className="h-full accent-blue-600 cursor-ns-resize"
+              style={{
+                writingMode: 'vertical-lr',
+                direction: 'rtl',
+                width: '18px',
+              }}
+            />
+          </div>
+
+          <div className="font-mono text-[9px] text-slate-400 tabular-nums mt-0.5">mm</div>
+        </div>
+
+        {/* Bottom Floating Control Pill */}
+        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-white/92 backdrop-blur-md border border-slate-300/70 shadow-md">
+          <div className="flex items-center p-0.5 rounded-md bg-slate-100 border border-slate-200/80 text-[11px]">
+            <button
+              type="button"
+              onClick={() => switchCameraMode('orbit')}
+              className={`h-7 px-2.5 rounded flex items-center gap-1 font-medium transition-colors cursor-pointer ${
+                cameraMode === 'orbit'
+                  ? 'bg-white text-blue-600 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Orbit className="w-3.5 h-3.5" />
+              鸟瞰
+            </button>
+            <button
+              type="button"
+              onClick={() => switchCameraMode('walk')}
+              className={`h-7 px-2.5 rounded flex items-center gap-1 font-medium transition-colors cursor-pointer ${
+                cameraMode === 'walk'
+                  ? 'bg-white text-blue-600 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Footprints className="w-3.5 h-3.5" />
+              1.65m 漫游
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (activeElevation) {
+                  switchCameraMode('elevation');
+                } else if (roomsList[0]) {
+                  enterRoomElevation(roomsList[0].id, roomsList[0].label, roomsList[0].polygon, 'north');
+                }
+              }}
+              className={`h-7 px-2.5 rounded flex items-center gap-1 font-medium transition-colors cursor-pointer ${
+                cameraMode === 'elevation'
+                  ? 'bg-white text-blue-600 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Compass className="w-3.5 h-3.5" />
+              正交立面
+            </button>
+          </div>
+
+          <span className="h-4 w-px bg-slate-200" />
+
+          <button
+            type="button"
+            onClick={() =>
+              setLayerVisible((prev) => ({ ...prev, ceiling: !prev.ceiling }))
+            }
+            className={`h-7 px-2.5 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+              layerVisible.ceiling
+                ? 'bg-amber-50 border-amber-300 text-amber-800'
+                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            {layerVisible.ceiling ? '隐藏吊顶' : '显示吊顶'}
+          </button>
+
+          <button
+            type="button"
+            onClick={resetOrbitCamera}
+            title="重置默认鸟瞰镜头"
+            className="h-7 px-2 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            复位
+          </button>
+
+          <button
+            type="button"
+            onClick={exportActions.capturePng}
+            title="保存当前视角白模 PNG（用于 AI 渲染控图）"
+            className="h-7 px-2.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+          >
+            <Camera className="w-3.5 h-3.5" />
+            白模垫图 PNG
+          </button>
+        </div>
+
+        {/* Walk mode hint pill */}
+        {cameraMode === 'walk' && (
+          <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-10 px-3 py-1 rounded-full bg-slate-900/80 text-white text-[11px] pointer-events-none">
+            WASD / 方向键行走 · 鼠标拖拽环顾 · 左侧点击房间名可瞬移
+          </div>
+        )}
+      </div>
+
+      {/* Right Collapsible Inspector Drawer: Clashes + Vertical Params */}
+      <aside
+        className={`shrink-0 h-full bg-white/92 backdrop-blur-md border-l border-slate-300/60 flex flex-col transition-all duration-200 z-20 ${
+          rightOpen ? 'w-76' : 'w-0 overflow-hidden border-l-0'
+        }`}
+      >
+        <div className="h-10 px-3 border-b border-slate-200/80 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setRightTab('clashes')}
+              className={`h-7 px-2 rounded text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                rightTab === 'clashes'
+                  ? 'bg-slate-100 text-slate-900 font-semibold'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <AlertTriangle
+                className={`w-3.5 h-3.5 ${
+                  failCount > 0 ? 'text-red-600' : warnCount > 0 ? 'text-amber-600' : 'text-emerald-600'
+                }`}
+              />
+              防踩坑检测
+              <span
+                className={`px-1.5 py-0.2 rounded-full font-mono text-[10px] ${
+                  failCount > 0
+                    ? 'bg-red-100 text-red-700'
+                    : warnCount > 0
+                      ? 'bg-amber-100 text-amber-700'
+                      : 'bg-emerald-100 text-emerald-700'
+                }`}
+              >
+                {failCount + warnCount}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRightTab('params')}
+              className={`h-7 px-2 rounded text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                rightTab === 'params'
+                  ? 'bg-slate-100 text-slate-900 font-semibold'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Sliders className="w-3.5 h-3.5 text-blue-600" />
+              竖向微调
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setRightOpen(false)}
+            className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+            title="收起右侧面板"
+          >
+            <PanelRightClose className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
+          {rightTab === 'clashes' ? (
+            <>
+              {clashes.length === 0 ? (
+                <div className="p-4 rounded-lg border border-emerald-200 bg-emerald-50/70 text-emerald-800 space-y-1.5 text-center">
+                  <CheckCircle2 className="w-6 h-6 mx-auto text-emerald-600" />
+                  <div className="font-semibold">3D 立体净空校验全部通过</div>
+                  <p className="text-[11px] text-emerald-700 leading-relaxed">
+                    未发现梁底过低撞头、通顶柜挡窗、卫浴镜柜龙头打架或洞口撞吊顶冲突。
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {clashes.map((clash) => {
+                    const active = highlightedClashId === clash.id;
+                    const isFail = clash.severity === 'fail';
+                    return (
+                      <button
+                        key={clash.id}
+                        type="button"
+                        onClick={() => focusClash(clash)}
+                        className={`w-full text-left p-2.5 rounded-lg border transition-all cursor-pointer space-y-1.5 ${
+                          active
+                            ? isFail
+                              ? 'bg-red-50 border-red-400 ring-1 ring-red-300'
+                              : 'bg-amber-50 border-amber-400 ring-1 ring-amber-300'
+                            : 'bg-white border-slate-200/90 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-semibold text-slate-900 leading-snug">
+                            {clash.title}
+                          </span>
+                          <span
+                            className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                              isFail
+                                ? 'bg-red-100 text-red-700'
+                                : 'bg-amber-100 text-amber-700'
+                            }`}
+                          >
+                            {isFail ? '冲突' : '预警'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-600 leading-relaxed">{clash.detail}</p>
+                        <div className="flex items-center justify-between pt-1 border-t border-slate-100 font-mono text-[10px] text-slate-500">
+                          <span>实测 {clash.measuredMm}mm</span>
+                          <span>基准 {clash.requiredMm}mm</span>
+                        </div>
+                        <div className="text-[11px] text-blue-700 bg-blue-50/70 rounded px-2 py-1 leading-relaxed">
+                          建议：{clash.suggestion}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="space-y-4">
+              {/* Global Vertical Elevation Controls */}
+              <div className="p-2.5 rounded-lg border border-slate-200/80 bg-slate-50/70 space-y-2.5">
+                <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+                  <Ruler className="w-3.5 h-3.5 text-blue-600" />
+                  <span>全局层高与地坪</span>
+                </div>
+
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-[11px] text-slate-600">
+                    <span>结构层高 (板底)</span>
+                    <span className="font-mono font-semibold text-slate-900">
+                      {slabHeightMm} mm
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={2400}
+                    max={3600}
+                    step={20}
+                    value={slabHeightMm}
+                    onChange={(e) => onUpdateMeta({ slab_height_mm: Number(e.target.value) })}
+                    className="w-full accent-blue-600"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-[11px] text-slate-600">
+                    <span>地面找平/地暖厚度</span>
+                    <span className="font-mono font-semibold text-slate-900">
+                      {floorBuildupMm} mm
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={150}
+                    step={10}
+                    value={floorBuildupMm}
+                    onChange={(e) => onUpdateMeta({ floor_buildup_mm: Number(e.target.value) })}
+                    className="w-full accent-blue-600"
+                  />
+                </label>
+
+                <div className="pt-1.5 border-t border-slate-200/70 flex justify-between text-[11px]">
+                  <span className="text-slate-500">毛坯室内净高</span>
+                  <span className="font-mono font-semibold text-blue-700">{netHeightMm} mm</span>
+                </div>
+              </div>
+
+              {/* Selected 3D Component Editor */}
+              {selectedOpening ? (
+                <div className="p-2.5 rounded-lg border border-blue-200 bg-blue-50/40 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-900">
+                      洞口 {selectedOpening.op.id}
+                    </span>
+                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-blue-100 text-blue-700">
+                      {selectedOpening.op.type}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-slate-600">窗离地 LD (mm)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={2200}
+                        step={50}
+                        value={selectedOpening.op.sill_height_ld}
+                        onChange={(e) => {
+                          const next = {
+                            ...selectedOpening.op,
+                            sill_height_ld: Math.max(0, Number(e.target.value) || 0),
+                          };
+                          if (selectedOpening.isNew) {
+                            onUpdateNewOpening(selectedOpening.index, next);
+                          } else {
+                            onUpdateOpening(next);
+                          }
+                        }}
+                        className="w-full h-7 px-2 rounded border border-slate-300 bg-white font-mono text-xs"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-slate-600">洞口高度 CH/MH</span>
+                      <input
+                        type="number"
+                        min={400}
+                        max={2800}
+                        step={50}
+                        value={selectedOpening.op.height}
+                        onChange={(e) => {
+                          const next = {
+                            ...selectedOpening.op,
+                            height: Math.max(400, Number(e.target.value) || 400),
+                          };
+                          if (selectedOpening.isNew) {
+                            onUpdateNewOpening(selectedOpening.index, next);
+                          } else {
+                            onUpdateOpening(next);
+                          }
+                        }}
+                        className="w-full h-7 px-2 rounded border border-slate-300 bg-white font-mono text-xs"
+                      />
+                    </label>
+                  </div>
+
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-slate-600">洞口宽度 CK/MK (mm)</span>
+                    <input
+                      type="number"
+                      min={300}
+                      max={4500}
+                      step={50}
+                      value={selectedOpening.op.width}
+                      onChange={(e) => {
+                        const next = {
+                          ...selectedOpening.op,
+                          width: Math.max(300, Number(e.target.value) || 300),
+                        };
+                        if (selectedOpening.isNew) {
+                          onUpdateNewOpening(selectedOpening.index, next);
+                        } else {
+                          onUpdateOpening(next);
+                        }
+                      }}
+                      className="w-full h-7 px-2 rounded border border-slate-300 bg-white font-mono text-xs"
+                    />
+                  </label>
+                </div>
+              ) : selectedBeam ? (
+                <div className="p-2.5 rounded-lg border border-purple-200 bg-purple-50/40 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-900">结构梁 {selectedBeam.id}</span>
+                    <span className="font-mono text-[10px] text-purple-700">
+                      梁底 +{netHeightMm - selectedBeam.height_lg}mm
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-slate-600">梁高 LG (mm)</span>
+                      <input
+                        type="number"
+                        min={150}
+                        max={1200}
+                        step={20}
+                        value={selectedBeam.height_lg}
+                        onChange={(e) =>
+                          onUpdateBeam({
+                            ...selectedBeam,
+                            height_lg: Math.max(150, Number(e.target.value) || 150),
+                          })
+                        }
+                        className="w-full h-7 px-2 rounded border border-slate-300 bg-white font-mono text-xs"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-slate-600">梁宽 LK (mm)</span>
+                      <input
+                        type="number"
+                        min={100}
+                        max={600}
+                        step={20}
+                        value={selectedBeam.width_lk}
+                        onChange={(e) =>
+                          onUpdateBeam({
+                            ...selectedBeam,
+                            width_lk: Math.max(100, Number(e.target.value) || 100),
+                          })
+                        }
+                        className="w-full h-7 px-2 rounded border border-slate-300 bg-white font-mono text-xs"
+                      />
+                    </label>
+                  </div>
+                </div>
+              ) : selectedMepPoint ? (
+                <div className="p-2.5 rounded-lg border border-orange-200 bg-orange-50/40 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-900">
+                      {selectedMepPoint.mp.label}
+                    </span>
+                    <span className="font-mono text-[10px] text-orange-700">
+                      {selectedMepPoint.mp.id}
+                    </span>
+                  </div>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-slate-600">安装高度 H+ (mm)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={2600}
+                      step={50}
+                      value={selectedMepPoint.mp.elevation_mm}
+                      onChange={(e) =>
+                        onUpdateMepPoint(selectedMepPoint.index, {
+                          ...selectedMepPoint.mp,
+                          elevation_mm: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      className="w-full h-7 px-2 rounded border border-slate-300 bg-white font-mono text-xs"
+                    />
+                  </label>
+                </div>
+              ) : selectedFurniture ? (
+                <div className="p-2.5 rounded-lg border border-slate-200 bg-white space-y-2">
+                  <div className="font-semibold text-slate-900">{selectedFurniture.block_name}</div>
+                  <div className="font-mono text-[11px] text-slate-600">
+                    平面尺寸 {selectedFurniture.width} × {selectedFurniture.depth} mm
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onGoToDesignStage}
+                    className="w-full h-7 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    去 2D 平面调整位置/尺寸
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
+              ) : (
+                <div className="p-3 rounded-lg border border-dashed border-slate-300 text-center text-[11px] text-slate-500">
+                  在 3D 视口中点击任意门窗、结构梁或水电点位，即可在此直接微调其标高与竖向尺寸并实时重算碰撞。
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+};
+
+export default Model3dWorkspace;

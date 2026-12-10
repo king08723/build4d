@@ -1,0 +1,30 @@
+services:
+  build4d:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: build4d
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      NODE_OPTIONS: --max-old-space-size=384
+    volumes:
+      - ./data:/app/data
+    expose:
+      - "3000"
+    networks:
+      - web
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+networks:
+  web:
+    external: true

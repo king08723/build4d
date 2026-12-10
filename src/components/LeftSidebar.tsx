@@ -63,7 +63,9 @@ interface LeftSidebarProps {
   onSelectTab: (tab: LeftDrawerTab) => void;
   document: BimDocument;
   activeProposalId: string | null;
+  finalizedProposalId?: string | null;
   onSelectProposal: (id: string) => void;
+  onToggleFinalizeProposal?: (id: string) => void;
   visibleLayers: Record<CadLayerId, boolean>;
   onToggleLayer: (id: CadLayerId) => void;
   activeTool: ProofingTool;
@@ -153,6 +155,56 @@ const PLACEMENT_TOOLS: ProofingTool[] = [
   'place_luminaire',
 ];
 
+interface RailIconButtonProps {
+  label: string;
+  shortcut?: string;
+  active?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  className?: string;
+  children: React.ReactNode;
+}
+
+const RailIconButton: React.FC<RailIconButtonProps> = ({
+  label,
+  shortcut,
+  active = false,
+  disabled = false,
+  onClick,
+  className,
+  children,
+}) => (
+  <div className="relative group">
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      aria-label={shortcut ? `${label} (${shortcut})` : label}
+      className={
+        className ??
+        `w-8 h-8 rounded-md flex items-center justify-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+          active
+            ? 'bg-blue-600 text-white'
+            : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+        }`
+      }
+    >
+      {children}
+    </button>
+    <div
+      role="tooltip"
+      className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2.5 z-30 opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150 ease-out whitespace-nowrap px-2 py-1 rounded-md bg-slate-900 text-white text-[11px] font-medium shadow-md flex items-center gap-1.5"
+    >
+      <span>{label}</span>
+      {shortcut && (
+        <kbd className="px-1 py-px text-[10px] font-mono bg-white/15 text-slate-200 rounded">
+          {shortcut}
+        </kbd>
+      )}
+    </div>
+  </div>
+);
+
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   stage,
   isOpen,
@@ -161,7 +213,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onSelectTab,
   document,
   activeProposalId,
+  finalizedProposalId,
   onSelectProposal,
+  onToggleFinalizeProposal,
   visibleLayers,
   onToggleLayer,
   activeTool,
@@ -301,23 +355,37 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-4">
-          {/* Active Proposal */}
+          {/* Finalized Proposal (read-only in Stage 3) */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-[11px] text-slate-500">
-              <span>当前方案</span>
+              <span>定案方案</span>
               {onGoToDesignStage && (
                 <button
                   type="button"
                   onClick={onGoToDesignStage}
                   className="text-blue-600 hover:text-blue-700 font-medium cursor-pointer"
                 >
-                  切换
+                  平面图
                 </button>
               )}
             </div>
-            <div className="text-xs font-medium text-slate-900 truncate">
-              {activeProposal ? activeProposal.proposal_name : '未选定方案'}
-            </div>
+            {(() => {
+              const finalizedProp = finalizedProposalId
+                ? document.design_proposals.find((p) => p.proposal_id === finalizedProposalId)
+                : null;
+              return (
+                <div className="h-7 px-2 rounded border border-emerald-600/40 bg-emerald-50/40 text-[11px] flex items-center justify-between gap-1.5">
+                  <span className="font-medium text-slate-900 truncate">
+                    {finalizedProp ? finalizedProp.proposal_name : '未定案'}
+                  </span>
+                  {finalizedProp && (
+                    <span className="px-1 py-px text-[9px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-600/50 rounded-xs shrink-0">
+                      定案
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Geometry Parameters */}
@@ -579,49 +647,36 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         <div className="pointer-events-auto flex flex-col items-center gap-0.5 p-1 rounded-lg bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-sm">
           {stage === 'base' ? (
             <>
-              <button
-                type="button"
+              <RailIconButton
+                label="底图导入与识别"
+                shortcut="["
+                active={isOpen && activeTab === 'import'}
                 onClick={() => handleRailDrawerClick('import')}
-                title="底图导入与识别 ([)"
-                className={`w-8 h-8 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
-                  isOpen && activeTab === 'import'
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
               >
                 <FileUp className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
+              </RailIconButton>
+              <RailIconButton
+                label={`CAD 图层 (${visibleLayerCount}/${CAD_LAYERS.length})`}
+                active={isOpen && activeTab === 'layers'}
                 onClick={() => handleRailDrawerClick('layers')}
-                title={`CAD 图层 (${visibleLayerCount}/${CAD_LAYERS.length})`}
-                className={`w-8 h-8 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
-                  isOpen && activeTab === 'layers'
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
               >
                 <Layers className="w-4 h-4" />
-              </button>
+              </RailIconButton>
             </>
           ) : (
             <>
-              <button
-                type="button"
+              <RailIconButton
+                label="AI 方案与需求"
+                shortcut="["
+                active={isOpen && activeTab === 'ai'}
                 onClick={() => handleRailDrawerClick('ai')}
-                title="AI 方案与需求 ([)"
-                className={`w-8 h-8 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
-                  isOpen && activeTab === 'ai'
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
               >
                 <Sparkles className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
+              </RailIconButton>
+              <RailIconButton
+                label={totalAlerts > 0 ? `校核告警 (${totalAlerts} 项)` : '红线与碰撞校核'}
+                active={isOpen && activeTab === 'audit'}
                 onClick={() => handleRailDrawerClick('audit')}
-                title={totalAlerts > 0 ? `校核告警 (${totalAlerts} 项)` : '红线与碰撞校核'}
                 className={`relative w-8 h-8 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
                   isOpen && activeTab === 'audit'
                     ? 'bg-blue-600 text-white'
@@ -640,19 +695,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     {totalAlerts > 9 ? '9+' : totalAlerts}
                   </span>
                 )}
-              </button>
-              <button
-                type="button"
+              </RailIconButton>
+              <RailIconButton
+                label={`CAD 图层与叠加 (${visibleLayerCount}/${CAD_LAYERS.length})`}
+                active={isOpen && activeTab === 'layers'}
                 onClick={() => handleRailDrawerClick('layers')}
-                title={`CAD 图层与叠加 (${visibleLayerCount}/${CAD_LAYERS.length})`}
-                className={`w-8 h-8 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
-                  isOpen && activeTab === 'layers'
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
               >
                 <Layers className="w-4 h-4" />
-              </button>
+              </RailIconButton>
             </>
           )}
         </div>
@@ -667,27 +717,21 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   const active = activeTool === tool.id;
                   const disabled = isLocked && tool.id !== 'select';
                   return (
-                    <button
+                    <RailIconButton
                       key={tool.id}
-                      type="button"
+                      label={disabled ? `${tool.label}（底图已锁定）` : tool.label}
+                      active={active}
                       disabled={disabled}
                       onClick={() => handleRailToolClick(tool.id)}
-                      title={disabled ? `${tool.label}（底图已锁定）` : tool.label}
-                      className={`w-8 h-8 rounded-md flex items-center justify-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
-                        active
-                          ? 'bg-blue-600 text-white'
-                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                      }`}
                     >
                       <Icon className="w-4 h-4" />
-                    </button>
+                    </RailIconButton>
                   );
                 })}
                 <span className="w-5 h-px bg-slate-200 my-0.5" aria-hidden="true" />
-                <button
-                  type="button"
+                <RailIconButton
+                  label={isLocked ? '解锁底图继续修改' : '锁定底图并进入 AI 方案'}
                   onClick={onToggleBaselineLock}
-                  title={isLocked ? '解锁底图继续修改' : '锁定底图并进入 AI 方案'}
                   className={`w-8 h-8 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
                     isLocked
                       ? 'bg-slate-900 text-white hover:bg-slate-800'
@@ -695,45 +739,38 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   }`}
                 >
                   {isLocked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
-                </button>
+                </RailIconButton>
               </>
             ) : designSheet === 'original' ? (
-              <button
-                type="button"
+              <RailIconButton
+                label="A-01 只读对照，点击返回底图校对"
                 onClick={() => onGoToBaselineStage?.()}
-                title="A-01 只读对照，点击返回底图校对"
                 className="w-8 h-8 rounded-md flex items-center justify-center text-amber-600 hover:bg-amber-50 transition-colors cursor-pointer"
               >
                 <Lock className="w-4 h-4" />
-              </button>
+              </RailIconButton>
             ) : (
               <>
                 {designTools.map((tool) => {
                   const Icon = tool.icon;
                   const active = activeTool === tool.id;
                   return (
-                    <button
+                    <RailIconButton
                       key={tool.id}
-                      type="button"
+                      label={tool.label}
+                      active={active}
                       onClick={() => handleRailToolClick(tool.id)}
-                      title={tool.label}
-                      className={`w-8 h-8 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-blue-600 text-white'
-                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                      }`}
                     >
                       <Icon className="w-4 h-4" />
-                    </button>
+                    </RailIconButton>
                   );
                 })}
 
                 <span className="w-5 h-px bg-slate-200 my-0.5" aria-hidden="true" />
 
-                <button
-                  type="button"
+                <RailIconButton
+                  label={isConstructionStale ? '深化图待同步（点击同步 A-05~A-08）' : '同步深化图 A-05~A-08'}
                   onClick={() => onAutoGenerateMepPoints(true, 'all')}
-                  title={isConstructionStale ? '深化图待同步（点击同步 A-05~A-08）' : '同步深化图 A-05~A-08'}
                   className={`relative w-8 h-8 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
                     isConstructionStale
                       ? 'text-amber-600 bg-amber-50 hover:bg-amber-100'
@@ -741,26 +778,22 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   }`}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                </button>
+                </RailIconButton>
 
-                <button
-                  type="button"
+                <RailIconButton
+                  label="自动避让求解"
                   onClick={onAutoSolveCollisions}
-                  title="自动避让求解"
-                  className="w-8 h-8 rounded-md flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
                 >
                   <Wrench className="w-3.5 h-3.5" />
-                </button>
+                </RailIconButton>
 
                 {canResetProposal && (
-                  <button
-                    type="button"
+                  <RailIconButton
+                    label="还原 AI 原始方案"
                     onClick={onResetProposal}
-                    title="还原 AI 原始方案"
-                    className="w-8 h-8 rounded-md flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                  </button>
+                  </RailIconButton>
                 )}
               </>
             )}
@@ -1242,30 +1275,55 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     <div className="space-y-1.5">
                       {document.design_proposals.map((prop: DesignProposal) => {
                         const active = prop.proposal_id === activeProposalId;
+                        const isFin = prop.proposal_id === finalizedProposalId;
                         return (
-                          <button
+                          <div
                             key={prop.proposal_id}
-                            type="button"
-                            onClick={() => onSelectProposal(prop.proposal_id)}
-                            className={`w-full text-left p-2.5 rounded-md border transition-colors cursor-pointer ${
+                            className={`w-full text-left p-2.5 rounded-md border transition-colors ${
                               active
                                 ? 'border-blue-600 bg-blue-50/40'
                                 : 'border-slate-200/80 bg-white hover:border-slate-300'
                             }`}
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-semibold text-slate-900 truncate">
-                                {prop.proposal_name}
+                            <button
+                              type="button"
+                              onClick={() => onSelectProposal(prop.proposal_id)}
+                              className="w-full text-left cursor-pointer"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-semibold text-slate-900 truncate">
+                                  {prop.proposal_name}
+                                </span>
+                                {isFin && (
+                                  <span className="px-1.5 py-0.5 text-[9px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-600/60 ring-1 ring-emerald-600/15 rounded-xs shrink-0">
+                                    已定案
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-500 mt-1 line-clamp-2 leading-snug">
+                                {prop.design_rationale}
+                              </p>
+                            </button>
+                            <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-slate-400">
+                              <span>
+                                拆 {prop.demolished_walls.length} · 建 {prop.new_walls.length} · 块{' '}
+                                {prop.furniture_blocks.length}
                               </span>
+                              {onToggleFinalizeProposal && (
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleFinalizeProposal(prop.proposal_id)}
+                                  className={`font-sans text-[10px] font-medium cursor-pointer ${
+                                    isFin
+                                      ? 'text-emerald-700 hover:text-emerald-900'
+                                      : 'text-slate-500 hover:text-blue-600'
+                                  }`}
+                                >
+                                  {isFin ? '解除定案' : '设为定案'}
+                                </button>
+                              )}
                             </div>
-                            <p className="text-[11px] text-slate-500 mt-1 line-clamp-2 leading-snug">
-                              {prop.design_rationale}
-                            </p>
-                            <div className="mt-1.5 text-[10px] font-mono tabular-nums text-slate-400">
-                              拆 {prop.demolished_walls.length} · 建 {prop.new_walls.length} · 块{' '}
-                              {prop.furniture_blocks.length}
-                            </div>
-                          </button>
+                          </div>
                         );
                       })}
                     </div>

@@ -1900,7 +1900,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   }
 
   return (
-    <aside className="absolute right-3 top-14 bottom-14 z-20 w-[268px] bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-lg shadow-md flex flex-col overflow-hidden">
+    <aside
+      data-right-inspector="true"
+      className="absolute right-3 top-14 bottom-14 z-20 w-[268px] bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-lg shadow-md flex flex-col overflow-hidden"
+    >
       {/* Drawer Header */}
       <div className="h-9 px-3 border-b border-slate-200/80 flex items-center justify-between shrink-0">
         <span className="text-xs font-semibold text-slate-900">

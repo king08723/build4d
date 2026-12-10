@@ -34,12 +34,21 @@ function setColumnWidths(ws: XLSX.WorkSheet, widths: number[]) {
   ws['!cols'] = widths.map((wch) => ({ wch }));
 }
 
+function sanitizeFileSegment(raw: string, fallback: string): string {
+  const cleaned = (raw || '').replace(/[\\/:*?"<>|\s]+/g, '_').replace(/^_+|_+$/g, '');
+  return cleaned || fallback;
+}
+
 /**
  * Generates and downloads a production-ready multi-sheet Excel (.xlsx) BOQ budget workbook
  * with live Excel formulas so estimators can adjust quantities, waste rates, or unit prices
  * directly inside Microsoft Excel / WPS.
  */
-export function exportBoqToExcel(report: BoqReport, allProposalReports?: BoqReport[]): void {
+export function exportBoqToExcel(
+  report: BoqReport,
+  allProposalReports?: BoqReport[],
+  finalizedProposalId?: string | null
+): void {
   const wb = XLSX.utils.book_new();
 
   // ==========================================================================
@@ -346,8 +355,25 @@ export function exportBoqToExcel(report: BoqReport, allProposalReports?: BoqRepo
   // Optional Sheet 5: 多方案造价对比
   // ==========================================================================
   if (allProposalReports && allProposalReports.length >= 2) {
+    const minGrandTotal = Math.min(...allProposalReports.map((r) => r.grandTotal));
+    const headerNames = allProposalReports.map((r) =>
+      r.proposalId && r.proposalId === finalizedProposalId ? `【已定案】${r.proposalName}` : r.proposalName
+    );
     const compareRows: (string | number)[][] = [
-      ['对比指标', '单位', ...allProposalReports.map((r) => r.proposalName)],
+      ['对比指标', '单位', ...headerNames],
+      ...BOQ_CATEGORIES.map((cat) => [
+        `${cat.code} ${cat.label}`,
+        '元',
+        ...allProposalReports.map(
+          (r) => r.categoryTotals.find((ct) => ct.category === cat.id)?.subtotal ?? 0
+        ),
+      ]),
+      ['直接工程费合计', '元', ...allProposalReports.map((r) => r.directCost)],
+      ['工程管理费', '元', ...allProposalReports.map((r) => r.managementFee)],
+      ['工程预估总造价（含管理费）', '元', ...allProposalReports.map((r) => r.grandTotal)],
+      ['较最低方案差额', '元', ...allProposalReports.map((r) => Math.round(r.grandTotal - minGrandTotal))],
+      ['套内单方造价', '元/㎡', ...allProposalReports.map((r) => r.costPerM2)],
+      [],
       ['套内面积', '㎡', ...allProposalReports.map((r) => r.metrics.usableAreaM2)],
       ['拆除墙体面积', '㎡', ...allProposalReports.map((r) => r.metrics.demolishWallAreaM2)],
       ['新建墙体净面积（扣门洞）', '㎡', ...allProposalReports.map((r) => r.metrics.newWallNetAreaM2)],
@@ -358,17 +384,14 @@ export function exportBoqToExcel(report: BoqReport, allProposalReports?: BoqRepo
       ['踢脚线总米数', 'm', ...allProposalReports.map((r) => r.metrics.skirtingTotalLengthM)],
       ['定制橱柜延米数', '延米', ...allProposalReports.map((r) => r.metrics.kitchenCabinetLinearM)],
       ['定制衣柜投影面积', '㎡', ...allProposalReports.map((r) => r.metrics.wardrobeProjectionAreaM2)],
-      ['直接工程费', '元', ...allProposalReports.map((r) => r.directCost)],
-      ['工程预估总造价（含管理费）', '元', ...allProposalReports.map((r) => r.grandTotal)],
-      ['单方造价', '元/㎡', ...allProposalReports.map((r) => r.costPerM2)],
     ];
     const wsCompare = XLSX.utils.aoa_to_sheet(compareRows);
-    setColumnWidths(wsCompare, [26, 10, ...allProposalReports.map(() => 20)]);
-    XLSX.utils.book_append_sheet(wb, wsCompare, '多方案造价对比');
+    setColumnWidths(wsCompare, [28, 10, ...allProposalReports.map(() => 24)]);
+    XLSX.utils.book_append_sheet(wb, wsCompare, '3方案造价对比总览');
   }
 
-  const safeProject = (report.projectName || 'floorplan').replace(/[\\/:*?"<>|]/g, '_');
-  const safeProposal = (report.proposalId || 'base').replace(/[\\/:*?"<>|]/g, '_');
+  const safeProject = sanitizeFileSegment(report.projectName, 'floorplan');
+  const safeProposal = sanitizeFileSegment(report.proposalName || report.proposalId || '', 'base');
   const fileName = `${safeProject}_${safeProposal}_工程算量预算底表.xlsx`;
   XLSX.writeFile(wb, fileName);
 }
@@ -446,8 +469,9 @@ export function exportBoqToCsv(report: BoqReport): void {
   const url = URL.createObjectURL(blob);
   const a = window.document.createElement('a');
   a.href = url;
-  const safeProject = (report.projectName || 'floorplan').replace(/[\\/:*?"<>|]/g, '_');
-  a.download = `${safeProject}_${report.proposalId || 'base'}_工程算量BOQ.csv`;
+  const safeProject = sanitizeFileSegment(report.projectName, 'floorplan');
+  const safeProposal = sanitizeFileSegment(report.proposalName || report.proposalId || '', 'base');
+  a.download = `${safeProject}_${safeProposal}_工程算量BOQ.csv`;
   a.click();
   URL.revokeObjectURL(url);
 }

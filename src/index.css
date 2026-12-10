@@ -5,13 +5,49 @@
     --font-display: 'Plus Jakarta Sans', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-sans: 'Noto Sans SC', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    --font-editorial: 'Noto Serif SC', 'Cormorant Garamond', Georgia, serif;
+
+    /* Global Architectural Studio Theme Tokens (Light — Daylight Drafting) */
+    color-scheme: light;
+    --app-bg: #F8F9FB;
+    --app-surface: #FFFFFF;
+    --app-surface-subtle: #F1F5F9;
+    --app-surface-elevated: #FFFFFF;
+    --app-surface-glass: rgba(255, 255, 255, 0.94);
+    --app-border: rgba(226, 232, 240, 0.9);
+    --app-border-strong: rgba(203, 213, 225, 0.95);
+    --app-ink: #0F172A;
+    --app-ink-secondary: #334155;
+    --app-ink-muted: #64748B;
+    --app-ink-faint: #94A3B8;
+    --app-accent: #2563EB;
+    --studio-3d-bg: linear-gradient(180deg, #EEF1F5 0%, #E4E8EE 100%);
+  }
+
+  :root[data-theme='dark'] {
+    /* Global Architectural Studio Theme Tokens (Dark — Obsidian Drafting) */
+    color-scheme: dark;
+    --app-bg: #0D1016;
+    --app-surface: #141821;
+    --app-surface-subtle: #1B212E;
+    --app-surface-elevated: #1E2534;
+    --app-surface-glass: rgba(20, 24, 33, 0.92);
+    --app-border: rgba(148, 163, 184, 0.16);
+    --app-border-strong: rgba(148, 163, 184, 0.28);
+    --app-ink: #F1F5F9;
+    --app-ink-secondary: #CBD5E1;
+    --app-ink-muted: #94A3B8;
+    --app-ink-faint: #64748B;
+    --app-accent: #3B82F6;
+    --studio-3d-bg: radial-gradient(circle at 50% 35%, #1E2433 0%, #10141D 100%);
   }
 
   body {
     font-family: var(--font-sans);
     overflow: hidden;
-    background-color: #f8f9fb;
-    color: #111827;
+    background-color: var(--app-bg);
+    color: var(--app-ink);
+    transition: background-color 0.22s ease, color 0.22s ease;
   }
 
   h1, h2, h3, .font-display {
@@ -42,4 +78,273 @@
 }
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(100, 116, 139, 0.55);
+}
+
+/* =========================================================================
+   Stage 5: Unified Architectural Studio Theme (RenderWorkspace)
+   Aligned with Stages 1–4 Slate & Cobalt Blueprint Palette
+   ========================================================================= */
+.render-atelier-theme {
+  --render-bg: var(--app-bg);
+  --render-surface: var(--app-surface);
+  --render-surface-elevated: var(--app-surface-elevated);
+  --render-stage: #EEF1F5;
+  --render-glass: var(--app-surface-glass);
+  --render-ink: var(--app-ink);
+  --render-ink-soft: var(--app-ink-secondary);
+  --render-muted: var(--app-ink-muted);
+  --render-border: var(--app-border);
+  --render-border-strong: var(--app-border-strong);
+  --render-accent: #2563EB;
+  --render-accent-hover: #1D4ED8;
+  --render-accent-soft: rgba(37, 99, 235, 0.1);
+  --render-accent-badge: rgba(37, 99, 235, 0.9);
+  --render-accent-glow: #60A5FA;
+  --render-accent-ink: #FFFFFF;
+  --render-darkroom: #0F172A;
+  --render-overlay: rgba(15, 23, 42, 0.78);
+  --render-lightbox-bg: rgba(13, 16, 22, 0.96);
+  --render-frame-mark: rgba(15, 23, 42, 0.36);
+  --render-shadow-mat: 0 24px 60px -24px rgba(15, 23, 42, 0.2), 0 4px 14px -4px rgba(15, 23, 42, 0.08);
+  background-color: var(--render-bg);
+  color: var(--render-ink);
+}
+
+.font-editorial {
+  font-family: var(--font-editorial);
+}
+
+.render-atelier-grid {
+  background-color: var(--render-stage);
+  background-image:
+    radial-gradient(circle at 1px 1px, rgba(15, 23, 42, 0.07) 1px, transparent 0);
+  background-size: 24px 24px;
+}
+
+@keyframes atelierFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.atelier-enter {
+  animation: atelierFadeUp 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.render-atelier-theme :is(button, textarea, select, input[type='range'], [role='button']):focus-visible {
+  outline: 2px solid var(--render-accent);
+  outline-offset: 1px;
+}
+
+/* Stage 5 Dark Mode (Unified Obsidian Drafting Slate & Cobalt) */
+:root[data-theme='dark'] .render-atelier-theme {
+  --render-bg: var(--app-bg);
+  --render-surface: var(--app-surface);
+  --render-surface-elevated: var(--app-surface-elevated);
+  --render-stage: #10141D;
+  --render-glass: var(--app-surface-glass);
+  --render-ink: var(--app-ink);
+  --render-ink-soft: var(--app-ink-secondary);
+  --render-muted: var(--app-ink-muted);
+  --render-border: var(--app-border);
+  --render-border-strong: var(--app-border-strong);
+  --render-accent: #3B82F6;
+  --render-accent-hover: #2563EB;
+  --render-accent-soft: rgba(59, 130, 246, 0.16);
+  --render-accent-badge: rgba(59, 130, 246, 0.88);
+  --render-accent-glow: #60A5FA;
+  --render-accent-ink: #FFFFFF;
+  --render-darkroom: #0D1016;
+  --render-overlay: rgba(13, 16, 22, 0.82);
+  --render-lightbox-bg: rgba(10, 12, 18, 0.97);
+  --render-frame-mark: rgba(241, 245, 249, 0.42);
+  --render-shadow-mat: 0 28px 68px -24px rgba(0, 0, 0, 0.72), 0 6px 18px -4px rgba(0, 0, 0, 0.45);
+}
+
+:root[data-theme='dark'] .render-atelier-grid {
+  background-image:
+    radial-gradient(circle at 1px 1px, rgba(148, 163, 184, 0.1) 1px, transparent 0);
+}
+
+/* =========================================================================
+   Global Dark Mode Surface, Ink, Border & Status Token Adaptation
+   Applies cohesively across Header, LeftSidebar, RightInspector,
+   BoqWorkspace, Model3dWorkspace, and CodeExportModal.
+   ========================================================================= */
+:root[data-theme='dark'] ::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.24);
+}
+:root[data-theme='dark'] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}
+
+/* App & Workspace Base Backgrounds */
+:root[data-theme='dark'] .bg-\[\#F8F9FB\],
+:root[data-theme='dark'] .bg-\[\#EEF1F5\] {
+  background-color: var(--app-bg);
+}
+
+/* Primary & Glass Surfaces */
+:root[data-theme='dark'] .bg-white {
+  background-color: var(--app-surface);
+}
+:root[data-theme='dark'] .bg-white\/95,
+:root[data-theme='dark'] .bg-white\/92,
+:root[data-theme='dark'] .bg-white\/90,
+:root[data-theme='dark'] .bg-white\/85 {
+  background-color: var(--app-surface-glass);
+}
+
+/* Subtle / Recessed Surfaces */
+:root[data-theme='dark'] .bg-slate-50,
+:root[data-theme='dark'] .bg-slate-50\/90,
+:root[data-theme='dark'] .bg-slate-50\/70,
+:root[data-theme='dark'] .bg-slate-100,
+:root[data-theme='dark'] .bg-slate-200\/70,
+:root[data-theme='dark'] .bg-slate-200 {
+  background-color: var(--app-surface-subtle);
+}
+
+/* Dark Primary Buttons & Toasts */
+:root[data-theme='dark'] .bg-slate-900 {
+  background-color: #252E3E;
+}
+:root[data-theme='dark'] .hover\:bg-slate-800:hover {
+  background-color: #334155;
+}
+
+/* Hover Surfaces */
+:root[data-theme='dark'] .hover\:bg-slate-50:hover,
+:root[data-theme='dark'] .hover\:bg-slate-100:hover,
+:root[data-theme='dark'] .hover\:bg-slate-200:hover {
+  background-color: #232B3A;
+}
+
+/* Focus Input Surface */
+:root[data-theme='dark'] .focus\:bg-white:focus {
+  background-color: var(--app-surface-elevated);
+}
+
+/* Ink Hierarchy */
+:root[data-theme='dark'] .text-slate-900 {
+  color: var(--app-ink);
+}
+:root[data-theme='dark'] .text-slate-800 {
+  color: #E2E8F0;
+}
+:root[data-theme='dark'] .text-slate-700 {
+  color: var(--app-ink-secondary);
+}
+:root[data-theme='dark'] .text-slate-600 {
+  color: #A8B5C8;
+}
+:root[data-theme='dark'] .text-slate-500 {
+  color: var(--app-ink-muted);
+}
+:root[data-theme='dark'] .text-slate-400 {
+  color: #7D8DA6;
+}
+:root[data-theme='dark'] .text-slate-300 {
+  color: #4B576B;
+}
+:root[data-theme='dark'] .hover\:text-slate-900:hover,
+:root[data-theme='dark'] .hover\:text-slate-800:hover,
+:root[data-theme='dark'] .hover\:text-slate-700:hover {
+  color: var(--app-ink);
+}
+
+/* Hairline Borders & Dividers */
+:root[data-theme='dark'] .border-slate-100,
+:root[data-theme='dark'] .border-slate-200,
+:root[data-theme='dark'] .border-slate-200\/90,
+:root[data-theme='dark'] .border-slate-200\/80,
+:root[data-theme='dark'] .border-slate-200\/70,
+:root[data-theme='dark'] .border-slate-300\/60,
+:root[data-theme='dark'] .border-slate-300\/70 {
+  border-color: var(--app-border);
+}
+:root[data-theme='dark'] .border-slate-300,
+:root[data-theme='dark'] .hover\:border-slate-300:hover {
+  border-color: var(--app-border-strong);
+}
+:root[data-theme='dark'] .divide-slate-100 > :not(:last-child),
+:root[data-theme='dark'] .divide-slate-200 > :not(:last-child) {
+  border-color: var(--app-border);
+}
+
+/* Calibrated Dark-Mode Semantic Chips & Tints */
+:root[data-theme='dark'] .bg-blue-50,
+:root[data-theme='dark'] .bg-blue-50\/50,
+:root[data-theme='dark'] .bg-blue-50\/40,
+:root[data-theme='dark'] .hover\:bg-blue-50:hover,
+:root[data-theme='dark'] .hover\:bg-blue-50\/50:hover,
+:root[data-theme='dark'] .hover\:bg-blue-50\/40:hover {
+  background-color: rgba(59, 130, 246, 0.14);
+}
+:root[data-theme='dark'] .border-blue-200,
+:root[data-theme='dark'] .border-blue-300 {
+  border-color: rgba(59, 130, 246, 0.36);
+}
+:root[data-theme='dark'] .text-blue-600,
+:root[data-theme='dark'] .text-blue-700,
+:root[data-theme='dark'] .hover\:text-blue-700:hover {
+  color: #60A5FA;
+}
+
+:root[data-theme='dark'] .bg-emerald-50,
+:root[data-theme='dark'] .bg-emerald-50\/50 {
+  background-color: rgba(16, 185, 129, 0.14);
+}
+:root[data-theme='dark'] .border-emerald-200,
+:root[data-theme='dark'] .border-emerald-300 {
+  border-color: rgba(16, 185, 129, 0.36);
+}
+:root[data-theme='dark'] .text-emerald-700,
+:root[data-theme='dark'] .text-emerald-800,
+:root[data-theme='dark'] .text-emerald-900 {
+  color: #6EE7B7;
+}
+
+:root[data-theme='dark'] .bg-teal-50 {
+  background-color: rgba(20, 184, 166, 0.14);
+}
+:root[data-theme='dark'] .border-teal-200 {
+  border-color: rgba(20, 184, 166, 0.36);
+}
+:root[data-theme='dark'] .text-teal-700,
+:root[data-theme='dark'] .text-teal-800 {
+  color: #5EEAD4;
+}
+
+:root[data-theme='dark'] .bg-amber-50,
+:root[data-theme='dark'] .bg-amber-50\/80 {
+  background-color: rgba(245, 158, 11, 0.14);
+}
+:root[data-theme='dark'] .border-amber-200,
+:root[data-theme='dark'] .border-amber-300 {
+  border-color: rgba(245, 158, 11, 0.36);
+}
+:root[data-theme='dark'] .text-amber-700,
+:root[data-theme='dark'] .text-amber-800,
+:root[data-theme='dark'] .text-amber-900 {
+  color: #FCD34D;
+}
+
+:root[data-theme='dark'] .bg-red-50,
+:root[data-theme='dark'] .bg-rose-50 {
+  background-color: rgba(239, 68, 68, 0.14);
+}
+:root[data-theme='dark'] .border-red-200,
+:root[data-theme='dark'] .border-rose-200 {
+  border-color: rgba(239, 68, 68, 0.36);
+}
+:root[data-theme='dark'] .text-red-600,
+:root[data-theme='dark'] .text-red-700,
+:root[data-theme='dark'] .text-rose-700 {
+  color: #FCA5A5;
 }

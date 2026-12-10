@@ -9,13 +9,11 @@ import {
   Keyboard,
   Lock,
   Maximize2,
-  Moon,
   PanelLeft,
   PanelRight,
   Redo2,
   RefreshCw,
   RotateCw,
-  Sun,
   Trash2,
   Undo2,
   X,
@@ -121,6 +119,7 @@ interface CadCanvasProps {
   focusPoint: Point2D | null;
   leftPanelOpen?: boolean;
   rightPanelOpen?: boolean;
+  darkCanvas?: boolean;
   onToggleLeftPanel?: () => void;
   onToggleRightPanel?: () => void;
   isConstructionStale?: boolean;
@@ -198,6 +197,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
   focusPoint,
   leftPanelOpen = true,
   rightPanelOpen = true,
+  darkCanvas = false,
   onToggleLeftPanel,
   onToggleRightPanel,
   isConstructionStale = false,
@@ -207,7 +207,6 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
 }) => {
   const isReadOnlyDesignOriginal = designSheet === 'original';
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const [darkCanvas, setDarkCanvas] = useState(true);
   const [showGrid, setShowGrid] = useState(true);
   const [showOverlay, setShowOverlay] = useState(false);
   const [overlayOpacity, setOverlayOpacity] = useState(0.32);
@@ -2994,6 +2993,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
 
   return (
     <div
+      data-cad-canvas="true"
       className={`relative flex-1 flex flex-col overflow-hidden select-none ${
         darkCanvas ? 'bg-[#111317]' : 'bg-[#F8F9FB]'
       }`}
@@ -3250,16 +3250,6 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
           >
             <Maximize2 className="w-3.5 h-3.5" />
           </button>
-          <button
-            type="button"
-            onClick={() => setDarkCanvas((d) => !d)}
-            title={darkCanvas ? '切换白图底色' : '切换深色底图'}
-            className={`w-7 h-7 rounded-md flex items-center justify-center cursor-pointer transition-colors ${
-              darkCanvas ? 'hover:bg-white/10 hover:text-white' : 'hover:bg-slate-100 hover:text-slate-900'
-            }`}
-          >
-            {darkCanvas ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-          </button>
           {onToggleRightPanel && (
             <>
               <span
@@ -3402,8 +3392,8 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
               [
                 { id: 'original', code: 'A-01', label: '原图', full: 'A-01 原始结构（只读）', downstream: false, readOnly: true },
                 { id: 'demolition', code: 'A-02', label: '拆墙', full: 'A-02 墙体拆除', downstream: false, readOnly: false },
-                { id: 'construction', code: 'A-03', label: '新建', full: 'A-03 新建墙体', downstream: false, readOnly: false },
-                { id: 'layout', code: 'A-04', label: '布置', full: 'A-04 平面布置', downstream: false, readOnly: false },
+                { id: 'construction', code: 'A-03', label: '砌墙', full: 'A-03 砌墙', downstream: false, readOnly: false },
+                { id: 'layout', code: 'A-04', label: '平面图', full: 'A-04 平面图', downstream: false, readOnly: false },
                 { id: 'mep', code: 'A-05', label: '水电', full: 'A-05 水电点位', downstream: true, readOnly: false },
                 { id: 'ceiling', code: 'A-06', label: '吊顶', full: 'A-06 天花吊顶', downstream: true, readOnly: false },
                 { id: 'lighting', code: 'A-07', label: '灯控', full: 'A-07 灯位灯控', downstream: true, readOnly: false },

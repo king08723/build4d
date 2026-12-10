@@ -18,7 +18,7 @@ import {
 
 interface BoqWorkspaceProps {
   hasFloorplan: boolean;
-  hasActiveProposal: boolean;
+  hasFinalizedProposal: boolean;
   report: BoqReport;
   unitPriceOverrides: Record<string, number>;
   isConstructionStale?: boolean;
@@ -62,7 +62,7 @@ function formatQty(val: number, unit: string): string {
 
 export const BoqWorkspace: React.FC<BoqWorkspaceProps> = ({
   hasFloorplan,
-  hasActiveProposal,
+  hasFinalizedProposal,
   report,
   unitPriceOverrides,
   isConstructionStale,
@@ -104,7 +104,7 @@ export const BoqWorkspace: React.FC<BoqWorkspaceProps> = ({
     }).filter((g) => g.rows.length > 0);
   }, [filteredItems]);
 
-  if (!hasFloorplan || !hasActiveProposal) {
+  if (!hasFloorplan || !hasFinalizedProposal) {
     return (
       <main className="flex-1 min-w-0 h-full overflow-y-auto bg-[#F8F9FB] flex items-center justify-center p-8">
         <div className="max-w-sm w-full bg-white border border-slate-200/80 rounded-lg p-6 text-center space-y-4">
@@ -113,10 +113,10 @@ export const BoqWorkspace: React.FC<BoqWorkspaceProps> = ({
           </div>
           <div className="space-y-1">
             <h2 className="text-sm font-semibold text-slate-900">
-              {!hasFloorplan ? '暂无户型模型' : '未选定方案'}
+              {!hasFloorplan ? '暂无户型模型' : '尚未确定定案方案'}
             </h2>
             <p className="text-xs text-slate-500">
-              {!hasFloorplan ? '导入户型并生成方案后自动算量' : '请先在 AI 方案中选定一套方案'}
+              {!hasFloorplan ? '导入户型并生成方案后自动算量' : '请先在「2. AI 方案」中设为定案'}
             </p>
           </div>
           <div className="flex items-center justify-center gap-2">
@@ -148,9 +148,9 @@ export const BoqWorkspace: React.FC<BoqWorkspaceProps> = ({
   return (
     <main className="flex-1 min-w-0 h-full overflow-y-auto bg-[#F8F9FB]">
       <div className="max-w-[1360px] mx-auto px-6 py-4 space-y-4">
-        {/* Compact Context & Action Bar */}
+        {/* Compact Context & Scheme Ribbon */}
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/80">
-          <div className="flex items-center gap-2.5 min-w-0 text-xs">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 text-xs">
             {onToggleParams && (
               <button
                 type="button"
@@ -166,9 +166,17 @@ export const BoqWorkspace: React.FC<BoqWorkspaceProps> = ({
                 参数
               </button>
             )}
-            <span className="font-semibold text-slate-900 truncate">{report.proposalName}</span>
-            <span aria-hidden="true" className="text-slate-300">/</span>
-            <span className="font-mono tabular-nums text-slate-500 whitespace-nowrap">
+
+            <div className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-white border border-slate-200/80">
+              <span className="px-1 py-px text-[9px] font-semibold tracking-wider text-emerald-800 bg-emerald-50 border border-emerald-600/50 rounded-xs shrink-0">
+                已定案
+              </span>
+              <span className="font-semibold text-slate-900 truncate max-w-[200px]">
+                {report.proposalName}
+              </span>
+            </div>
+
+            <span className="font-mono tabular-nums text-[11px] text-slate-500 whitespace-nowrap">
               {metrics.usableAreaM2.toFixed(2)} m² · 净高 {metrics.netWallHeightM.toFixed(2)} m
             </span>
           </div>

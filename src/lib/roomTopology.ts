@@ -494,7 +494,42 @@ export function reconstructPostRenovationRooms(
     return fallbackFromBaseRooms(base, proposal);
   }
 
-  return reconstructed;
+  // Guard against flood-fill leaking across open doorways and swallowing private rooms
+  // (bedrooms/bathrooms) together with living/dining into one giant blob. Intentional
+  // public-zone LDK merges (living + dining + kitchen/balcony) are preserved.
+  const baseAsPost = fallbackFromBaseRooms(base, proposal);
+  const usedBaseIds = new Set<string>();
+  const resolved: PostRenovationRoom[] = [];
+  const isCoreKind = (k: RoomFunctionKind) =>
+    k === 'living' || k === 'dining' || k === 'ldk' || k === 'bedroom' || k === 'bathroom';
+
+  for (const pr of reconstructed) {
+    const enclosedBase = baseAsPost.filter((br) => {
+      if (usedBaseIds.has(br.id)) return false;
+      return pointInPolygon2D(polygonCentroid(br.polygon), pr.polygon);
+    });
+    const bedroomCount = enclosedBase.filter((br) => br.function_kind === 'bedroom').length;
+    const bathroomCount = enclosedBase.filter((br) => br.function_kind === 'bathroom').length;
+    const distinctCoreKinds = new Set(
+      enclosedBase.map((br) => br.function_kind).filter(isCoreKind)
+    );
+    const hasPrivateCore = bedroomCount > 0 || bathroomCount > 0;
+    const isOverMergedBlob =
+      enclosedBase.length >= 2 &&
+      (bedroomCount >= 2 || bathroomCount >= 2 || (hasPrivateCore && distinctCoreKinds.size >= 2));
+
+    if (isOverMergedBlob) {
+      for (const br of enclosedBase) {
+        usedBaseIds.add(br.id);
+        resolved.push(br);
+      }
+    } else {
+      for (const br of enclosedBase) usedBaseIds.add(br.id);
+      resolved.push(pr);
+    }
+  }
+
+  return resolved.length > 0 ? resolved : baseAsPost;
 }
 
 export function findPostRoomAtPoint(

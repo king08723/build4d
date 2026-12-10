@@ -706,7 +706,7 @@ export type ExportSheetId =
 
 export type DrawingSheetMode = ExportSheetId | 'quad';
 
-export type WorkflowStage = 'base' | 'design' | 'boq';
+export type WorkflowStage = 'base' | 'design' | 'boq' | 'model3d' | 'render';
 
 export type SelectedEntity =
   | { kind: 'wall'; id: string }
@@ -743,6 +743,28 @@ export interface ComplianceReport {
   warnCount: number;
   failCount: number;
   checks: ComplianceCheckItem[];
+}
+
+export type SpatialClash3DKind =
+  | 'beam_headroom'
+  | 'cabinet_window'
+  | 'vanity_mirror_clash'
+  | 'opening_ceiling_clash';
+
+export interface SpatialClash3D {
+  id: string;
+  kind: SpatialClash3DKind;
+  severity: 'fail' | 'warn';
+  title: string;
+  detail: string;
+  suggestion: string;
+  measuredMm: number;
+  requiredMm: number;
+  /** 3D conflict center point [bimX, bimY, elevationMm] */
+  focusPointMm: [number, number, number];
+  /** 3D highlight bounds [minX, minY, minZ, maxX, maxY, maxZ] in mm (BIM XY + elevation Z) */
+  boundsMm: [number, number, number, number, number, number];
+  entity?: SelectedEntity;
 }
 
 export function polygonAreaM2(polygon: Point2D[]): number {

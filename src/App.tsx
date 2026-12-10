@@ -1,5 +1,28 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, FileSpreadsheet } from 'lucide-react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Box,
+  Camera,
+  Check,
+  ChevronDown,
+  CloudCheck,
+  CloudOff,
+  Code2,
+  Download,
+  FileCode2,
+  FileJson,
+  FileSpreadsheet,
+  FileText,
+  FolderKanban,
+  Image as ImageIcon,
+  Loader2,
+  Lock,
+  LogIn,
+  LogOut,
+  Moon,
+  Save,
+  SlidersHorizontal,
+  Sun,
+} from 'lucide-react';
 import {
   CAD_LAYERS,
   HVAC_VENT_META,
@@ -58,10 +81,26 @@ import {
 } from './lib/boqCalculator';
 import { exportBoqToCsv, exportBoqToExcel } from './lib/boqExcelExporter';
 import { CadCanvas, type ProofingTool } from './components/CadCanvas';
-import { LeftSidebar } from './components/LeftSidebar';
+import { LeftSidebar, type LeftDrawerTab } from './components/LeftSidebar';
 import { RightInspector } from './components/RightInspector';
 import { CodeExportModal } from './components/CodeExportModal';
+import { AuthModal, type AuthSuccessPayload } from './components/AuthModal';
+import { ModelSettingsModal } from './components/ModelSettingsModal';
+import { ProjectsModal } from './components/ProjectsModal';
 import { BoqWorkspace } from './components/BoqWorkspace';
+import type { Model3dExportActions } from './components/Model3dWorkspace';
+import type { RenderExportActions, RenderSlotSyncState } from './components/RenderWorkspace';
+import type { GeneratedRenderItem, RenderStyleId } from './lib/renderPromptBuilder';
+import type { FixedRenderSlotId } from './lib/renderCameraSolver';
+import type {
+  AuthUser,
+  ModelSlotId,
+  ProjectSummary,
+  PublicUserModelConfig,
+} from './shared/modelConfig';
+
+const Model3dWorkspace = lazy(() => import('./components/Model3dWorkspace'));
+const RenderWorkspace = lazy(() => import('./components/RenderWorkspace'));
 import {
   DEV_FIXTURES_ENABLED,
   buildSample88BimDocument,
@@ -99,7 +138,21 @@ const EMPTY_BIM_DOCUMENT: BimDocument = {
   design_proposals: [],
 };
 
+const isDownstreamStage = (s: WorkflowStage): boolean =>
+  s === 'boq' || s === 'model3d' || s === 'render';
+
 const MAX_HISTORY = 50;
+
+const EXPORT_SHEET_META: { id: ExportSheetId; code: string; label: string }[] = [
+  { id: 'original', code: 'A-01', label: '原图' },
+  { id: 'demolition', code: 'A-02', label: '拆墙' },
+  { id: 'construction', code: 'A-03', label: '新建' },
+  { id: 'layout', code: 'A-04', label: '布置' },
+  { id: 'mep', code: 'A-05', label: '水电' },
+  { id: 'ceiling', code: 'A-06', label: '吊顶' },
+  { id: 'lighting', code: 'A-07', label: '灯控' },
+  { id: 'paving', code: 'A-08', label: '铺贴' },
+];
 
 function pointInPolygon(pt: Point2D, poly: Point2D[]): boolean {
   let inside = false;
@@ -272,6 +325,22 @@ function applyFurnitureMoveWithCrossLinks(
   return nextProposal;
 }
 
+class ApiJobError extends Error {
+  status: number;
+  code?: string;
+  slot?: ModelSlotId;
+  constructor(
+    status: number,
+    message: string,
+    extra?: { code?: string; slot?: ModelSlotId }
+  ) {
+    super(message);
+    this.status = status;
+    this.code = extra?.code;
+    this.slot = extra?.slot;
+  }
+}
+
 async function runAsyncJob<T>(
   startUrl: string,
   body: unknown,
@@ -285,19 +354,32 @@ async function runAsyncJob<T>(
       body: JSON.stringify(body),
     });
   } catch {
-    throw new Error('无法连接到本地推理服务，请刷新页面后重试');
+    throw new Error('无法连接到推理服务，请刷新页面后重试');
   }
 
   const startRaw = await startRes.text();
-  let startPayload: { jobId?: string; progress?: string; error?: string } = {};
+  let startPayload: {
+    jobId?: string;
+    progress?: string;
+    error?: string;
+    code?: string;
+    slot?: ModelSlotId;
+  } = {};
   try {
     startPayload = startRaw ? JSON.parse(startRaw) : {};
   } catch {
-    throw new Error(`服务器返回异常响应（HTTP ${startRes.status}），请刷新页面后重试`);
+    throw new ApiJobError(
+      startRes.status,
+      `服务器返回异常响应（HTTP ${startRes.status}），请刷新页面后重试`
+    );
   }
 
   if (!startRes.ok || !startPayload.jobId) {
-    throw new Error(startPayload.error || `任务启动失败（HTTP ${startRes.status}）`);
+    throw new ApiJobError(
+      startRes.status,
+      startPayload.error || `任务启动失败（HTTP ${startRes.status}）`,
+      { code: startPayload.code, slot: startPayload.slot }
+    );
   }
 
   if (startPayload.progress) {
@@ -333,6 +415,9 @@ async function runAsyncJob<T>(
       progress?: string;
       result?: T;
       error?: string;
+      errorStatus?: number;
+      code?: string;
+      slot?: ModelSlotId;
     } = {};
     try {
       pollPayload = pollRaw ? JSON.parse(pollRaw) : {};
@@ -345,7 +430,11 @@ async function runAsyncJob<T>(
     }
 
     if (!pollRes.ok) {
-      throw new Error(pollPayload.error || `查询任务状态失败（HTTP ${pollRes.status}）`);
+      throw new ApiJobError(
+        pollRes.status,
+        pollPayload.error || `查询任务状态失败（HTTP ${pollRes.status}）`,
+        { code: pollPayload.code, slot: pollPayload.slot }
+      );
     }
 
     if (pollPayload.progress) {
@@ -357,11 +446,60 @@ async function runAsyncJob<T>(
     }
 
     if (pollPayload.status === 'failed') {
-      throw new Error(pollPayload.error || 'AI 推理任务执行失败，请重试');
+      throw new ApiJobError(
+        pollPayload.errorStatus || 500,
+        pollPayload.error || 'AI 推理任务执行失败，请重试',
+        { code: pollPayload.code, slot: pollPayload.slot }
+      );
     }
   }
 
   throw new Error('AI 深度推理耗时过长，请稍后重试');
+}
+
+const LAST_ACTIVE_PROJECT_KEY = 'build4d_last_project_id_v1';
+
+function readUrlProjectId(): string | null {
+  try {
+    const id = new URLSearchParams(window.location.search).get('project')?.trim();
+    return id || null;
+  } catch {
+    return null;
+  }
+}
+
+function syncUrlProjectId(projectId: string | null) {
+  try {
+    const url = new URL(window.location.href);
+    if (projectId) {
+      url.searchParams.set('project', projectId);
+    } else {
+      url.searchParams.delete('project');
+    }
+    window.history.replaceState(null, '', url.toString());
+  } catch {
+    // Ignore restricted history APIs
+  }
+}
+
+function readLastActiveProjectId(): string | null {
+  try {
+    return window.localStorage.getItem(LAST_ACTIVE_PROJECT_KEY)?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastActiveProjectId(projectId: string | null) {
+  try {
+    if (projectId) {
+      window.localStorage.setItem(LAST_ACTIVE_PROJECT_KEY, projectId);
+    } else {
+      window.localStorage.removeItem(LAST_ACTIVE_PROJECT_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export default function App() {
@@ -392,20 +530,119 @@ export default function App() {
   });
   const [stage, setStage] = useState<WorkflowStage>(() => {
     const cached = initialCache?.stage as string | undefined;
-    if (cached === 'base' || cached === 'design' || cached === 'boq') return cached;
+    const hasCachedFinalized = Boolean(
+      initialCache?.finalizedProposalId &&
+        initialCache?.doc?.design_proposals?.some(
+          (p) => p.proposal_id === initialCache.finalizedProposalId
+        )
+    );
+    if (cached === 'base' || cached === 'design') return cached;
+    if (cached === 'boq' || cached === 'model3d' || cached === 'render') {
+      return hasCachedFinalized ? cached : 'design';
+    }
     if (cached === 'export') return 'design';
     return 'base';
   });
   const [activeProposalId, setActiveProposalId] = useState<string | null>(
     () => initialCache?.activeProposalId ?? initialCache?.doc?.design_proposals?.[0]?.proposal_id ?? null
   );
+  const [finalizedProposalId, setFinalizedProposalId] = useState<string | null>(
+    () => initialCache?.finalizedProposalId ?? null
+  );
   const [visibleLayers, setVisibleLayers] = useState<Record<CadLayerId, boolean>>(
     INITIAL_LAYER_VISIBILITY
   );
   const [selectedEntity, setSelectedEntity] = useState<SelectedEntity>(null);
   const [activeTool, setActiveTool] = useState<ProofingTool>('select');
-  const [leftPanelOpen, setLeftPanelOpen] = useState(true);
-  const [rightPanelOpen, setRightPanelOpen] = useState(true);
+  const [leftPanelOpen, setLeftPanelOpen] = useState(false);
+  const [rightPanelOpen, setRightPanelOpen] = useState(false);
+  const [leftDrawerTab, setLeftDrawerTab] = useState<LeftDrawerTab>(() =>
+    stage === 'design' ? 'ai' : 'import'
+  );
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [appTheme, setAppTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      const saved = window.localStorage.getItem('build4d_theme_v1');
+      if (saved === 'dark' || saved === 'light') return saved;
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
+    return 'light';
+  });
+
+  useEffect(() => {
+    window.document.documentElement.dataset.theme = appTheme;
+    try {
+      window.localStorage.setItem('build4d_theme_v1', appTheme);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [appTheme]);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const model3dExportersRef = useRef<Model3dExportActions | null>(null);
+  const handleRegisterModel3dExporters = useCallback((actions: Model3dExportActions | null) => {
+    model3dExportersRef.current = actions;
+  }, []);
+  const renderExportersRef = useRef<RenderExportActions | null>(null);
+  const handleRegisterRenderExporters = useCallback((actions: RenderExportActions | null) => {
+    renderExportersRef.current = actions;
+  }, []);
+  // Stage 5: Render gallery (fixed 5 slots per project, backed by cloud disk storage when logged in)
+  const [renderGallery, setRenderGallery] = useState<GeneratedRenderItem[]>([]);
+  const [renderStyleId, setRenderStyleId] = useState<RenderStyleId>('modern_minimal');
+  const [renderSyncStates, setRenderSyncStates] = useState<
+    Partial<Record<FixedRenderSlotId, RenderSlotSyncState>>
+  >({});
+
+  // Auth, Model Router & Cloud Projects State
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authBootChecked, setAuthBootChecked] = useState(false);
+  const [cloudSessionReady, setCloudSessionReady] = useState(false);
+  const [inviteRequired, setInviteRequired] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authReasonHint, setAuthReasonHint] = useState<string | null>(null);
+
+  const [modelConfig, setModelConfig] = useState<PublicUserModelConfig | null>(null);
+  const [modelModalOpen, setModelModalOpen] = useState(false);
+  const [modelHighlightSlot, setModelHighlightSlot] = useState<ModelSlotId | null>(null);
+  const [modelReasonHint, setModelReasonHint] = useState<string | null>(null);
+
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [projectsModalOpen, setProjectsModalOpen] = useState(false);
+  const [loadingProjectId, setLoadingProjectId] = useState<string | null>(null);
+  const [storageUsedBytes, setStorageUsedBytes] = useState(0);
+  const [storageQuotaBytes, setStorageQuotaBytes] = useState(500 * 1024 * 1024);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const hydratingProjectRef = useRef(false);
+  const creatingProjectPromiseRef = useRef<Promise<string | null> | null>(null);
+  const activeProjectIdRef = useRef<string | null>(null);
+  activeProjectIdRef.current = activeProjectId;
+  const authUserRef = useRef<AuthUser | null>(null);
+  authUserRef.current = authUser;
+  const docRef = useRef<BimDocument>(doc);
+  docRef.current = doc;
+  const renderGalleryRef = useRef<GeneratedRenderItem[]>(renderGallery);
+  renderGalleryRef.current = renderGallery;
+
+  useEffect(() => {
+    if (stage === 'base' && (leftDrawerTab === 'ai' || leftDrawerTab === 'audit')) {
+      setLeftDrawerTab('import');
+    } else if (stage === 'design' && leftDrawerTab === 'import') {
+      setLeftDrawerTab('ai');
+    }
+  }, [stage, leftDrawerTab]);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [exportMenuOpen]);
 
   // Stage 1: Hybrid Vision state
   const [cvResult, setCvResult] = useState<CvPreAnalysisResult | null>(null);
@@ -450,18 +687,51 @@ export default function App() {
     () => initialCache?.boqUnitPriceOverrides || {}
   );
 
+  const validFinalizedProposalId = useMemo(
+    () =>
+      finalizedProposalId && doc.design_proposals.some((p) => p.proposal_id === finalizedProposalId)
+        ? finalizedProposalId
+        : null,
+    [doc.design_proposals, finalizedProposalId]
+  );
+
+  const finalizedProposal = useMemo(
+    () =>
+      validFinalizedProposalId
+        ? doc.design_proposals.find((p) => p.proposal_id === validFinalizedProposalId) || null
+        : null,
+    [doc.design_proposals, validFinalizedProposalId]
+  );
+
+  // ponytail: single guard so stages 3/4/5 are never active without a finalized proposal
+  useEffect(() => {
+    if (isDownstreamStage(stage) && !finalizedProposal) {
+      setStage(doc.design_proposals.length > 0 ? 'design' : 'base');
+    }
+  }, [stage, finalizedProposal, doc.design_proposals.length]);
+
+  // Cloud-first SSOT: only persist localStorage draft when NOT logged in
   useEffect(() => {
     if (!DEV_FIXTURES_ENABLED) return;
+    if (!authBootChecked || authUser) return;
     if (doc.base_structure.walls.length === 0) return;
     saveWorkspaceCache({
       doc,
       stage,
       activeProposalId,
+      finalizedProposalId: validFinalizedProposalId,
       boqSettings,
       boqUnitPriceOverrides,
       savedAt: Date.now(),
     });
-  }, [doc, stage, activeProposalId, boqSettings, boqUnitPriceOverrides]);
+  }, [authBootChecked, authUser, doc, stage, activeProposalId, validFinalizedProposalId, boqSettings, boqUnitPriceOverrides]);
+
+  // Keep URL (?project=<id>) and lastActiveProjectId synced once cloud session is initialized
+  useEffect(() => {
+    if (!authBootChecked || !authUser || !cloudSessionReady) return;
+    syncUrlProjectId(activeProjectId);
+    writeLastActiveProjectId(activeProjectId);
+  }, [authBootChecked, authUser, cloudSessionReady, activeProjectId]);
 
   // Stage 2 integrated Export & Code Modal state
   const [designSheet, setDesignSheet] = useState<ExportSheetId>('layout');
@@ -473,12 +743,740 @@ export default function App() {
   const sheetMode: DrawingSheetMode =
     stage === 'base' ? 'original' : showQuadPreview ? 'quad' : designSheet;
 
+  const handleCanvasSelectEntity = useCallback(
+    (entity: SelectedEntity) => {
+      setSelectedEntity(entity);
+      if (stage === 'design') {
+        setRightPanelOpen(Boolean(entity));
+      }
+    },
+    [stage]
+  );
+
+  // Stage 2 ("2. AI 方案"): expand right inspector when an entity is selected, collapse when unselected or focus is lost
+  useEffect(() => {
+    if (stage !== 'design') return;
+    setRightPanelOpen(Boolean(selectedEntity));
+  }, [stage, selectedEntity]);
+
+  useEffect(() => {
+    if (stage !== 'design' || (!selectedEntity && !rightPanelOpen)) return;
+
+    const handlePointerDownOutside = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest('[data-cad-canvas="true"]') || target.closest('[data-right-inspector="true"]')) {
+        return;
+      }
+      setSelectedEntity(null);
+      setRightPanelOpen(false);
+    };
+
+    const handleWindowBlur = () => {
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (activeEl?.closest('[data-right-inspector="true"]')) {
+        return;
+      }
+      setSelectedEntity(null);
+      setRightPanelOpen(false);
+    };
+
+    window.addEventListener('pointerdown', handlePointerDownOutside);
+    window.addEventListener('blur', handleWindowBlur);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDownOutside);
+      window.removeEventListener('blur', handleWindowBlur);
+    };
+  }, [stage, selectedEntity, rightPanelOpen]);
+
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
     setTimeout(() => {
       setToastMessage((prev) => (prev === msg ? null : prev));
     }, 3000);
   }, []);
+
+  const handleAiError = useCallback(
+    (err: unknown) => {
+      if (err instanceof ApiJobError) {
+        if (err.code === 'AUTH_REQUIRED' || err.status === 401) {
+          setAuthReasonHint(err.message || '请先登录后再调用 AI 服务');
+          setAuthModalOpen(true);
+          return;
+        }
+        if (err.code === 'MODEL_CONFIG_REQUIRED') {
+          setModelHighlightSlot(err.slot || null);
+          setModelReasonHint(err.message);
+          setModelModalOpen(true);
+          return;
+        }
+      }
+      showToast(err instanceof Error ? err.message : '操作失败，请重试');
+    },
+    [showToast]
+  );
+
+  const buildWorkspaceMetaPayload = useCallback(
+    () => ({
+      stage,
+      activeProposalId,
+      finalizedProposalId: validFinalizedProposalId,
+      boqSettings,
+      boqUnitPriceOverrides,
+      clientBrief,
+      renderStyleId,
+    }),
+    [stage, activeProposalId, validFinalizedProposalId, boqSettings, boqUnitPriceOverrides, clientBrief, renderStyleId]
+  );
+
+  const loadProjectDetail = useCallback(
+    async (projectId: string) => {
+      setLoadingProjectId(projectId);
+      try {
+        const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}`, {
+          cache: 'no-store',
+        });
+        const data = (await res.json()) as {
+          project?: ProjectSummary & {
+            doc: BimDocument;
+            workspaceMeta?: Record<string, unknown>;
+          };
+          renders?: GeneratedRenderItem[];
+          error?: string;
+        };
+        if (!res.ok || !data.project) {
+          throw new Error(data.error || '加载云端项目失败');
+        }
+
+        hydratingProjectRef.current = true;
+        // Clear legacy localStorage draft so cloud stays the single source of truth
+        clearWorkspaceCache();
+        const loadedDoc = data.project.doc;
+        const meta = (data.project.workspaceMeta || {}) as {
+          stage?: WorkflowStage;
+          activeProposalId?: string | null;
+          finalizedProposalId?: string | null;
+          boqSettings?: Partial<BoqCalculationSettings>;
+          boqUnitPriceOverrides?: Record<string, number>;
+          clientBrief?: string;
+          renderStyleId?: RenderStyleId;
+        };
+
+        const originalsMap: Record<string, DesignProposal> = {};
+        for (const p of loadedDoc.design_proposals || []) {
+          originalsMap[p.proposal_id] = JSON.parse(JSON.stringify(p));
+        }
+
+        const loadedRenders = data.renders || [];
+        const syncMap: Partial<Record<FixedRenderSlotId, RenderSlotSyncState>> = {};
+        for (const r of loadedRenders) {
+          syncMap[r.slotId] = { status: 'saved' };
+        }
+
+        setHistory({ past: [], present: loadedDoc, future: [] });
+        setAiOriginalProposals(originalsMap);
+        setActiveProjectId(data.project.id);
+        setActiveProposalId(
+          meta.activeProposalId ?? loadedDoc.design_proposals?.[0]?.proposal_id ?? null
+        );
+        setFinalizedProposalId(meta.finalizedProposalId ?? null);
+        if (meta.boqSettings) {
+          setBoqSettings((prev) => ({ ...prev, ...meta.boqSettings }));
+        }
+        if (meta.boqUnitPriceOverrides) {
+          setBoqUnitPriceOverrides(meta.boqUnitPriceOverrides);
+        }
+        if (typeof meta.clientBrief === 'string' && meta.clientBrief.trim()) {
+          setClientBrief(meta.clientBrief);
+        }
+        if (meta.renderStyleId) {
+          setRenderStyleId(meta.renderStyleId);
+        }
+        setRenderGallery(loadedRenders);
+        setRenderSyncStates(syncMap);
+        setSelectedEntity(null);
+        setFocusPoint(null);
+        setParseError(null);
+        setDesignError(null);
+        setStage(
+          meta.stage || (loadedDoc.design_proposals?.length > 0 ? 'design' : 'base')
+        );
+        setCloudSyncStatus('saved');
+        setTimeout(() => {
+          hydratingProjectRef.current = false;
+        }, 120);
+      } catch (err) {
+        hydratingProjectRef.current = false;
+        showToast(err instanceof Error ? err.message : '加载云端项目失败');
+      } finally {
+        setLoadingProjectId(null);
+      }
+    },
+    [showToast]
+  );
+
+  const loadCloudSession = useCallback(
+    async (_user: AuthUser, forceCloudHydration: boolean) => {
+      try {
+        const [modelRes, projRes] = await Promise.all([
+          fetch('/api/settings/models', { cache: 'no-store' }),
+          fetch('/api/projects', { cache: 'no-store' }),
+        ]);
+
+        if (modelRes.ok) {
+          const modelData = (await modelRes.json()) as PublicUserModelConfig;
+          setModelConfig(modelData);
+        }
+        if (projRes.ok) {
+          const projData = (await projRes.json()) as {
+            projects?: ProjectSummary[];
+            storageUsedBytes?: number;
+            storageQuotaBytes?: number;
+          };
+          const list = projData.projects || [];
+          setProjects(list);
+          if (typeof projData.storageUsedBytes === 'number') {
+            setStorageUsedBytes(projData.storageUsedBytes);
+          }
+          if (typeof projData.storageQuotaBytes === 'number') {
+            setStorageQuotaBytes(projData.storageQuotaBytes);
+          }
+
+          if (list.length > 0 && !activeProjectIdRef.current) {
+            const urlProjectId = readUrlProjectId();
+            const lastProjectId = readLastActiveProjectId();
+            const preferred =
+              (urlProjectId && list.find((p) => p.id === urlProjectId)?.id) ||
+              (lastProjectId && list.find((p) => p.id === lastProjectId)?.id) ||
+              (forceCloudHydration || docRef.current.base_structure.walls.length === 0
+                ? list[0].id
+                : null);
+
+            if (preferred) {
+              await loadProjectDetail(preferred);
+            }
+          }
+        }
+      } catch {
+        // Ignore transient startup network failures
+      } finally {
+        setCloudSessionReady(true);
+      }
+    },
+    [loadProjectDetail]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/auth/me', { cache: 'no-store' })
+      .then((res) => res.json())
+      .then((data: {
+        user?: AuthUser | null;
+        inviteRequired?: boolean;
+        storageUsedBytes?: number;
+        storageQuotaBytes?: number;
+      }) => {
+        if (cancelled) return;
+        setInviteRequired(Boolean(data.inviteRequired));
+        if (typeof data.storageUsedBytes === 'number') {
+          setStorageUsedBytes(data.storageUsedBytes);
+        }
+        if (typeof data.storageQuotaBytes === 'number') {
+          setStorageQuotaBytes(data.storageQuotaBytes);
+        }
+        if (data.user) {
+          setAuthUser(data.user);
+          void loadCloudSession(data.user, true);
+        } else {
+          setCloudSessionReady(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCloudSessionReady(true);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setAuthBootChecked(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadCloudSession]);
+
+  const createCloudProjectFromCurrent = useCallback(
+    async (targetDoc: BimDocument, explicitName?: string): Promise<string | null> => {
+      if (!authUserRef.current) return null;
+      const res = await fetch('/api/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: explicitName || targetDoc.meta.project_name || '未命名户型工程',
+          doc: targetDoc,
+          workspaceMeta: buildWorkspaceMetaPayload(),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        project?: ProjectSummary & { doc: BimDocument };
+        error?: string;
+      };
+      if (!res.ok || !data.project) {
+        throw new Error(data.error || '创建云端项目失败');
+      }
+      const summary: ProjectSummary = {
+        id: data.project.id,
+        name: data.project.name,
+        usableAreaM2: data.project.usableAreaM2,
+        wallCount: data.project.wallCount,
+        proposalCount: data.project.proposalCount,
+        renderCount: data.project.renderCount,
+        createdAt: data.project.createdAt,
+        updatedAt: data.project.updatedAt,
+      };
+      clearWorkspaceCache();
+      activeProjectIdRef.current = summary.id;
+      setProjects((prev) => [summary, ...prev.filter((p) => p.id !== summary.id)]);
+      setActiveProjectId(summary.id);
+      setCloudSyncStatus('saved');
+      return summary.id;
+    },
+    [buildWorkspaceMetaPayload]
+  );
+
+  // Single-Flight Mutex: guarantees concurrent saves or batch renders bind to ONE project
+  const ensureActiveProjectId = useCallback(
+    async (targetDoc?: BimDocument): Promise<string | null> => {
+      if (activeProjectIdRef.current) return activeProjectIdRef.current;
+      if (!authUserRef.current) return null;
+      if (creatingProjectPromiseRef.current) {
+        return creatingProjectPromiseRef.current;
+      }
+      const docToSave = targetDoc || docRef.current;
+      if (docToSave.base_structure.walls.length === 0) return null;
+
+      setCloudSyncStatus('saving');
+      const pending = createCloudProjectFromCurrent(docToSave)
+        .catch((err) => {
+          setCloudSyncStatus('error');
+          throw err;
+        })
+        .finally(() => {
+          creatingProjectPromiseRef.current = null;
+        });
+
+      creatingProjectPromiseRef.current = pending;
+      return pending;
+    },
+    [createCloudProjectFromCurrent]
+  );
+
+  // Stage 1 auto-provisioning: once logged in and valid walls exist, auto-create cloud project
+  useEffect(() => {
+    if (!authBootChecked || !cloudSessionReady || !authUser) return;
+    if (activeProjectId || hydratingProjectRef.current || loadingProjectId) return;
+    if (doc.base_structure.walls.length === 0) return;
+
+    void ensureActiveProjectId(doc).catch(() => {
+      // Error state already reflected in cloudSyncStatus
+    });
+  }, [
+    authBootChecked,
+    cloudSessionReady,
+    authUser,
+    activeProjectId,
+    loadingProjectId,
+    doc,
+    ensureActiveProjectId,
+  ]);
+
+  const flushCloudSave = useCallback(async () => {
+    if (!authUserRef.current) {
+      setAuthReasonHint('请先登录后同步到云端工程库');
+      setAuthModalOpen(true);
+      return;
+    }
+    if (docRef.current.base_structure.walls.length === 0) {
+      showToast('当前画布暂无户型结构可保存');
+      return;
+    }
+    setCloudSyncStatus('saving');
+    try {
+      const pid = await ensureActiveProjectId(docRef.current);
+      if (!pid) return;
+      const res = await fetch(`/api/projects/${encodeURIComponent(pid)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: docRef.current.meta.project_name,
+          doc: docRef.current,
+          workspaceMeta: buildWorkspaceMetaPayload(),
+        }),
+      });
+      if (!res.ok) {
+        setCloudSyncStatus('error');
+        showToast('云端保存失败，请稍后重试');
+        return;
+      }
+      const data = (await res.json()) as { project?: ProjectSummary };
+      if (data.project) {
+        setProjects((prev) => {
+          const others = prev.filter((p) => p.id !== data.project!.id);
+          return [data.project!, ...others];
+        });
+      }
+      setCloudSyncStatus('saved');
+      showToast('项目已立即同步至云端');
+    } catch (err) {
+      setCloudSyncStatus('error');
+      showToast(err instanceof Error ? err.message : '云端保存失败');
+    }
+  }, [ensureActiveProjectId, buildWorkspaceMetaPayload, showToast]);
+
+  // Debounced auto-save active cloud project (1500ms)
+  useEffect(() => {
+    if (!authUser || !activeProjectId) return;
+    if (hydratingProjectRef.current) return;
+    if (doc.base_structure.walls.length === 0) return;
+
+    setCloudSyncStatus('saving');
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/projects/${encodeURIComponent(activeProjectId)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: doc.meta.project_name,
+            doc,
+            workspaceMeta: buildWorkspaceMetaPayload(),
+          }),
+        });
+        if (!res.ok) {
+          setCloudSyncStatus('error');
+          return;
+        }
+        const data = (await res.json()) as { project?: ProjectSummary };
+        if (data.project) {
+          setProjects((prev) => {
+            const others = prev.filter((p) => p.id !== data.project!.id);
+            return [data.project!, ...others];
+          });
+        }
+        setCloudSyncStatus('saved');
+      } catch {
+        setCloudSyncStatus('error');
+      }
+    }, 1500);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    authUser,
+    activeProjectId,
+    doc,
+    buildWorkspaceMetaPayload,
+  ]);
+
+  // Guard tab close / refresh when a cloud save or render upload is in progress or failed
+  const hasPendingCloudWrites = useMemo(() => {
+    if (cloudSyncStatus === 'saving') return true;
+    return Object.values(renderSyncStates).some(
+      (s) => s?.status === 'saving' || s?.status === 'error'
+    );
+  }, [cloudSyncStatus, renderSyncStates]);
+
+  useEffect(() => {
+    if (!hasPendingCloudWrites) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasPendingCloudWrites]);
+
+  const uploadRenderToCloud = useCallback(
+    async (item: GeneratedRenderItem) => {
+      if (!authUserRef.current) return;
+      setRenderSyncStates((prev) => ({
+        ...prev,
+        [item.slotId]: { status: 'saving' },
+      }));
+      try {
+        const targetProjectId = await ensureActiveProjectId(docRef.current);
+        if (!targetProjectId) {
+          throw new Error('未能创建或绑定云端项目');
+        }
+
+        const res = await fetch(
+          `/api/projects/${encodeURIComponent(targetProjectId)}/renders`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(item),
+          }
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          render?: GeneratedRenderItem;
+          storageUsedBytes?: number;
+          storageQuotaBytes?: number;
+          error?: string;
+        };
+        if (!res.ok || !data.render) {
+          throw new Error(data.error || '效果图云端落盘失败');
+        }
+        const persistedRender = data.render;
+        setRenderGallery((prev) => [
+          persistedRender,
+          ...prev.filter((r) => r.slotId !== persistedRender.slotId),
+        ]);
+        setRenderSyncStates((prev) => ({
+          ...prev,
+          [persistedRender.slotId]: { status: 'saved' },
+        }));
+        if (typeof data.storageUsedBytes === 'number') {
+          setStorageUsedBytes(data.storageUsedBytes);
+        }
+        if (typeof data.storageQuotaBytes === 'number') {
+          setStorageQuotaBytes(data.storageQuotaBytes);
+        }
+        setProjects((prev) =>
+          prev.map((p) => {
+            if (p.id !== targetProjectId) return p;
+            const slotCount = new Set([
+              ...renderGalleryRef.current.map((r) => r.slotId),
+              persistedRender.slotId,
+            ]).size;
+            return { ...p, renderCount: slotCount, updatedAt: Date.now() };
+          })
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '效果图云端保存失败';
+        setRenderSyncStates((prev) => ({
+          ...prev,
+          [item.slotId]: { status: 'error', error: msg },
+        }));
+        showToast(`${msg}（可点击卡片上的“重试归档”或先导出 PNG）`);
+      }
+    },
+    [ensureActiveProjectId, showToast]
+  );
+
+  const handleAddRender = useCallback(
+    (
+      item: GeneratedRenderItem,
+      options?: {
+        alreadyPersisted?: boolean;
+        persistError?: string;
+        storageUsedBytes?: number;
+        storageQuotaBytes?: number;
+      }
+    ) => {
+      // Fixed 5-slot model: overwrite same slotId in place (no history archive)
+      setRenderGallery((prev) => [item, ...prev.filter((r) => r.slotId !== item.slotId)]);
+
+      if (options?.alreadyPersisted) {
+        setRenderSyncStates((prev) => ({
+          ...prev,
+          [item.slotId]: { status: 'saved' },
+        }));
+        if (typeof options.storageUsedBytes === 'number') {
+          setStorageUsedBytes(options.storageUsedBytes);
+        }
+        if (typeof options.storageQuotaBytes === 'number') {
+          setStorageQuotaBytes(options.storageQuotaBytes);
+        }
+        const targetProjectId = activeProjectIdRef.current;
+        if (targetProjectId) {
+          setProjects((prev) =>
+            prev.map((p) => {
+              if (p.id !== targetProjectId) return p;
+              const slotCount = new Set([
+                ...renderGalleryRef.current.map((r) => r.slotId),
+                item.slotId,
+              ]).size;
+              return { ...p, renderCount: slotCount, updatedAt: Date.now() };
+            })
+          );
+        }
+        return;
+      }
+
+      if (options?.persistError) {
+        setRenderSyncStates((prev) => ({
+          ...prev,
+          [item.slotId]: { status: 'error', error: options.persistError },
+        }));
+        showToast(`${options.persistError}（可点击卡片上的“重试归档”或先导出 PNG）`);
+        return;
+      }
+
+      if (!authUserRef.current) return;
+      void uploadRenderToCloud(item);
+    },
+    [showToast, uploadRenderToCloud]
+  );
+
+  const handleRetryRenderSync = useCallback(
+    (slotId: FixedRenderSlotId) => {
+      const target = renderGalleryRef.current.find((r) => r.slotId === slotId);
+      if (!target) return;
+      void uploadRenderToCloud(target);
+    },
+    [uploadRenderToCloud]
+  );
+
+  const handleDeleteRender = useCallback((id: string) => {
+    const target = renderGalleryRef.current.find((item) => item.id === id);
+    const nextGallery = renderGalleryRef.current.filter((item) => item.id !== id);
+    setRenderGallery(nextGallery);
+    if (target) {
+      setRenderSyncStates((prev) => {
+        const next = { ...prev };
+        delete next[target.slotId];
+        return next;
+      });
+    }
+    const pid = activeProjectIdRef.current;
+    if (!authUserRef.current || !pid) return;
+    setProjects((prev) =>
+      prev.map((p) => (p.id === pid ? { ...p, renderCount: nextGallery.length } : p))
+    );
+    void fetch(`/api/projects/${encodeURIComponent(pid)}/renders/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    })
+      .then((res) => res.json())
+      .then((data: { storageUsedBytes?: number }) => {
+        if (typeof data.storageUsedBytes === 'number') {
+          setStorageUsedBytes(data.storageUsedBytes);
+        }
+      })
+      .catch(() => {
+        // Ignore silent delete error
+      });
+  }, []);
+
+  const handleAuthSuccess = (payload: AuthSuccessPayload) => {
+    setAuthUser(payload.user);
+    setInviteRequired(payload.inviteRequired);
+    setStorageUsedBytes(payload.storageUsedBytes);
+    setStorageQuotaBytes(payload.storageQuotaBytes);
+    setAuthModalOpen(false);
+    setAuthReasonHint(null);
+    setCloudSessionReady(false);
+    showToast(`欢迎回来，${payload.user.name}`);
+    void loadCloudSession(payload.user, docRef.current.base_structure.walls.length === 0);
+  };
+
+  const handleLogout = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Ignore logout network error
+    }
+    setAuthUser(null);
+    setModelConfig(null);
+    setProjects([]);
+    setActiveProjectId(null);
+    setRenderSyncStates({});
+    syncUrlProjectId(null);
+    writeLastActiveProjectId(null);
+    setCloudSyncStatus('idle');
+    setStorageUsedBytes(0);
+    setProjectsModalOpen(false);
+    setModelModalOpen(false);
+    showToast('已退出登录');
+  };
+
+  const handleCreateBlankProject = () => {
+    clearWorkspaceCache();
+    activeProjectIdRef.current = null;
+    setActiveProjectId(null);
+    syncUrlProjectId(null);
+    writeLastActiveProjectId(null);
+    setCloudSyncStatus('idle');
+    setHistory({ past: [], present: EMPTY_BIM_DOCUMENT, future: [] });
+    setAiOriginalProposals({});
+    setActiveProposalId(null);
+    setFinalizedProposalId(null);
+    setRenderGallery([]);
+    setRenderSyncStates({});
+    setSelectedEntity(null);
+    setFocusPoint(null);
+    setCvResult(null);
+    setRectificationStats(null);
+    setParseError(null);
+    setDesignError(null);
+    setStage('base');
+    showToast('已新建空白工程画布');
+  };
+
+  const handleSaveCurrentAsProject = async () => {
+    if (!authUser) {
+      setAuthReasonHint('请先登录后再保存项目到云端');
+      setAuthModalOpen(true);
+      return;
+    }
+    if (doc.base_structure.walls.length === 0) {
+      showToast('当前画布暂无户型结构');
+      return;
+    }
+    try {
+      const baseName = doc.meta.project_name || '未命名户型工程';
+      const nextName = activeProjectId ? `${baseName}（副本）` : baseName;
+      await createCloudProjectFromCurrent(doc, nextName);
+      showToast(`已保存云端项目：${nextName}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '保存项目失败');
+    }
+  };
+
+  const handleRenameProject = async (projectId: string, nextName: string) => {
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: nextName }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      project?: ProjectSummary;
+      error?: string;
+    };
+    if (!res.ok || !data.project) {
+      showToast(data.error || '重命名失败');
+      return;
+    }
+    setProjects((prev) => prev.map((p) => (p.id === projectId ? data.project! : p)));
+    if (projectId === activeProjectId) {
+      setDocNoHistory((prev) => ({
+        ...prev,
+        meta: { ...prev.meta, project_name: nextName },
+      }));
+    }
+    showToast('项目名称已更新');
+  };
+
+  const handleDeleteProject = async (projectId: string) => {
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'DELETE',
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      storageUsedBytes?: number;
+      error?: string;
+    };
+    if (!res.ok) {
+      showToast(data.error || '删除项目失败');
+      return;
+    }
+    setProjects((prev) => prev.filter((p) => p.id !== projectId));
+    if (typeof data.storageUsedBytes === 'number') {
+      setStorageUsedBytes(data.storageUsedBytes);
+    }
+    if (projectId === activeProjectId) {
+      handleCreateBlankProject();
+    } else {
+      showToast('已删除云端项目并释放图片配额');
+    }
+  };
 
   // Commit a discrete document edit onto the Undo/Redo history stack
   const commitDoc = useCallback((updater: (prev: BimDocument) => BimDocument) => {
@@ -599,8 +1597,54 @@ export default function App() {
   );
 
   const boqReport = useMemo(
-    () => calculateBimBoq(doc, activeProposal, effectiveBoqSettings, boqUnitPriceOverrides),
-    [doc, activeProposal, effectiveBoqSettings, boqUnitPriceOverrides]
+    () => calculateBimBoq(doc, finalizedProposal, effectiveBoqSettings, boqUnitPriceOverrides),
+    [doc, finalizedProposal, effectiveBoqSettings, boqUnitPriceOverrides]
+  );
+
+  // ponytail: enrich only the finalized proposal when entering BOQ / 3D / Render stage if missing deep plans
+  useEffect(() => {
+    if (
+      (stage !== 'boq' && stage !== 'model3d' && stage !== 'render') ||
+      doc.base_structure.walls.length === 0 ||
+      !finalizedProposal ||
+      (finalizedProposal.paving_plan && finalizedProposal.ceiling_plan)
+    ) {
+      return;
+    }
+    setDocNoHistory((prev) => ({
+      ...prev,
+      design_proposals: prev.design_proposals.map((p) =>
+        p.proposal_id !== finalizedProposal.proposal_id || (p.paving_plan && p.ceiling_plan)
+          ? p
+          : enrichProposalWithConstructionPlans(prev.meta, prev.base_structure, p, {
+              preserveManualMep: true,
+              targetSheet: 'all',
+            }).proposal
+      ),
+    }));
+  }, [stage, doc.base_structure.walls.length, finalizedProposal, setDocNoHistory]);
+
+  const handleSelectProposal = useCallback((id: string) => {
+    setActiveProposalId(id);
+    setActiveTool('select');
+    setSelectedEntity(null);
+    setFocusPoint(null);
+  }, []);
+
+  const handleToggleFinalizeProposal = useCallback(
+    (proposalId: string) => {
+      const target = doc.design_proposals.find((p) => p.proposal_id === proposalId);
+      if (!target) return;
+      if (validFinalizedProposalId === proposalId) {
+        setFinalizedProposalId(null);
+        showToast('已解除定案锁定，可继续比选 3 套方案');
+      } else {
+        setFinalizedProposalId(proposalId);
+        setActiveProposalId(proposalId);
+        showToast(`已定案：「${target.proposal_name}」`);
+      }
+    },
+    [doc.design_proposals, validFinalizedProposalId, showToast]
   );
 
   const handleUpdateBoqSettings = useCallback(
@@ -640,14 +1684,23 @@ export default function App() {
   }, [showToast]);
 
   const handleStageChange = (next: WorkflowStage) => {
+    if (isDownstreamStage(next) && !finalizedProposal) {
+      showToast('请先在「2. AI 方案」中点击「设为定案」确定方案');
+      return;
+    }
+    if (isDownstreamStage(next) && finalizedProposal && activeProposalId !== finalizedProposal.proposal_id) {
+      setActiveProposalId(finalizedProposal.proposal_id);
+    }
     setStage(next);
     setActiveTool('select');
     setFocusPoint(null);
     if (next !== 'design') {
       setShowQuadPreview(false);
     }
-    if (next === 'boq') {
-      setLeftPanelOpen(true);
+    if (next === 'base' && (leftDrawerTab === 'ai' || leftDrawerTab === 'audit')) {
+      setLeftDrawerTab('import');
+    } else if (next === 'design' && leftDrawerTab === 'import') {
+      setLeftDrawerTab('ai');
     }
   };
 
@@ -666,6 +1719,8 @@ export default function App() {
     setSelectedEntity(null);
     setFocusPoint(null);
     setActiveTool('select');
+    setFinalizedProposalId(null);
+    setRenderGallery([]);
     if (includeProposals && sampleDoc.design_proposals.length > 0) {
       setActiveProposalId(sampleDoc.design_proposals[0].proposal_id);
       setStage('design');
@@ -702,6 +1757,8 @@ export default function App() {
       setHistory({ past: [], present: nextDoc, future: [] });
       setAiOriginalProposals(originalsMap);
       setActiveProposalId(normalizedProposals[0]?.proposal_id ?? null);
+      setFinalizedProposalId(null);
+      setRenderGallery([]);
       setSelectedEntity(null);
       setFocusPoint(null);
       setStage(normalizedProposals.length > 0 ? 'design' : 'base');
@@ -716,6 +1773,8 @@ export default function App() {
     setHistory({ past: [], present: EMPTY_BIM_DOCUMENT, future: [] });
     setAiOriginalProposals({});
     setActiveProposalId(null);
+    setFinalizedProposalId(null);
+    setRenderGallery([]);
     setSelectedEntity(null);
     setFocusPoint(null);
     setCvResult(null);
@@ -768,12 +1827,20 @@ export default function App() {
       setAiOriginalProposals({});
       setRectificationStats(payload.stats || null);
       setActiveProposalId(null);
+      setFinalizedProposalId(null);
+      setRenderGallery([]);
       setSelectedEntity(null);
       setStage('base');
+      if (authUserRef.current) {
+        void createCloudProjectFromCurrent(payload.document).catch(() => {
+          // Ignore silent cloud creation error
+        });
+      }
       showToast('矢量化与正交规整完成，请校对承重墙红线并锁定基准');
       return true;
     } catch (err) {
       setParseError(err instanceof Error ? err.message : '解析请求失败');
+      handleAiError(err);
       return false;
     } finally {
       setIsParsing(false);
@@ -2228,11 +3295,14 @@ export default function App() {
         design_proposals: nextProposals,
       }));
       setActiveProposalId(nextProposals[0].proposal_id);
+      setFinalizedProposalId(null);
+      setRenderGallery([]);
       setStage('design');
       setSelectedEntity(null);
       showToast(`已生成 ${nextProposals.length} 套互斥平面方案并通过红线校验`);
     } catch (err) {
       setDesignError(err instanceof Error ? err.message : '方案生成请求失败');
+      handleAiError(err);
     } finally {
       setIsGeneratingProposals(false);
       setDesignProgress(null);
@@ -2281,319 +3351,888 @@ export default function App() {
   };
 
   const handleDownloadBoqExcel = useCallback(() => {
-    if (doc.base_structure.walls.length === 0 || !activeProposal) {
-      showToast('请先在「2. AI 方案」的方案比选中选定一套方案，再导出 Excel 工程算量表');
+    if (doc.base_structure.walls.length === 0 || !finalizedProposal) {
+      showToast('请先在「2. AI 方案」中设为定案，再导出 Excel 工程算量表');
       return;
     }
     exportBoqToExcel(boqReport);
-    showToast(`已导出「${activeProposal.proposal_name}」Excel 预算底表 (.xlsx)`);
-  }, [doc.base_structure.walls.length, activeProposal, boqReport, showToast]);
+    showToast(`已导出定案方案「${finalizedProposal.proposal_name}」Excel 预算底表 (.xlsx)`);
+  }, [doc.base_structure.walls.length, finalizedProposal, boqReport, showToast]);
 
   const handleDownloadBoqCsv = useCallback(() => {
-    if (doc.base_structure.walls.length === 0 || !activeProposal) {
-      showToast('请先在「2. AI 方案」的方案比选中选定一套方案，再导出 CSV 工程量明细');
+    if (doc.base_structure.walls.length === 0 || !finalizedProposal) {
+      showToast('请先在「2. AI 方案」中设为定案，再导出 CSV 工程量明细');
       return;
     }
     exportBoqToCsv(boqReport);
-    showToast(`已导出「${activeProposal.proposal_name}」工程量明细 CSV`);
-  }, [doc.base_structure.walls.length, activeProposal, boqReport, showToast]);
+    showToast(`已导出定案方案「${finalizedProposal.proposal_name}」工程量明细 CSV`);
+  }, [doc.base_structure.walls.length, finalizedProposal, boqReport, showToast]);
+
+  const handleUpdateMeta = useCallback(
+    (patch: Partial<BimDocument['meta']>) => {
+      setDocNoHistory((prev) => {
+        const nextMeta = { ...prev.meta, ...patch };
+        const zChanged =
+          patch.slab_height_mm !== undefined || patch.floor_buildup_mm !== undefined;
+        return {
+          ...prev,
+          meta: nextMeta,
+          design_proposals: zChanged
+            ? prev.design_proposals.map((p) =>
+                p.ceiling_plan
+                  ? enrichProposalWithConstructionPlans(nextMeta, prev.base_structure, p, {
+                      preserveManualMep: true,
+                      targetSheet: 'ceiling',
+                    }).proposal
+                  : p
+              )
+            : prev.design_proposals,
+        };
+      });
+    },
+    [setDocNoHistory]
+  );
 
   const navItems: { id: WorkflowStage; label: string }[] = [
     { id: 'base', label: '1. 户型底图' },
     { id: 'design', label: '2. AI 方案' },
     { id: 'boq', label: '3. 工程算量' },
+    { id: 'model3d', label: '4. 3D 白模' },
+    { id: 'render', label: '5. 装修效果图' },
   ];
 
+  const handleToggleDxfSheet = (sheetId: ExportSheetId) => {
+    setDxfOptions((prev) => {
+      const exists = prev.sheets.includes(sheetId);
+      if (exists && prev.sheets.length <= 1) return prev;
+      return {
+        ...prev,
+        sheets: exists ? prev.sheets.filter((s) => s !== sheetId) : [...prev.sheets, sheetId],
+      };
+    });
+  };
+
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-slate-50 text-slate-900">
-      {/* Strict 3-Zone Top Bar Contract */}
-      <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-6 flex items-center justify-between gap-8">
-        {/* Zone 1: Single-element brand wordmark */}
-        <div className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-          图构 CAD
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#F8F9FB] text-slate-900">
+      {/* Minimal 48px Top Bar: Workflow + View Mode + Export */}
+      <header className="h-12 shrink-0 bg-white border-b border-slate-200/80 px-4 flex items-center justify-between gap-4 z-30">
+        {/* Zone 1: Brand & Minimal Status */}
+        <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+          <div className="font-display text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap">
+            图构 CAD
+          </div>
+          {doc.base_structure.walls.length > 0 && (
+            <>
+              <span aria-hidden="true" className="h-3.5 w-px bg-slate-200" />
+              <span className="hidden sm:inline-flex items-center text-[11px] font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                {doc.meta.usable_area_m2 > 0
+                  ? `${doc.meta.usable_area_m2.toFixed(1)} m²`
+                  : `${doc.base_structure.walls.length} 墙`}
+              </span>
+            </>
+          )}
         </div>
 
-        {/* Zone 2: 3 clean single-line workflow navigation links */}
-        <nav className="flex items-center gap-8 text-sm font-medium">
+        {/* Zone 2: Workflow Stage Switcher */}
+        <nav className="flex items-center gap-6 text-xs font-medium">
           {navItems.map((item) => {
             const active = stage === item.id;
+            const locked = isDownstreamStage(item.id) && !finalizedProposal;
             return (
               <button
                 key={item.id}
                 type="button"
+                disabled={locked}
+                title={locked ? '请先在「2. AI 方案」中设为定案' : undefined}
                 onClick={() => handleStageChange(item.id)}
-                className={`py-4 -my-px border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? 'border-blue-600 text-blue-600'
-                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                className={`h-12 border-b-2 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                  locked
+                    ? 'border-transparent text-slate-300 cursor-not-allowed'
+                    : active
+                      ? 'border-blue-600 text-blue-600 font-semibold cursor-pointer'
+                      : 'border-transparent text-slate-500 hover:text-slate-900 cursor-pointer'
                 }`}
               >
+                {locked && <Lock className="w-3 h-3 shrink-0" />}
                 {item.label}
               </button>
             );
           })}
         </nav>
 
-        {/* Zone 3: 1 Primary Action */}
-        <div className="shrink-0">
-          {stage === 'boq' ? (
-            <button
-              type="button"
-              onClick={handleDownloadBoqExcel}
-              className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              导出 Excel
-            </button>
+        {/* Zone 3: Cloud Account + Model Config + Theme Toggle + Export Split Action */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {authUser ? (
+            <>
+              <div className="inline-flex items-center rounded-md border border-slate-200/90 bg-slate-50 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setProjectsModalOpen(true)}
+                  title="查看与切换云端项目"
+                  className="h-7 px-2 hover:bg-slate-100 text-slate-700 text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer max-w-[168px]"
+                >
+                  <FolderKanban className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  <span className="truncate hidden md:inline">
+                    {projects.find((p) => p.id === activeProjectId)?.name || '我的项目'}
+                  </span>
+                  {activeProjectId && (
+                    <span
+                      className={`inline-flex items-center gap-1 text-[10px] font-mono shrink-0 ${
+                        cloudSyncStatus === 'saving'
+                          ? 'text-amber-600'
+                          : cloudSyncStatus === 'error'
+                            ? 'text-rose-600'
+                            : 'text-emerald-600'
+                      }`}
+                      title={
+                        cloudSyncStatus === 'saving'
+                          ? '云端同步中'
+                          : cloudSyncStatus === 'error'
+                            ? '云端同步失败'
+                            : '已归档至云端'
+                      }
+                    >
+                      {cloudSyncStatus === 'saving' ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : cloudSyncStatus === 'error' ? (
+                        <CloudOff className="w-3 h-3" />
+                      ) : (
+                        <CloudCheck className="w-3 h-3" />
+                      )}
+                    </span>
+                  )}
+                </button>
+                {doc.base_structure.walls.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={cloudSyncStatus === 'saving'}
+                    onClick={() => void flushCloudSave()}
+                    title={cloudSyncStatus === 'error' ? '重试云端保存' : '立即同步当前工程至云端'}
+                    className="h-7 px-1.5 border-l border-slate-200/90 hover:bg-slate-100 text-slate-500 hover:text-blue-600 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-45"
+                  >
+                    <Save className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setModelHighlightSlot(null);
+                  setModelReasonHint(null);
+                  setModelModalOpen(true);
+                }}
+                title="配置 AI 模型与 API Key"
+                className="relative h-7 px-2 rounded-md border border-slate-200/90 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                <span className="hidden sm:inline">模型设置</span>
+                {modelConfig && !modelConfig.hasAnyConfiguredKey && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
+                    title="尚未配置个人 API Key"
+                  />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                title={`当前账号：${authUser.email}（点击退出登录）`}
+                className="h-7 px-2 rounded-md border border-slate-200/90 bg-slate-50 hover:bg-slate-100 text-slate-600 text-[11px] flex items-center gap-1 transition-colors cursor-pointer"
+              >
+                <span className="hidden lg:inline max-w-[72px] truncate">{authUser.name}</span>
+                <LogOut className="w-3 h-3 shrink-0" />
+              </button>
+            </>
           ) : (
             <button
               type="button"
-              onClick={handleDownloadDxf}
-              className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => {
+                setAuthReasonHint(null);
+                setAuthModalOpen(true);
+              }}
+              className="h-7 px-2.5 rounded-md border border-slate-200/90 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5" />
-              导出 DXF
+              <LogIn className="w-3.5 h-3.5 text-blue-600" />
+              登录 / 注册
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setAppTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            title={appTheme === 'dark' ? '切换浅色白图模式' : '切换深色暗房模式'}
+            aria-label={appTheme === 'dark' ? '切换浅色白图模式' : '切换深色暗房模式'}
+            className="h-7 w-7 rounded-md border border-slate-200/90 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 flex items-center justify-center transition-colors cursor-pointer"
+          >
+            {appTheme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+          </button>
+
+          <div ref={exportMenuRef} className="relative flex items-center">
+            {stage === 'boq' ? (
+              <button
+                type="button"
+                onClick={handleDownloadBoqExcel}
+                className="h-7 pl-2.5 pr-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-l-md transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                导出 Excel
+              </button>
+            ) : stage === 'model3d' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!model3dExportersRef.current) {
+                    showToast('请先载入户型模型后再导出 GLB');
+                    return;
+                  }
+                  void model3dExportersRef.current.exportGlb();
+                }}
+                className="h-7 pl-2.5 pr-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-l-md transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <Box className="w-3.5 h-3.5" />
+                导出 GLB
+              </button>
+            ) : stage === 'render' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!renderExportersRef.current) {
+                    showToast('请先在「2. AI 方案」中选定定案方案并生成效果图');
+                    return;
+                  }
+                  renderExportersRef.current.downloadActivePng();
+                }}
+                className="h-7 pl-2.5 pr-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-l-md transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                下载效果图 PNG
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleDownloadDxf}
+                className="h-7 pl-2.5 pr-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-l-md transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                导出 DXF
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setExportMenuOpen((v) => !v)}
+              title="导出选项与数据契约"
+              aria-label="展开导出选项"
+              className="h-7 px-1.5 text-white bg-blue-600 hover:bg-blue-700 border-l border-blue-500/70 rounded-r-md transition-colors flex items-center justify-center cursor-pointer"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+
+            {exportMenuOpen && (
+              <div className="absolute right-0 top-9 z-40 w-64 bg-white rounded-lg border border-slate-200/90 shadow-lg p-3 space-y-3">
+                {stage !== 'boq' && stage !== 'model3d' && stage !== 'render' && (
+                  <>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
+                        <span>DXF 出图范围</span>
+                        <span className="font-mono tabular-nums text-slate-400">
+                          {dxfOptions.sheets.length}/{EXPORT_SHEET_META.length}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {EXPORT_SHEET_META.map((s) => {
+                          const selected = dxfOptions.sheets.includes(s.id);
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={() => handleToggleDxfSheet(s.id)}
+                              title={`${s.code} ${s.label}`}
+                              className={`h-6 px-1 rounded text-[10px] font-mono font-medium border transition-colors cursor-pointer flex items-center justify-center gap-0.5 ${
+                                selected
+                                  ? 'bg-blue-50 border-blue-300 text-blue-700'
+                                  : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'
+                              }`}
+                            >
+                              {selected && <Check className="w-2.5 h-2.5 shrink-0" />}
+                              {s.code}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1 pt-2 border-t border-slate-100 text-xs text-slate-700">
+                      <label className="flex items-center justify-between py-0.5 cursor-pointer">
+                        <span>包含尺寸标注</span>
+                        <input
+                          type="checkbox"
+                          checked={dxfOptions.includeDimensions}
+                          onChange={(e) =>
+                            setDxfOptions((prev) => ({
+                              ...prev,
+                              includeDimensions: e.target.checked,
+                            }))
+                          }
+                          className="rounded border-slate-300 accent-blue-600"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between py-0.5 cursor-pointer">
+                        <span>包含房间标签</span>
+                        <input
+                          type="checkbox"
+                          checked={dxfOptions.includeRoomTags}
+                          onChange={(e) =>
+                            setDxfOptions((prev) => ({
+                              ...prev,
+                              includeRoomTags: e.target.checked,
+                            }))
+                          }
+                          className="rounded border-slate-300 accent-blue-600"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between py-0.5 cursor-pointer">
+                        <span>包含图签图框</span>
+                        <input
+                          type="checkbox"
+                          checked={dxfOptions.includeTitleBlocks}
+                          onChange={(e) =>
+                            setDxfOptions((prev) => ({
+                              ...prev,
+                              includeTitleBlocks: e.target.checked,
+                            }))
+                          }
+                          className="rounded border-slate-300 accent-blue-600"
+                        />
+                      </label>
+                    </div>
+                  </>
+                )}
+
+                <div className={`space-y-1 ${stage !== 'boq' && stage !== 'model3d' && stage !== 'render' ? 'pt-2 border-t border-slate-100' : ''}`}>
+                  {stage === 'render' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExportMenuOpen(false);
+                          if (!renderExportersRef.current) {
+                            showToast('请先选定定案方案并生成效果图');
+                            return;
+                          }
+                          renderExportersRef.current.downloadActivePng();
+                        }}
+                        className="w-full h-7 px-2 rounded-md text-xs text-slate-700 hover:bg-slate-100 flex items-center gap-2 cursor-pointer"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
+                        下载当前效果图 (.png)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExportMenuOpen(false);
+                          if (!renderExportersRef.current) {
+                            showToast('请先选定定案方案');
+                            return;
+                          }
+                          renderExportersRef.current.downloadClayPng();
+                        }}
+                        className="w-full h-7 px-2 rounded-md text-xs text-slate-700 hover:bg-slate-100 flex items-center gap-2 cursor-pointer"
+                      >
+                        <Camera className="w-3.5 h-3.5 text-slate-500" />
+                        保存当前视角白模底图 (.png)
+                      </button>
+                    </>
+                  )}
+                  {stage === 'model3d' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExportMenuOpen(false);
+                          if (!model3dExportersRef.current) {
+                            showToast('请先载入户型模型');
+                            return;
+                          }
+                          model3dExportersRef.current.exportObj();
+                        }}
+                        className="w-full h-7 px-2 rounded-md text-xs text-slate-700 hover:bg-slate-100 flex items-center gap-2 cursor-pointer"
+                      >
+                        <Box className="w-3.5 h-3.5 text-slate-500" />
+                        导出 OBJ 模型 (.obj)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExportMenuOpen(false);
+                          if (!model3dExportersRef.current) {
+                            showToast('请先载入户型模型');
+                            return;
+                          }
+                          model3dExportersRef.current.exportSketchUpDae();
+                        }}
+                        className="w-full h-7 px-2 rounded-md text-xs text-slate-700 hover:bg-slate-100 flex items-center gap-2 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5 text-blue-600" />
+                        导出 SketchUp 模型 (.dae)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExportMenuOpen(false);
+                          if (!model3dExportersRef.current) {
+                            showToast('请先载入户型模型');
+                            return;
+                          }
+                          model3dExportersRef.current.exportSketchUpRuby();
+                        }}
+                        className="w-full h-7 px-2 rounded-md text-xs text-slate-700 hover:bg-slate-100 flex items-center gap-2 cursor-pointer"
+                      >
+                        <FileCode2 className="w-3.5 h-3.5 text-slate-500" />
+                        下载 SketchUp 图层脚本 (.rb)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExportMenuOpen(false);
+                          if (!model3dExportersRef.current) {
+                            showToast('请先载入户型模型');
+                            return;
+                          }
+                          model3dExportersRef.current.capturePng();
+                        }}
+                        className="w-full h-7 px-2 rounded-md text-xs text-slate-700 hover:bg-slate-100 flex items-center gap-2 cursor-pointer"
+                      >
+                        <Camera className="w-3.5 h-3.5 text-slate-500" />
+                        保存当前视角白模 PNG
+                      </button>
+                    </>
+                  )}
+                  {stage === 'boq' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        handleDownloadBoqCsv();
+                      }}
+                      className="w-full h-7 px-2 rounded-md text-xs text-slate-700 hover:bg-slate-100 flex items-center gap-2 cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-slate-500" />
+                      导出工程量 CSV
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      handleDownloadJson();
+                    }}
+                    className="w-full h-7 px-2 rounded-md text-xs text-slate-700 hover:bg-slate-100 flex items-center gap-2 cursor-pointer"
+                  >
+                    <FileJson className="w-3.5 h-3.5 text-slate-500" />
+                    导出 BIM JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      setCodeModalOpen(true);
+                    }}
+                    className="w-full h-7 px-2 rounded-md text-xs text-slate-700 hover:bg-slate-100 flex items-center gap-2 cursor-pointer"
+                  >
+                    <Code2 className="w-3.5 h-3.5 text-slate-500" />
+                    数据与 Python 脚本
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
-      {/* Main 3-Column Engineering Workspace */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        <div
-          className={`shrink-0 h-full overflow-hidden transition-[width] duration-200 ease-out ${
-            leftPanelOpen ? 'w-[292px]' : 'w-0 pointer-events-none'
-          }`}
-          aria-hidden={!leftPanelOpen}
-        >
-          <LeftSidebar
-            stage={stage}
-            document={doc}
-            activeProposalId={activeProposal?.proposal_id || null}
-            onSelectProposal={(id) => {
-              setActiveProposalId(id);
-              setActiveTool('select');
-              setSelectedEntity(null);
-              setFocusPoint(null);
-            }}
-            visibleLayers={visibleLayers}
-            onToggleLayer={handleToggleLayer}
-            activeTool={activeTool}
-            onSelectTool={setActiveTool}
-            onToggleBaselineLock={handleToggleBaselineLock}
-            cvResult={cvResult}
-            targetWidthMm={targetWidthMm}
-            onTargetWidthChange={setTargetWidthMm}
-            isParsing={isParsing}
-            parseProgress={parseProgress}
-            parseError={parseError}
-            rectificationStats={rectificationStats}
-            onUploadFile={handleUploadFile}
-            onRunHybridParse={handleRunHybridParse}
-            onLoadSample88={DEV_FIXTURES_ENABLED ? handleLoadSample88 : undefined}
-            onImportBimJson={DEV_FIXTURES_ENABLED ? handleImportBimJson : undefined}
-            onResetWorkspace={DEV_FIXTURES_ENABLED ? handleResetWorkspace : undefined}
-            clientBrief={clientBrief}
-            onClientBriefChange={setClientBrief}
-            isGeneratingProposals={isGeneratingProposals}
-            designProgress={designProgress}
-            designError={designError}
-            onGenerateProposals={handleGenerateProposals}
-            complianceReport={complianceReport}
-            onAutoSolveCollisions={handleAutoSolveCollisions}
-            onFocusPoint={(pt) => {
-              setFocusPoint(pt);
-              setStage('design');
-            }}
-            showRenovationOverlay={showRenovationOverlay}
-            onToggleRenovationOverlay={setShowRenovationOverlay}
-            showMepOverlay={showMepOverlay}
-            onToggleMepOverlay={setShowMepOverlay}
-            pendingFurnitureBlock={pendingFurnitureBlock}
-            onSelectPendingFurnitureBlock={(blockName) => {
-              setPendingFurnitureBlock(blockName);
-              setPendingFurnitureRotation(0);
-            }}
-            pendingMepKind={pendingMepKind}
-            onSelectPendingMepKind={setPendingMepKind}
-            designSheet={designSheet}
-            pendingHvacKind={pendingHvacKind}
-            onSelectPendingHvacKind={setPendingHvacKind}
-            pendingLuminaireKind={pendingLuminaireKind}
-            onSelectPendingLuminaireKind={setPendingLuminaireKind}
-            onAutoGenerateMepPoints={handleSyncConstructionPlans}
-            isConstructionStale={isConstructionStale}
-            linkFurnitureMove={linkFurnitureMove}
-            onToggleLinkFurnitureMove={setLinkFurnitureMove}
-            crossClashes={crossClashes}
-            onFocusClash={handleFocusClash}
-            onGoToBaselineStage={() => handleStageChange('base')}
-            newDoorType={newDoorType}
-            onNewDoorTypeChange={setNewDoorType}
-            canUndo={canUndo}
-            canRedo={canRedo}
-            canResetProposal={canResetProposal}
-            onUndo={handleUndo}
-            onRedo={handleRedo}
-            onResetProposal={handleResetProposal}
-            boqSettings={effectiveBoqSettings}
-            onUpdateBoqSettings={handleUpdateBoqSettings}
-            boqCustomPriceCount={Object.keys(boqUnitPriceOverrides).length}
-            onResetBoqPrices={handleResetBoqPrices}
-            onGoToDesignStage={() => handleStageChange('design')}
-            dxfOptions={dxfOptions}
-            onDxfOptionsChange={setDxfOptions}
-            showQuadPreview={showQuadPreview}
-            onToggleQuadPreview={setShowQuadPreview}
-            onDownloadDxf={handleDownloadDxf}
-            onDownloadJson={handleDownloadJson}
-            onOpenCodeModal={() => setCodeModalOpen(true)}
-          />
-        </div>
-
-        {stage === 'boq' ? (
-          <BoqWorkspace
-            hasFloorplan={doc.base_structure.walls.length > 0}
-            hasActiveProposal={Boolean(activeProposal)}
-            report={boqReport}
-            unitPriceOverrides={boqUnitPriceOverrides}
-            isConstructionStale={isConstructionStale}
-            hasDeepConstructionPlans={Boolean(
-              activeProposal?.paving_plan && activeProposal?.ceiling_plan
-            )}
-            onUpdateUnitPrice={handleUpdateBoqUnitPrice}
-            onSyncConstructionPlans={() => handleSyncConstructionPlans(true, 'all')}
-            onDownloadCsv={handleDownloadBoqCsv}
-            onGoToBaseStage={() => handleStageChange('base')}
-            onGoToDesignStage={() => handleStageChange('design')}
-            onLoadSample88={DEV_FIXTURES_ENABLED ? () => handleLoadSample88(true) : undefined}
-          />
+      {/* Canvas-First Main Workspace */}
+      <div className="relative flex-1 flex min-h-0 overflow-hidden">
+        {stage === 'render' ? (
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center bg-[#F3EFE7] text-xs text-[#57524A]">
+                正在初始化客户装修效果图画廊...
+              </div>
+            }
+          >
+            <RenderWorkspace
+              document={doc}
+              finalizedProposal={finalizedProposal}
+              wardrobeHeightMm={effectiveBoqSettings.wardrobeHeightMm}
+              gallery={renderGallery}
+              styleId={renderStyleId}
+              onStyleIdChange={setRenderStyleId}
+              activeProjectName={
+                projects.find((p) => p.id === activeProjectId)?.name ||
+                doc.meta.project_name ||
+                '未命名户型工程'
+              }
+              isCloudAuthenticated={Boolean(authUser)}
+              renderSyncStates={renderSyncStates}
+              onAddRender={handleAddRender}
+              onRetryRenderSync={handleRetryRenderSync}
+              onDeleteRender={handleDeleteRender}
+              onOpenProjectsModal={() => setProjectsModalOpen(true)}
+              onGoToDesignStage={() => handleStageChange('design')}
+              onRegisterExporters={handleRegisterRenderExporters}
+              onNotify={showToast}
+              runRenderJob={async (payload, onProgress) => {
+                try {
+                  let enrichedPayload = payload;
+                  if (
+                    authUserRef.current &&
+                    payload.editMode !== 'inpaint' &&
+                    payload.persistMeta
+                  ) {
+                    const targetProjectId = await ensureActiveProjectId(docRef.current);
+                    if (targetProjectId) {
+                      enrichedPayload = {
+                        ...payload,
+                        persistTarget: {
+                          ...payload.persistMeta,
+                          projectId: targetProjectId,
+                        },
+                      };
+                    }
+                  }
+                  return await runAsyncJob<{
+                    imageBase64: string;
+                    mimeType: string;
+                    modelNotes?: string;
+                    savedRender?: GeneratedRenderItem;
+                    persistError?: string;
+                    storageUsedBytes?: number;
+                    storageQuotaBytes?: number;
+                  }>('/api/jobs/generate-render', enrichedPayload, onProgress);
+                } catch (err) {
+                  handleAiError(err);
+                  throw err;
+                }
+              }}
+            />
+          </Suspense>
+        ) : stage === 'model3d' ? (
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center bg-[#EEF1F5] text-xs text-slate-500">
+                正在初始化 3D BIM 白模引擎...
+              </div>
+            }
+          >
+            <Model3dWorkspace
+              document={doc}
+              finalizedProposal={finalizedProposal}
+              wardrobeHeightMm={effectiveBoqSettings.wardrobeHeightMm}
+              onUpdateMeta={handleUpdateMeta}
+              onUpdateOpening={handleUpdateOpening}
+              onUpdateNewOpening={handleUpdateNewOpening}
+              onUpdateBeam={handleUpdateBeam}
+              onUpdateMepPoint={handleUpdateMepPoint}
+              onGoToBaseStage={() => handleStageChange('base')}
+              onGoToDesignStage={() => handleStageChange('design')}
+              onLoadSample88={DEV_FIXTURES_ENABLED ? () => handleLoadSample88(true) : undefined}
+              onRegisterExporters={handleRegisterModel3dExporters}
+              onNotify={showToast}
+            />
+          </Suspense>
+        ) : stage === 'boq' ? (
+          <>
+            <LeftSidebar
+              stage={stage}
+              isOpen={leftPanelOpen}
+              onToggleOpen={setLeftPanelOpen}
+              activeTab={leftDrawerTab}
+              onSelectTab={setLeftDrawerTab}
+              document={doc}
+              activeProposalId={activeProposal?.proposal_id || null}
+              finalizedProposalId={validFinalizedProposalId}
+              onSelectProposal={handleSelectProposal}
+              onToggleFinalizeProposal={handleToggleFinalizeProposal}
+              visibleLayers={visibleLayers}
+              onToggleLayer={handleToggleLayer}
+              activeTool={activeTool}
+              onSelectTool={setActiveTool}
+              onToggleBaselineLock={handleToggleBaselineLock}
+              cvResult={cvResult}
+              targetWidthMm={targetWidthMm}
+              onTargetWidthChange={setTargetWidthMm}
+              isParsing={isParsing}
+              parseProgress={parseProgress}
+              parseError={parseError}
+              rectificationStats={rectificationStats}
+              onUploadFile={handleUploadFile}
+              onRunHybridParse={handleRunHybridParse}
+              onLoadSample88={DEV_FIXTURES_ENABLED ? handleLoadSample88 : undefined}
+              onImportBimJson={DEV_FIXTURES_ENABLED ? handleImportBimJson : undefined}
+              onResetWorkspace={DEV_FIXTURES_ENABLED ? handleResetWorkspace : undefined}
+              clientBrief={clientBrief}
+              onClientBriefChange={setClientBrief}
+              isGeneratingProposals={isGeneratingProposals}
+              designProgress={designProgress}
+              designError={designError}
+              onGenerateProposals={handleGenerateProposals}
+              complianceReport={complianceReport}
+              onAutoSolveCollisions={handleAutoSolveCollisions}
+              onFocusPoint={(pt) => {
+                setFocusPoint(pt);
+                setStage('design');
+              }}
+              showRenovationOverlay={showRenovationOverlay}
+              onToggleRenovationOverlay={setShowRenovationOverlay}
+              showMepOverlay={showMepOverlay}
+              onToggleMepOverlay={setShowMepOverlay}
+              pendingFurnitureBlock={pendingFurnitureBlock}
+              onSelectPendingFurnitureBlock={(blockName) => {
+                setPendingFurnitureBlock(blockName);
+                setPendingFurnitureRotation(0);
+              }}
+              pendingMepKind={pendingMepKind}
+              onSelectPendingMepKind={setPendingMepKind}
+              designSheet={designSheet}
+              pendingHvacKind={pendingHvacKind}
+              onSelectPendingHvacKind={setPendingHvacKind}
+              pendingLuminaireKind={pendingLuminaireKind}
+              onSelectPendingLuminaireKind={setPendingLuminaireKind}
+              onAutoGenerateMepPoints={handleSyncConstructionPlans}
+              isConstructionStale={isConstructionStale}
+              linkFurnitureMove={linkFurnitureMove}
+              onToggleLinkFurnitureMove={setLinkFurnitureMove}
+              crossClashes={crossClashes}
+              onFocusClash={handleFocusClash}
+              onGoToBaselineStage={() => handleStageChange('base')}
+              newDoorType={newDoorType}
+              onNewDoorTypeChange={setNewDoorType}
+              canUndo={canUndo}
+              canRedo={canRedo}
+              canResetProposal={canResetProposal}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              onResetProposal={handleResetProposal}
+              boqSettings={effectiveBoqSettings}
+              onUpdateBoqSettings={handleUpdateBoqSettings}
+              boqCustomPriceCount={Object.keys(boqUnitPriceOverrides).length}
+              onResetBoqPrices={handleResetBoqPrices}
+              onGoToDesignStage={() => handleStageChange('design')}
+              dxfOptions={dxfOptions}
+              onDxfOptionsChange={setDxfOptions}
+              showQuadPreview={showQuadPreview}
+              onToggleQuadPreview={setShowQuadPreview}
+              onDownloadDxf={handleDownloadDxf}
+              onDownloadJson={handleDownloadJson}
+              onOpenCodeModal={() => setCodeModalOpen(true)}
+            />
+            <BoqWorkspace
+              hasFloorplan={doc.base_structure.walls.length > 0}
+              hasFinalizedProposal={Boolean(finalizedProposal)}
+              report={boqReport}
+              unitPriceOverrides={boqUnitPriceOverrides}
+              isConstructionStale={isConstructionStale}
+              hasDeepConstructionPlans={Boolean(
+                finalizedProposal?.paving_plan && finalizedProposal?.ceiling_plan
+              )}
+              paramsOpen={leftPanelOpen}
+              onToggleParams={() => setLeftPanelOpen((v) => !v)}
+              onUpdateUnitPrice={handleUpdateBoqUnitPrice}
+              onSyncConstructionPlans={() => handleSyncConstructionPlans(true, 'all')}
+              onDownloadCsv={handleDownloadBoqCsv}
+              onGoToBaseStage={() => handleStageChange('base')}
+              onGoToDesignStage={() => handleStageChange('design')}
+              onLoadSample88={DEV_FIXTURES_ENABLED ? () => handleLoadSample88(true) : undefined}
+            />
+          </>
         ) : (
           <>
-        <CadCanvas
-          document={doc}
-          activeProposal={activeProposal}
-          sheetMode={sheetMode}
-          designSheet={stage === 'design' ? designSheet : undefined}
-          onSelectDesignSheet={stage === 'design' ? handleSelectDesignSheet : undefined}
-          previewSheets={dxfOptions.sheets}
-          visibleLayers={visibleLayers}
-          selectedEntity={selectedEntity}
-          onSelectEntity={setSelectedEntity}
-          activeTool={activeTool}
-          isBaselineLocked={Boolean(doc.meta.baseline_locked)}
-          showRenovationOverlay={showRenovationOverlay}
-          showMepOverlay={showMepOverlay}
-          pendingFurnitureBlock={pendingFurnitureBlock}
-          pendingFurnitureRotation={pendingFurnitureRotation}
-          pendingMepKind={pendingMepKind}
-          pendingHvacKind={pendingHvacKind}
-          pendingLuminaireKind={pendingLuminaireKind}
-          newDoorType={newDoorType}
-          onToggleWallLoadBearing={handleToggleWallLoadBearing}
-          onUpdateWallEndpoint={handleUpdateWallEndpoint}
-          onAddWall={handleAddWall}
-          onAddMepNode={handleAddMepNode}
-          onMoveFurniture={handleMoveFurniture}
-          onToggleDemolishWall={handleToggleDemolishWall}
-          onAddNewWall={handleAddNewWall}
-          onUpdateNewWallEndpoint={handleUpdateNewWallEndpoint}
-          onPlaceFurnitureAt={handlePlaceFurnitureAt}
-          onAddDoorOnWall={handleAddDoorOnWall}
-          onAddMepPointAt={handleAddMepPointAt}
-          onMoveMepPoint={handleMoveMepPoint}
-          onDuplicateSelectedMepPoint={handleDuplicateSelectedMepPoint}
-          onAddHvacVentAt={handleAddHvacVentAt}
-          onMoveHvacVent={handleMoveHvacVent}
-          onDuplicateSelectedHvacVent={handleDuplicateSelectedHvacVent}
-          onAddLuminaireAt={handleAddLuminaireAt}
-          onMoveLuminaire={handleMoveLuminaire}
-          onDuplicateSelectedLuminaire={handleDuplicateSelectedLuminaire}
-          onMoveLightingSwitch={handleMoveLightingSwitch}
-          onMovePavingStartPoint={handleMovePavingStartPoint}
-          onBeginDragHistory={handleBeginDragHistory}
-          onRotateSelectedFurniture={handleRotateSelectedFurniture}
-          onDuplicateSelectedFurniture={handleDuplicateSelectedFurniture}
-          onFlipSelectedOpening={handleFlipSelectedOpening}
-          onDeleteSelectedEntity={handleDeleteSelectedEntity}
-          canUndo={canUndo}
-          canRedo={canRedo}
-          onUndo={handleUndo}
-          onRedo={handleRedo}
-          overlayBitmapUrl={cvResult?.previewDataUrl || null}
-          focusPoint={focusPoint}
-          leftPanelOpen={leftPanelOpen}
-          rightPanelOpen={rightPanelOpen}
-          onToggleLeftPanel={() => setLeftPanelOpen((v) => !v)}
-          onToggleRightPanel={() => setRightPanelOpen((v) => !v)}
-          isConstructionStale={isConstructionStale}
-          onSyncConstructionPlans={(preserve) => handleSyncConstructionPlans(preserve, 'all')}
-          clashCountBySheet={clashCountBySheet}
-          onGoToBaselineStage={() => handleStageChange('base')}
-        />
+            <CadCanvas
+              document={doc}
+              activeProposal={activeProposal}
+              sheetMode={sheetMode}
+              designSheet={stage === 'design' ? designSheet : undefined}
+              onSelectDesignSheet={stage === 'design' ? handleSelectDesignSheet : undefined}
+              previewSheets={dxfOptions.sheets}
+              visibleLayers={visibleLayers}
+              selectedEntity={selectedEntity}
+              onSelectEntity={handleCanvasSelectEntity}
+              activeTool={activeTool}
+              isBaselineLocked={Boolean(doc.meta.baseline_locked)}
+              showRenovationOverlay={showRenovationOverlay}
+              showMepOverlay={showMepOverlay}
+              pendingFurnitureBlock={pendingFurnitureBlock}
+              pendingFurnitureRotation={pendingFurnitureRotation}
+              pendingMepKind={pendingMepKind}
+              pendingHvacKind={pendingHvacKind}
+              pendingLuminaireKind={pendingLuminaireKind}
+              newDoorType={newDoorType}
+              onToggleWallLoadBearing={handleToggleWallLoadBearing}
+              onUpdateWallEndpoint={handleUpdateWallEndpoint}
+              onAddWall={handleAddWall}
+              onAddMepNode={handleAddMepNode}
+              onMoveFurniture={handleMoveFurniture}
+              onToggleDemolishWall={handleToggleDemolishWall}
+              onAddNewWall={handleAddNewWall}
+              onUpdateNewWallEndpoint={handleUpdateNewWallEndpoint}
+              onPlaceFurnitureAt={handlePlaceFurnitureAt}
+              onAddDoorOnWall={handleAddDoorOnWall}
+              onAddMepPointAt={handleAddMepPointAt}
+              onMoveMepPoint={handleMoveMepPoint}
+              onDuplicateSelectedMepPoint={handleDuplicateSelectedMepPoint}
+              onAddHvacVentAt={handleAddHvacVentAt}
+              onMoveHvacVent={handleMoveHvacVent}
+              onDuplicateSelectedHvacVent={handleDuplicateSelectedHvacVent}
+              onAddLuminaireAt={handleAddLuminaireAt}
+              onMoveLuminaire={handleMoveLuminaire}
+              onDuplicateSelectedLuminaire={handleDuplicateSelectedLuminaire}
+              onMoveLightingSwitch={handleMoveLightingSwitch}
+              onMovePavingStartPoint={handleMovePavingStartPoint}
+              onBeginDragHistory={handleBeginDragHistory}
+              onRotateSelectedFurniture={handleRotateSelectedFurniture}
+              onDuplicateSelectedFurniture={handleDuplicateSelectedFurniture}
+              onFlipSelectedOpening={handleFlipSelectedOpening}
+              onDeleteSelectedEntity={handleDeleteSelectedEntity}
+              canUndo={canUndo}
+              canRedo={canRedo}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              overlayBitmapUrl={cvResult?.previewDataUrl || null}
+              focusPoint={focusPoint}
+              leftPanelOpen={leftPanelOpen}
+              rightPanelOpen={rightPanelOpen}
+              darkCanvas={appTheme === 'dark'}
+              onToggleLeftPanel={() => setLeftPanelOpen((v) => !v)}
+              onToggleRightPanel={() => setRightPanelOpen((v) => !v)}
+              isConstructionStale={isConstructionStale}
+              onSyncConstructionPlans={(preserve) => handleSyncConstructionPlans(preserve, 'all')}
+              clashCountBySheet={clashCountBySheet}
+              onGoToBaselineStage={() => handleStageChange('base')}
+            />
 
-        <div
-          className={`shrink-0 h-full overflow-hidden transition-[width] duration-200 ease-out ${
-            rightPanelOpen ? 'w-[280px]' : 'w-0 pointer-events-none'
-          }`}
-          aria-hidden={!rightPanelOpen}
-        >
-          <RightInspector
-            document={doc}
-            activeProposal={activeProposal}
-            selectedEntity={selectedEntity}
-            isBaselineLocked={Boolean(doc.meta.baseline_locked) || stage !== 'base'}
-            onUpdateWall={handleUpdateWall}
-            onDeleteWall={handleDeleteWall}
-            onUpdateNewWall={handleUpdateNewWall}
-            onDeleteNewWall={handleDeleteNewWall}
-            onUpdateNewOpening={handleUpdateNewOpening}
-            onDeleteNewOpening={handleDeleteNewOpening}
-            onUpdateOpening={handleUpdateOpening}
-            onUpdateBeam={handleUpdateBeam}
-            onUpdateMep={handleUpdateMep}
-            onDeleteMep={handleDeleteMep}
-            onUpdateFurniture={handleUpdateFurniture}
-            onDeleteFurniture={handleDeleteFurniture}
-            onUpdateMepPoint={handleUpdateMepPoint}
-            onDeleteMepPoint={handleDeleteMepPoint}
-            onUpdateCeilingZone={handleUpdateCeilingZone}
-            onDeleteCeilingZone={handleDeleteCeilingZone}
-            onUpdateCurtainBox={handleUpdateCurtainBox}
-            onDeleteCurtainBox={handleDeleteCurtainBox}
-            onUpdateHvacVent={handleUpdateHvacVent}
-            onDeleteHvacVent={handleDeleteHvacVent}
-            onUpdateLuminaire={handleUpdateLuminaire}
-            onDeleteLuminaire={handleDeleteLuminaire}
-            onUpdateLightingCircuitControl={handleUpdateLightingCircuitControl}
-            onUpdatePavingZone={handleUpdatePavingZone}
-            onOptimizePavingZone={handleOptimizePavingZone}
-            onUpdateThreshold={handleUpdateThreshold}
-            onQuickSelectEntity={handleQuickSelectEntity}
-            onInsertFurnitureBlock={handleInsertFurnitureBlock}
-            onUpdateMeta={(patch) =>
-              setDocNoHistory((prev) => {
-                const nextMeta = { ...prev.meta, ...patch };
-                const zChanged =
-                  patch.slab_height_mm !== undefined || patch.floor_buildup_mm !== undefined;
-                return {
-                  ...prev,
-                  meta: nextMeta,
-                  design_proposals: zChanged
-                    ? prev.design_proposals.map((p) =>
-                        p.ceiling_plan
-                          ? enrichProposalWithConstructionPlans(nextMeta, prev.base_structure, p, {
-                              preserveManualMep: true,
-                              targetSheet: 'ceiling',
-                            }).proposal
-                          : p
-                      )
-                    : prev.design_proposals,
-                };
-              })
-            }
-          />
-        </div>
+            <LeftSidebar
+              stage={stage}
+              isOpen={leftPanelOpen}
+              onToggleOpen={setLeftPanelOpen}
+              activeTab={leftDrawerTab}
+              onSelectTab={setLeftDrawerTab}
+              document={doc}
+              activeProposalId={activeProposal?.proposal_id || null}
+              finalizedProposalId={validFinalizedProposalId}
+              onSelectProposal={handleSelectProposal}
+              onToggleFinalizeProposal={handleToggleFinalizeProposal}
+              visibleLayers={visibleLayers}
+              onToggleLayer={handleToggleLayer}
+              activeTool={activeTool}
+              onSelectTool={setActiveTool}
+              onToggleBaselineLock={handleToggleBaselineLock}
+              cvResult={cvResult}
+              targetWidthMm={targetWidthMm}
+              onTargetWidthChange={setTargetWidthMm}
+              isParsing={isParsing}
+              parseProgress={parseProgress}
+              parseError={parseError}
+              rectificationStats={rectificationStats}
+              onUploadFile={handleUploadFile}
+              onRunHybridParse={handleRunHybridParse}
+              onLoadSample88={DEV_FIXTURES_ENABLED ? handleLoadSample88 : undefined}
+              onImportBimJson={DEV_FIXTURES_ENABLED ? handleImportBimJson : undefined}
+              onResetWorkspace={DEV_FIXTURES_ENABLED ? handleResetWorkspace : undefined}
+              clientBrief={clientBrief}
+              onClientBriefChange={setClientBrief}
+              isGeneratingProposals={isGeneratingProposals}
+              designProgress={designProgress}
+              designError={designError}
+              onGenerateProposals={handleGenerateProposals}
+              complianceReport={complianceReport}
+              onAutoSolveCollisions={handleAutoSolveCollisions}
+              onFocusPoint={(pt) => {
+                setFocusPoint(pt);
+                setStage('design');
+              }}
+              showRenovationOverlay={showRenovationOverlay}
+              onToggleRenovationOverlay={setShowRenovationOverlay}
+              showMepOverlay={showMepOverlay}
+              onToggleMepOverlay={setShowMepOverlay}
+              pendingFurnitureBlock={pendingFurnitureBlock}
+              onSelectPendingFurnitureBlock={(blockName) => {
+                setPendingFurnitureBlock(blockName);
+                setPendingFurnitureRotation(0);
+              }}
+              pendingMepKind={pendingMepKind}
+              onSelectPendingMepKind={setPendingMepKind}
+              designSheet={designSheet}
+              pendingHvacKind={pendingHvacKind}
+              onSelectPendingHvacKind={setPendingHvacKind}
+              pendingLuminaireKind={pendingLuminaireKind}
+              onSelectPendingLuminaireKind={setPendingLuminaireKind}
+              onAutoGenerateMepPoints={handleSyncConstructionPlans}
+              isConstructionStale={isConstructionStale}
+              linkFurnitureMove={linkFurnitureMove}
+              onToggleLinkFurnitureMove={setLinkFurnitureMove}
+              crossClashes={crossClashes}
+              onFocusClash={handleFocusClash}
+              onGoToBaselineStage={() => handleStageChange('base')}
+              newDoorType={newDoorType}
+              onNewDoorTypeChange={setNewDoorType}
+              canUndo={canUndo}
+              canRedo={canRedo}
+              canResetProposal={canResetProposal}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              onResetProposal={handleResetProposal}
+              boqSettings={effectiveBoqSettings}
+              onUpdateBoqSettings={handleUpdateBoqSettings}
+              boqCustomPriceCount={Object.keys(boqUnitPriceOverrides).length}
+              onResetBoqPrices={handleResetBoqPrices}
+              onGoToDesignStage={() => handleStageChange('design')}
+              dxfOptions={dxfOptions}
+              onDxfOptionsChange={setDxfOptions}
+              showQuadPreview={showQuadPreview}
+              onToggleQuadPreview={setShowQuadPreview}
+              onDownloadDxf={handleDownloadDxf}
+              onDownloadJson={handleDownloadJson}
+              onOpenCodeModal={() => setCodeModalOpen(true)}
+            />
+
+            <RightInspector
+              isOpen={rightPanelOpen}
+              onClose={() => setRightPanelOpen(false)}
+              document={doc}
+              activeProposal={activeProposal}
+              selectedEntity={selectedEntity}
+              isBaselineLocked={Boolean(doc.meta.baseline_locked) || stage !== 'base'}
+              onUpdateWall={handleUpdateWall}
+              onDeleteWall={handleDeleteWall}
+              onUpdateNewWall={handleUpdateNewWall}
+              onDeleteNewWall={handleDeleteNewWall}
+              onUpdateNewOpening={handleUpdateNewOpening}
+              onDeleteNewOpening={handleDeleteNewOpening}
+              onUpdateOpening={handleUpdateOpening}
+              onUpdateBeam={handleUpdateBeam}
+              onUpdateMep={handleUpdateMep}
+              onDeleteMep={handleDeleteMep}
+              onUpdateFurniture={handleUpdateFurniture}
+              onDeleteFurniture={handleDeleteFurniture}
+              onUpdateMepPoint={handleUpdateMepPoint}
+              onDeleteMepPoint={handleDeleteMepPoint}
+              onUpdateCeilingZone={handleUpdateCeilingZone}
+              onDeleteCeilingZone={handleDeleteCeilingZone}
+              onUpdateCurtainBox={handleUpdateCurtainBox}
+              onDeleteCurtainBox={handleDeleteCurtainBox}
+              onUpdateHvacVent={handleUpdateHvacVent}
+              onDeleteHvacVent={handleDeleteHvacVent}
+              onUpdateLuminaire={handleUpdateLuminaire}
+              onDeleteLuminaire={handleDeleteLuminaire}
+              onUpdateLightingCircuitControl={handleUpdateLightingCircuitControl}
+              onUpdatePavingZone={handleUpdatePavingZone}
+              onOptimizePavingZone={handleOptimizePavingZone}
+              onUpdateThreshold={handleUpdateThreshold}
+              onQuickSelectEntity={handleQuickSelectEntity}
+              onInsertFurnitureBlock={handleInsertFurnitureBlock}
+              onUpdateMeta={handleUpdateMeta}
+            />
           </>
         )}
       </div>
@@ -2607,6 +4246,43 @@ export default function App() {
 
       {/* BIM JSON & Milestone 1 Python Starter Modal */}
       <CodeExportModal open={codeModalOpen} onClose={() => setCodeModalOpen(false)} document={doc} />
+
+      <AuthModal
+        open={authModalOpen}
+        inviteRequired={inviteRequired}
+        reasonHint={authReasonHint}
+        onClose={() => setAuthModalOpen(false)}
+        onSuccess={handleAuthSuccess}
+      />
+
+      <ModelSettingsModal
+        open={modelModalOpen}
+        config={modelConfig}
+        highlightSlot={modelHighlightSlot}
+        reasonHint={modelReasonHint}
+        onClose={() => setModelModalOpen(false)}
+        onSaved={(next) => setModelConfig(next)}
+        onNotify={showToast}
+      />
+
+      <ProjectsModal
+        open={projectsModalOpen}
+        projects={projects}
+        activeProjectId={activeProjectId}
+        hasCurrentWalls={doc.base_structure.walls.length > 0}
+        storageUsedBytes={storageUsedBytes}
+        storageQuotaBytes={storageQuotaBytes}
+        loadingProjectId={loadingProjectId}
+        onClose={() => setProjectsModalOpen(false)}
+        onSelectProject={(pid) => {
+          setProjectsModalOpen(false);
+          void loadProjectDetail(pid);
+        }}
+        onCreateBlankProject={handleCreateBlankProject}
+        onSaveCurrentAsProject={() => void handleSaveCurrentAsProject()}
+        onRenameProject={handleRenameProject}
+        onDeleteProject={handleDeleteProject}
+      />
     </div>
   );
 }

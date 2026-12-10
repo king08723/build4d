@@ -16,6 +16,7 @@ export interface WorkspaceCacheSnapshot {
   doc: BimDocument;
   stage: WorkflowStage;
   activeProposalId: string | null;
+  finalizedProposalId?: string | null;
   boqSettings?: BoqCalculationSettings;
   boqUnitPriceOverrides?: Record<string, number>;
   savedAt: number;

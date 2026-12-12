@@ -268,19 +268,28 @@ export async function invokeGeminiStructuredJson(params: {
   runtime: ResolvedSlotRuntime;
   promptText: string;
   image?: { base64: string; mimeType: string };
+  images?: Array<{ base64: string; mimeType: string }>;
   geminiSchema: Schema;
   progressLabel: string;
   onProgress?: (msg: string) => void;
 }): Promise<string> {
   const ai = createGeminiClient(params.runtime);
-  const contents = params.image
-    ? {
-        parts: [
-          { inlineData: { mimeType: params.image.mimeType, data: params.image.base64 } },
-          { text: params.promptText },
-        ],
-      }
-    : params.promptText;
+  const allImages = params.images?.length
+    ? params.images
+    : params.image
+      ? [params.image]
+      : [];
+  const contents =
+    allImages.length > 0
+      ? {
+          parts: [
+            ...allImages.map((img) => ({
+              inlineData: { mimeType: img.mimeType, data: img.base64 },
+            })),
+            { text: params.promptText },
+          ],
+        }
+      : params.promptText;
 
   const runStream = async (withThinking: boolean): Promise<string> => {
     const stream = await ai.models.generateContentStream({
@@ -372,20 +381,27 @@ export async function invokeOpenAiStructuredJson(params: {
   runtime: ResolvedSlotRuntime;
   promptText: string;
   image?: { base64: string; mimeType: string };
+  images?: Array<{ base64: string; mimeType: string }>;
   openaiJsonHint: string;
   progressLabel: string;
   onProgress?: (msg: string) => void;
 }): Promise<string> {
   const endpoint = `${normalizeOpenAiEndpointBase(params.runtime.baseUrl)}/chat/completions`;
-  const userContent = params.image
-    ? [
-        {
-          type: 'image_url',
-          image_url: { url: `data:${params.image.mimeType};base64,${params.image.base64}` },
-        },
-        { type: 'text', text: `${params.promptText}\n\n${params.openaiJsonHint}` },
-      ]
-    : `${params.promptText}\n\n${params.openaiJsonHint}`;
+  const allImages = params.images?.length
+    ? params.images
+    : params.image
+      ? [params.image]
+      : [];
+  const userContent =
+    allImages.length > 0
+      ? [
+          ...allImages.map((img) => ({
+            type: 'image_url',
+            image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
+          })),
+          { type: 'text', text: `${params.promptText}\n\n${params.openaiJsonHint}` },
+        ]
+      : `${params.promptText}\n\n${params.openaiJsonHint}`;
 
   const doRequest = async (withResponseFormat: boolean): Promise<string> => {
     const res = await fetch(endpoint, {

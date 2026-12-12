@@ -1,10 +1,24 @@
 import {
+  DEFAULT_DOOR_HANDLE_DEPTH_MM,
+  DEFAULT_DOOR_TRIM_WIDTH_MM,
+  DEFAULT_FLOOR_BUILDUP_MM,
+  DEFAULT_SLAB_HEIGHT_MM,
   type BimDocument,
+  type DataProvenance,
+  type FloorplanRegistration,
   type Point2D,
   type Room,
   type Wall,
   polygonAreaM2,
 } from '../shared/bimSchema';
+
+export interface FloorplanRegistrationInput {
+  imageWidthPx: number;
+  imageHeightPx: number;
+  sourceType?: 'cad' | 'photo' | 'sketch';
+  autoRectified?: boolean;
+  boundingBoxNorm?: { minX: number; minY: number; maxX: number; maxY: number };
+}
 
 const STANDARD_WALL_THICKNESS_MM = [100, 120, 180, 200, 240];
 
@@ -177,7 +191,8 @@ function isValidPoint(pt: unknown): pt is Point2D {
 
 export function rectifyBimDocument(
   rawDoc: BimDocument,
-  targetTotalWidthMm?: number
+  targetTotalWidthMm?: number,
+  registrationInput?: FloorplanRegistrationInput
 ): { doc: BimDocument; stats: RectificationStats } {
   const walls = (rawDoc.base_structure.walls || []).filter(
     (w) => w && isValidPoint(w.start) && isValidPoint(w.end)
@@ -247,19 +262,53 @@ export function rectifyBimDocument(
   const wallIds = new Set(rectifiedWalls.map((w) => w.id));
   const openings = (rawDoc.base_structure.openings || [])
     .filter((o) => o && wallIds.has(o.wall_id))
-    .map((o, idx) => ({
-      ...o,
-      id: o.id || `op_${String(idx + 1).padStart(2, '0')}`,
-      offset_from_start: Math.max(0, Math.round(((Number(o.offset_from_start) || 0) * scale) / 10) * 10),
-      width: Math.max(600, Math.round(((Number(o.width) || 900) * scale) / 10) * 10),
-      height: Number(o.height) || (o.type === 'window' ? 1600 : 2100),
-      sill_height_ld: Number(o.sill_height_ld ?? (o.type === 'window' ? 470 : 0)) || 0,
-    }));
+    .map((o, idx) => {
+      const isWin = o.type === 'window';
+      const isBay = o.type === 'bay_window';
+      const isDoor = o.type === 'door' || o.type === 'entry_door';
+      const hasRawHeight = Number.isFinite(Number(o.height)) && Number(o.height) >= 400;
+      const rawSillNum = Number(o.sill_height_ld);
+      const isPreVerifiedSill = o.source === 'verified' || o.source === 'extracted';
+      const hasRawSill =
+        o.sill_height_ld !== undefined &&
+        o.sill_height_ld !== null &&
+        Number.isFinite(rawSillNum) &&
+        ((isWin || isBay) ? (isPreVerifiedSill ? rawSillNum >= 0 : rawSillNum > 0) : rawSillNum >= 0);
+
+      const defaultHeight = isWin ? 1500 : isBay ? 1800 : 2100;
+      const defaultSill = isWin ? 900 : isBay ? 500 : 0;
+
+      const resolvedSource: DataProvenance =
+        o.source || (hasRawHeight && hasRawSill ? 'extracted' : 'estimated');
+
+      return {
+        ...o,
+        id: o.id || `op_${String(idx + 1).padStart(2, '0')}`,
+        offset_from_start: Math.max(0, Math.round(((Number(o.offset_from_start) || 0) * scale) / 10) * 10),
+        width: Math.max(600, Math.round(((Number(o.width) || 900) * scale) / 10) * 10),
+        height: hasRawHeight ? Math.round(Number(o.height)) : defaultHeight,
+        sill_height_ld: hasRawSill ? Math.max(0, Math.round(rawSillNum)) : defaultSill,
+        trim_width_mm:
+          o.trim_width_mm !== undefined
+            ? Math.max(0, Math.round(Number(o.trim_width_mm)))
+            : isDoor
+              ? DEFAULT_DOOR_TRIM_WIDTH_MM
+              : undefined,
+        handle_depth_mm:
+          o.handle_depth_mm !== undefined
+            ? Math.max(0, Math.round(Number(o.handle_depth_mm)))
+            : isDoor
+              ? DEFAULT_DOOR_HANDLE_DEPTH_MM
+              : undefined,
+        source: resolvedSource,
+      };
+    });
 
   const beams = (rawDoc.base_structure.beams || [])
     .filter((b) => b && isValidPoint(b.start) && isValidPoint(b.end))
     .map((b, idx) => {
       const [s1, e1] = orthogonalizeSegment(transformPt(b.start), transformPt(b.end));
+      const hasDims = Number(b.width_lk) > 0 && Number(b.height_lg) > 0;
       return {
         ...b,
         id: b.id || `b_${String(idx + 1).padStart(2, '0')}`,
@@ -267,6 +316,7 @@ export function rectifyBimDocument(
         end: e1,
         width_lk: Math.round((Number(b.width_lk) || 250) / 10) * 10,
         height_lg: Math.round((Number(b.height_lg) || 360) / 10) * 10,
+        source: b.source || (hasDims ? 'extracted' : 'estimated'),
       };
     });
 
@@ -278,22 +328,110 @@ export function rectifyBimDocument(
       center: transformPt(m.center),
       radius: Math.max(35, Math.round(Number(m.radius) || 55)),
       movable: false,
+      source: m.source || ('extracted' as DataProvenance),
     }));
 
   const rooms = computeAdjacency(
     (rawDoc.base_structure.rooms || [])
       .filter((r) => r && Array.isArray(r.polygon))
-      .map((r, idx) => ({
-        ...r,
-        id: r.id || `r_${String(idx + 1).padStart(2, '0')}`,
-        polygon: r.polygon.filter(isValidPoint).map(transformPt),
-        elevation_mm: Number(r.elevation_mm) || 0,
-        adjacent_room_ids: r.adjacent_room_ids || [],
-      }))
+      .map((r, idx) => {
+        const label = r.original_label || `空间${idx + 1}`;
+        const rawElev = Number(r.elevation_mm);
+        const hasExplicitNonZero = Number.isFinite(rawElev) && rawElev !== 0;
+        const isBalcony = /阳|露台/.test(label);
+        const isBathroom = /卫|浴|厕/.test(label);
+
+        let elevationMm = 0;
+        let elevationSource: DataProvenance = r.elevation_source || 'estimated';
+        if (hasExplicitNonZero) {
+          elevationMm = Math.round(rawElev);
+          elevationSource = r.elevation_source || 'extracted';
+        } else if (r.elevation_source === 'verified' || r.elevation_source === 'extracted') {
+          elevationMm = Number.isFinite(rawElev) ? Math.round(rawElev) : 0;
+          elevationSource = r.elevation_source;
+        } else if (isBalcony) {
+          elevationMm = -30;
+          elevationSource = 'estimated';
+        } else if (isBathroom) {
+          elevationMm = -20;
+          elevationSource = 'estimated';
+        } else {
+          elevationMm = 0;
+          elevationSource = 'estimated';
+        }
+
+        return {
+          ...r,
+          id: r.id || `r_${String(idx + 1).padStart(2, '0')}`,
+          original_label: label,
+          polygon: r.polygon.filter(isValidPoint).map(transformPt),
+          elevation_mm: elevationMm,
+          elevation_source: elevationSource,
+          adjacent_room_ids: r.adjacent_room_ids || [],
+        };
+      })
       .filter((r) => r.polygon.length >= 3)
   );
 
   const computedArea = rooms.reduce((sum, r) => sum + polygonAreaM2(r.polygon), 0);
+
+  // Compute rectified geometry span for real proportional scale_mm_per_px & bitmap registration
+  let rectMaxX = 0;
+  let rectMaxY = 0;
+  for (const w of rectifiedWalls) {
+    rectMaxX = Math.max(rectMaxX, w.start[0], w.end[0]);
+    rectMaxY = Math.max(rectMaxY, w.start[1], w.end[1]);
+  }
+
+  let registration: FloorplanRegistration | undefined = rawDoc.meta?.registration;
+  let computedScaleMmPerPx = Number(rawDoc.meta?.scale_mm_per_px);
+
+  if (registrationInput && registrationInput.imageWidthPx > 0 && registrationInput.imageHeightPx > 0 && rectMaxX > 500) {
+    const { imageWidthPx, imageHeightPx, boundingBoxNorm } = registrationInput;
+    const hasBox =
+      boundingBoxNorm &&
+      boundingBoxNorm.maxX - boundingBoxNorm.minX > 0.15 &&
+      boundingBoxNorm.maxY - boundingBoxNorm.minY > 0.15;
+
+    const inkWpx = hasBox ? imageWidthPx * (boundingBoxNorm!.maxX - boundingBoxNorm!.minX) : imageWidthPx;
+    const inkHpx = hasBox ? imageHeightPx * (boundingBoxNorm!.maxY - boundingBoxNorm!.minY) : imageHeightPx;
+    const scaleX = rectMaxX / Math.max(1, inkWpx);
+    const scaleY = rectMaxY > 500 ? rectMaxY / Math.max(1, inkHpx) : scaleX;
+    // Use geometric mean so bitmap renders proportionally without anisotropic distortion
+    const uniformScale = Math.max(1, Math.min(80, Number(Math.sqrt(scaleX * scaleY).toFixed(4))));
+
+    const offsetXMm = hasBox
+      ? Math.round((rectMaxX - inkWpx * uniformScale) / 2 - boundingBoxNorm!.minX * imageWidthPx * uniformScale)
+      : Math.round((rectMaxX - imageWidthPx * uniformScale) / 2);
+    const offsetYMm = hasBox
+      ? Math.round((rectMaxY - inkHpx * uniformScale) / 2 - boundingBoxNorm!.minY * imageHeightPx * uniformScale)
+      : Math.round((rectMaxY - imageHeightPx * uniformScale) / 2);
+
+    computedScaleMmPerPx = uniformScale;
+    registration = {
+      imageWidthPx,
+      imageHeightPx,
+      scaleMmPerPx: uniformScale,
+      offsetXMm,
+      offsetYMm,
+      sourceType: registrationInput.sourceType || 'cad',
+      autoRectified: Boolean(registrationInput.autoRectified),
+    };
+  } else if (!Number.isFinite(computedScaleMmPerPx) || computedScaleMmPerPx <= 0) {
+    computedScaleMmPerPx = rectMaxX > 500 ? Number((rectMaxX / 1000).toFixed(4)) : 12.45;
+  }
+
+  const rawSlab = Number(rawDoc.meta?.slab_height_mm);
+  const hasExplicitSlab = Number.isFinite(rawSlab) && rawSlab >= 2400 && rawSlab <= 4500;
+  const slabHeightMm = hasExplicitSlab ? Math.round(rawSlab) : DEFAULT_SLAB_HEIGHT_MM;
+  const slabHeightSource: DataProvenance =
+    rawDoc.meta?.slab_height_source || (hasExplicitSlab ? 'extracted' : 'estimated');
+
+  const rawBuildup = Number(rawDoc.meta?.floor_buildup_mm);
+  const hasExplicitBuildup = Number.isFinite(rawBuildup) && rawBuildup >= 20 && rawBuildup <= 200;
+  const floorBuildupMm = hasExplicitBuildup ? Math.round(rawBuildup) : DEFAULT_FLOOR_BUILDUP_MM;
+  const floorBuildupSource: DataProvenance =
+    rawDoc.meta?.floor_buildup_source || (hasExplicitBuildup ? 'extracted' : 'estimated');
 
   return {
     doc: {
@@ -301,7 +439,12 @@ export function rectifyBimDocument(
         ...rawDoc.meta,
         unit: 'mm',
         north_angle_deg: Number(rawDoc.meta?.north_angle_deg) || 0,
-        scale_mm_per_px: Number(rawDoc.meta?.scale_mm_per_px) || 12.45,
+        scale_mm_per_px: computedScaleMmPerPx,
+        slab_height_mm: slabHeightMm,
+        slab_height_source: slabHeightSource,
+        floor_buildup_mm: floorBuildupMm,
+        floor_buildup_source: floorBuildupSource,
+        ...(registration ? { registration } : {}),
         usable_area_m2:
           computedArea > 10 ? Number(computedArea.toFixed(1)) : Number(rawDoc.meta?.usable_area_m2) || 88.7,
       },

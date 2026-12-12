@@ -1,4 +1,5 @@
 import {
+  DEFAULT_SLAB_HEIGHT_MM,
   LUMINAIRE_META,
   type Beam,
   type BimDocument,
@@ -1123,7 +1124,7 @@ export function mapFixedRenderSlots(
   const sourceRooms = buildSourceRooms(doc, proposal);
   if (sourceRooms.length === 0) return [];
 
-  const slabHeightMm = doc.meta.slab_height_mm ?? 2850;
+  const slabHeightMm = doc.meta.slab_height_mm ?? DEFAULT_SLAB_HEIGHT_MM;
   const floorBuildupMm = doc.meta.floor_buildup_mm ?? 50;
   const netHeightMm = Math.max(2200, slabHeightMm - floorBuildupMm);
   const northAngleDeg = doc.meta.north_angle_deg ?? 0;

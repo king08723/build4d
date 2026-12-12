@@ -11,6 +11,10 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DEFAULT_DOOR_HANDLE_DEPTH_MM,
+  DEFAULT_DOOR_TRIM_WIDTH_MM,
+  DEFAULT_FLOOR_BUILDUP_MM,
+  DEFAULT_SLAB_HEIGHT_MM,
   HVAC_VENT_META,
   LUMINAIRE_META,
   MEP_POINT_META,
@@ -20,6 +24,7 @@ import {
   type CeilingZone,
   type CeilingZoneKind,
   type CurtainBox,
+  type DataProvenance,
   type DesignProposal,
   type FurnitureBlock,
   type HvacVent,
@@ -45,6 +50,7 @@ import { CAD_BLOCK_LIBRARY, getBlockDefinition } from '../shared/cadBlocks';
 interface RightInspectorProps {
   isOpen: boolean;
   onClose: () => void;
+  darkCanvas?: boolean;
   document: BimDocument;
   activeProposal: DesignProposal | null;
   selectedEntity: SelectedEntity;
@@ -54,11 +60,18 @@ interface RightInspectorProps {
   onUpdateNewWall: (index: number, wall: NewWall) => void;
   onDeleteNewWall: (index: number) => void;
   onUpdateOpening: (opening: Opening) => void;
+  onDeleteOpening?: (id: string) => void;
   onUpdateNewOpening: (index: number, opening: Opening) => void;
   onDeleteNewOpening: (index: number) => void;
   onUpdateBeam: (beam: Beam) => void;
+  onDeleteBeam?: (id: string) => void;
   onUpdateMep: (node: MepNode) => void;
   onDeleteMep: (id: string) => void;
+  onUpdateRoom?: (
+    roomId: string,
+    patch: { elevation_mm?: number; elevation_source?: DataProvenance; original_label?: string }
+  ) => void;
+  onDeleteRoom?: (roomId: string) => void;
   onUpdateFurniture: (index: number, furn: FurnitureBlock) => void;
   onDeleteFurniture: (index: number) => void;
   onUpdateMepPoint: (index: number, point: ProposalMepPoint) => void;
@@ -93,6 +106,7 @@ const labelCls = 'block text-[11px] text-slate-500 mb-1';
 export const RightInspector: React.FC<RightInspectorProps> = ({
   isOpen,
   onClose,
+  darkCanvas = false,
   document,
   activeProposal,
   selectedEntity,
@@ -102,11 +116,15 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onUpdateNewWall,
   onDeleteNewWall,
   onUpdateOpening,
+  onDeleteOpening,
   onUpdateNewOpening,
   onDeleteNewOpening,
   onUpdateBeam,
+  onDeleteBeam,
   onUpdateMep,
   onDeleteMep,
+  onUpdateRoom,
+  onDeleteRoom,
   onUpdateFurniture,
   onDeleteFurniture,
   onUpdateMepPoint,
@@ -135,12 +153,27 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     blocks: false,
   });
 
-  if (!isOpen) return null;
-
   const toggleSection = (key: string) =>
     setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
 
   const base = document.base_structure;
+
+  const renderProvenanceBadge = (source?: DataProvenance) => {
+    const resolved: DataProvenance = source || 'estimated';
+    const meta =
+      resolved === 'verified'
+        ? { label: '已核实', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
+        : resolved === 'extracted'
+          ? { label: '已抽取', cls: 'bg-sky-50 text-sky-700 border-sky-200' }
+          : { label: '估测默认', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
+    return (
+      <span
+        className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-medium ${meta.cls}`}
+      >
+        {meta.label}
+      </span>
+    );
+  };
 
   const renderLockChip = (isManual: boolean, onToggle: () => void) => (
     <button
@@ -307,79 +340,387 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     );
   };
 
-  const renderOpeningInspector = (op: Opening) => (
-    <div className="space-y-3">
-      <div>
-        <div className="text-[10px] font-mono text-slate-400">
-          {op.id} · {op.wall_id}
+  const renderOpeningInspector = (op: Opening) => {
+    const isDoor = op.type === 'door' || op.type === 'entry_door';
+    const trimWidth = op.trim_width_mm ?? (isDoor ? DEFAULT_DOOR_TRIM_WIDTH_MM : 0);
+    const handleDepth = op.handle_depth_mm ?? (isDoor ? DEFAULT_DOOR_HANDLE_DEPTH_MM : 0);
+    const updateVerified = (patch: Partial<Opening>) =>
+      onUpdateOpening({ ...op, ...patch, source: 'verified' });
+
+    return (
+      <div className="space-y-3">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="text-[10px] font-mono text-slate-400">
+              {op.id} · {op.wall_id}
+            </div>
+            <div className="text-xs font-semibold text-slate-900">门窗洞口</div>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {renderProvenanceBadge(op.source)}
+            {!isBaselineLocked && onDeleteOpening && (
+              <button
+                type="button"
+                onClick={() => onDeleteOpening(op.id)}
+                title="删除门窗洞口"
+                className="w-6 h-6 flex items-center justify-center text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
-        <div className="text-xs font-semibold text-slate-900">门窗洞口</div>
+
+        <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
+          <div>
+            <label className={labelCls}>类型</label>
+            <select
+              value={op.type}
+              onChange={(e) => updateVerified({ type: e.target.value as Opening['type'] })}
+              className={selectCls}
+            >
+              <option value="window">普通窗</option>
+              <option value="bay_window">飘窗 / 落地窗</option>
+              <option value="door">平开门</option>
+              <option value="entry_door">入户门</option>
+              <option value="sliding_door">推拉门</option>
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className={labelCls}>洞宽 (mm)</label>
+              <input
+                type="number"
+                step={50}
+                value={op.width}
+                onChange={(e) => updateVerified({ width: Number(e.target.value) || 600 })}
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>洞高 (mm)</label>
+              <input
+                type="number"
+                step={50}
+                value={op.height}
+                onChange={(e) => updateVerified({ height: Number(e.target.value) || 1500 })}
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>窗台高 LD</label>
+              <input
+                type="number"
+                step={50}
+                value={op.sill_height_ld}
+                onChange={(e) =>
+                  updateVerified({ sill_height_ld: Math.max(0, Number(e.target.value) || 0) })
+                }
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>偏移 (mm)</label>
+              <input
+                type="number"
+                step={50}
+                disabled={isBaselineLocked}
+                value={op.offset_from_start}
+                onChange={(e) =>
+                  updateVerified({
+                    offset_from_start: Math.max(0, Number(e.target.value) || 0),
+                  })
+                }
+                className={inputCls}
+              />
+            </div>
+          </div>
+
+          {isDoor && (
+            <>
+              <div>
+                <label className={labelCls}>开启方向</label>
+                <select
+                  value={op.swing_dir || 'left_in'}
+                  onChange={(e) =>
+                    updateVerified({ swing_dir: e.target.value as Opening['swing_dir'] })
+                  }
+                  className={selectCls}
+                >
+                  <option value="left_in">左内开</option>
+                  <option value="right_in">右内开</option>
+                  <option value="left_out">左外开</option>
+                  <option value="right_out">右外开</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className={labelCls}>门套线宽 (mm)</label>
+                  <input
+                    type="number"
+                    step={5}
+                    min={0}
+                    max={150}
+                    value={trimWidth}
+                    onChange={(e) =>
+                      updateVerified({ trim_width_mm: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>把手突出 (mm)</label>
+                  <input
+                    type="number"
+                    step={5}
+                    min={0}
+                    max={120}
+                    value={handleDepth}
+                    onChange={(e) =>
+                      updateVerified({ handle_depth_mm: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  updateVerified({
+                    trim_width_mm: trimWidth === 0 ? DEFAULT_DOOR_TRIM_WIDTH_MM : 0,
+                  })
+                }
+                className={`w-full h-7 px-2 rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
+                  trimWidth === 0
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {trimWidth === 0 ? '已设为无框隐形门 (套线 0mm)' : '一键切为无框隐形门 (0mm)'}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderBeamInspector = (beam: Beam) => {
+    const beamLen = Math.round(wallLengthMm(beam.start, beam.end));
+    const canEditGeometry = Boolean(beam.is_custom) || !isBaselineLocked;
+    return (
+      <div className="space-y-3">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="text-[10px] font-mono text-slate-400">
+              {beam.id}
+              {beam.is_custom ? ' · 补充梁' : ''}
+            </div>
+            <div className="text-xs font-semibold text-slate-900">结构梁</div>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {renderProvenanceBadge(beam.source)}
+            {canEditGeometry && onDeleteBeam && (
+              <button
+                type="button"
+                onClick={() => onDeleteBeam(beam.id)}
+                title="删除横梁"
+                className="w-6 h-6 flex items-center justify-center text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-slate-500">梁跨长度</span>
+            <span className="font-mono tabular-nums font-medium text-slate-900">{beamLen} mm</span>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className={labelCls}>梁宽 LK (mm)</label>
+              <input
+                type="number"
+                step={10}
+                value={beam.width_lk}
+                onChange={(e) =>
+                  onUpdateBeam({
+                    ...beam,
+                    width_lk: Number(e.target.value) || 200,
+                    source: 'verified',
+                  })
+                }
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>梁高 LG (mm)</label>
+              <input
+                type="number"
+                step={10}
+                value={beam.height_lg}
+                onChange={(e) =>
+                  onUpdateBeam({
+                    ...beam,
+                    height_lg: Number(e.target.value) || 300,
+                    source: 'verified',
+                  })
+                }
+                className={inputCls}
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className={labelCls}>起点 X</label>
+              <input
+                type="number"
+                step={10}
+                disabled={!canEditGeometry}
+                value={beam.start[0]}
+                onChange={(e) =>
+                  onUpdateBeam({
+                    ...beam,
+                    start: [Number(e.target.value) || 0, beam.start[1]],
+                    source: 'verified',
+                  })
+                }
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>起点 Y</label>
+              <input
+                type="number"
+                step={10}
+                disabled={!canEditGeometry}
+                value={beam.start[1]}
+                onChange={(e) =>
+                  onUpdateBeam({
+                    ...beam,
+                    start: [beam.start[0], Number(e.target.value) || 0],
+                    source: 'verified',
+                  })
+                }
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>终点 X</label>
+              <input
+                type="number"
+                step={10}
+                disabled={!canEditGeometry}
+                value={beam.end[0]}
+                onChange={(e) =>
+                  onUpdateBeam({
+                    ...beam,
+                    end: [Number(e.target.value) || 0, beam.end[1]],
+                    source: 'verified',
+                  })
+                }
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>终点 Y</label>
+              <input
+                type="number"
+                step={10}
+                disabled={!canEditGeometry}
+                value={beam.end[1]}
+                onChange={(e) =>
+                  onUpdateBeam({
+                    ...beam,
+                    end: [beam.end[0], Number(e.target.value) || 0],
+                    source: 'verified',
+                  })
+                }
+                className={inputCls}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderMepInspector = (node: MepNode) => (
+    <div className="space-y-3">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <div className="text-[10px] font-mono text-slate-400">{node.id}</div>
+          <div className="text-xs font-semibold text-slate-900">原始管井 / 隐蔽节点</div>
+        </div>
+        <div className="flex items-center gap-1.5">
+          {renderProvenanceBadge(node.source)}
+          <button
+            type="button"
+            onClick={() => onDeleteMep(node.id)}
+            title="删除管井节点"
+            className="w-6 h-6 flex items-center justify-center text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
         <div>
-          <label className={labelCls}>类型</label>
+          <label className={labelCls}>节点类型</label>
           <select
-            disabled={isBaselineLocked}
-            value={op.type}
-            onChange={(e) => onUpdateOpening({ ...op, type: e.target.value as Opening['type'] })}
+            value={node.type}
+            onChange={(e) =>
+              onUpdateMep({
+                ...node,
+                type: e.target.value as MepNode['type'],
+                source: 'verified',
+              })
+            }
             className={selectCls}
           >
-            <option value="window">普通窗</option>
-            <option value="bay_window">飘窗 / 落地窗</option>
-            <option value="door">平开门</option>
-            <option value="entry_door">入户门</option>
-            <option value="sliding_door">推拉门</option>
+            <option value="sewage_stack">排污立管</option>
+            <option value="flue">公共烟道</option>
+            <option value="water_riser">给水立管</option>
+            <option value="floor_drain">地漏排水</option>
+            <option value="ac_hole">外墙空调孔</option>
+            <option value="gas_meter">燃气表 / 燃气立管</option>
+            <option value="main_water_valve">入户总水阀</option>
           </select>
         </div>
 
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className={labelCls}>洞宽 (mm)</label>
+            <label className={labelCls}>中心 X (mm)</label>
             <input
               type="number"
-              step={50}
-              disabled={isBaselineLocked}
-              value={op.width}
-              onChange={(e) => onUpdateOpening({ ...op, width: Number(e.target.value) || 600 })}
-              className={inputCls}
-            />
-          </div>
-          <div>
-            <label className={labelCls}>洞高 (mm)</label>
-            <input
-              type="number"
-              step={50}
-              disabled={isBaselineLocked}
-              value={op.height}
-              onChange={(e) => onUpdateOpening({ ...op, height: Number(e.target.value) || 1500 })}
-              className={inputCls}
-            />
-          </div>
-          <div>
-            <label className={labelCls}>窗台高 LD</label>
-            <input
-              type="number"
-              step={50}
-              disabled={isBaselineLocked}
-              value={op.sill_height_ld}
+              step={10}
+              value={node.center[0]}
               onChange={(e) =>
-                onUpdateOpening({ ...op, sill_height_ld: Math.max(0, Number(e.target.value) || 0) })
+                onUpdateMep({
+                  ...node,
+                  center: [Number(e.target.value) || 0, node.center[1]],
+                  source: 'verified',
+                })
               }
               className={inputCls}
             />
           </div>
           <div>
-            <label className={labelCls}>偏移 (mm)</label>
+            <label className={labelCls}>中心 Y (mm)</label>
             <input
               type="number"
-              step={50}
-              disabled={isBaselineLocked}
-              value={op.offset_from_start}
+              step={10}
+              value={node.center[1]}
               onChange={(e) =>
-                onUpdateOpening({
-                  ...op,
-                  offset_from_start: Math.max(0, Number(e.target.value) || 0),
+                onUpdateMep({
+                  ...node,
+                  center: [node.center[0], Number(e.target.value) || 0],
+                  source: 'verified',
                 })
               }
               className={inputCls}
@@ -387,127 +728,170 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           </div>
         </div>
 
-        {(op.type === 'door' || op.type === 'entry_door') && (
-          <div>
-            <label className={labelCls}>开启方向</label>
-            <select
-              disabled={isBaselineLocked}
-              value={op.swing_dir || 'left_in'}
-              onChange={(e) =>
-                onUpdateOpening({ ...op, swing_dir: e.target.value as Opening['swing_dir'] })
-              }
-              className={selectCls}
-            >
-              <option value="left_in">左内开</option>
-              <option value="right_in">右内开</option>
-              <option value="left_out">左外开</option>
-              <option value="right_out">右外开</option>
-            </select>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-
-  const renderBeamInspector = (beam: Beam) => (
-    <div className="space-y-3">
-      <div>
-        <div className="text-[10px] font-mono text-slate-400">{beam.id}</div>
-        <div className="text-xs font-semibold text-slate-900">结构梁</div>
-      </div>
-      <div className="grid grid-cols-2 gap-2 border-t border-slate-200/80 pt-2.5">
-        <div>
-          <label className={labelCls}>梁宽 LK</label>
-          <input
-            type="number"
-            step={10}
-            disabled={isBaselineLocked}
-            value={beam.width_lk}
-            onChange={(e) => onUpdateBeam({ ...beam, width_lk: Number(e.target.value) || 200 })}
-            className={inputCls}
-          />
-        </div>
-        <div>
-          <label className={labelCls}>梁高 LG</label>
-          <input
-            type="number"
-            step={10}
-            disabled={isBaselineLocked}
-            value={beam.height_lg}
-            onChange={(e) => onUpdateBeam({ ...beam, height_lg: Number(e.target.value) || 300 })}
-            className={inputCls}
-          />
-        </div>
-      </div>
-    </div>
-  );
-
-  const renderMepInspector = (node: MepNode) => (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between">
-        <div>
-          <div className="text-[10px] font-mono text-slate-400">{node.id}</div>
-          <div className="text-xs font-semibold text-slate-900">管井 / 烟道</div>
-        </div>
-        {!isBaselineLocked && (
-          <button
-            type="button"
-            onClick={() => onDeleteMep(node.id)}
-            title="删除管井"
-            className="w-6 h-6 flex items-center justify-center text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
-        )}
-      </div>
-
-      <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
-        <div>
-          <label className={labelCls}>节点类型</label>
-          <select
-            disabled={isBaselineLocked}
-            value={node.type}
-            onChange={(e) => onUpdateMep({ ...node, type: e.target.value as MepNode['type'] })}
-            className={selectCls}
-          >
-            <option value="sewage_stack">排污立管</option>
-            <option value="flue">公共烟道</option>
-            <option value="water_riser">给水立管</option>
-            <option value="floor_drain">地漏排水</option>
-          </select>
-        </div>
-
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className={labelCls}>中心 X</label>
+            <label className={labelCls}>
+              {node.type === 'flue' ? '半宽尺寸 (mm)' : '半径 (mm)'}
+            </label>
             <input
               type="number"
               step={10}
-              disabled={isBaselineLocked}
-              value={node.center[0]}
+              min={20}
+              max={600}
+              value={node.radius}
               onChange={(e) =>
-                onUpdateMep({ ...node, center: [Number(e.target.value) || 0, node.center[1]] })
+                onUpdateMep({
+                  ...node,
+                  radius: Math.max(20, Math.min(600, Number(e.target.value) || 55)),
+                  source: 'verified',
+                })
               }
               className={inputCls}
             />
           </div>
           <div>
-            <label className={labelCls}>中心 Y</label>
-            <input
-              type="number"
-              step={10}
-              disabled={isBaselineLocked}
-              value={node.center[1]}
-              onChange={(e) =>
-                onUpdateMep({ ...node, center: [node.center[0], Number(e.target.value) || 0] })
-              }
-              className={inputCls}
-            />
+            <label className={labelCls}>移位属性</label>
+            <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 rounded-md">
+              <button
+                type="button"
+                onClick={() => onUpdateMep({ ...node, movable: false, source: 'verified' })}
+                className={`py-1 text-[10px] font-medium rounded transition-colors cursor-pointer ${
+                  !node.movable ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                固定
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateMep({ ...node, movable: true, source: 'verified' })}
+                className={`py-1 text-[10px] font-medium rounded transition-colors cursor-pointer ${
+                  node.movable ? 'bg-blue-600 text-white' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                可移
+              </button>
+            </div>
           </div>
         </div>
       </div>
     </div>
   );
+
+  const renderRoomInspector = (roomId: string) => {
+    const baseRoom = base.rooms.find((r) => r.id === roomId);
+    const postRoom = activeProposal?.post_rooms?.find((r) => r.id === roomId);
+    const linkedBaseRoom =
+      baseRoom ||
+      (postRoom?.base_room_ids?.length
+        ? base.rooms.find((r) => r.id === postRoom.base_room_ids![0])
+        : undefined);
+    const label = baseRoom?.original_label || postRoom?.label || roomId;
+    const elev = postRoom ? postRoom.elevation_mm : baseRoom?.elevation_mm ?? 0;
+    const areaM2 = postRoom
+      ? postRoom.area_m2
+      : baseRoom
+        ? polygonAreaM2(baseRoom.polygon)
+        : 0;
+    const source = postRoom?.elevation_source ?? linkedBaseRoom?.elevation_source;
+
+    return (
+      <div className="space-y-3">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="text-[10px] font-mono text-slate-400">{roomId}</div>
+            <div className="text-xs font-semibold text-slate-900">{label} · 空间属性</div>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {renderProvenanceBadge(source)}
+            {baseRoom && !isBaselineLocked && onDeleteRoom && (
+              <button
+                type="button"
+                onClick={() => onDeleteRoom(roomId)}
+                title="删除房间"
+                className="w-6 h-6 flex items-center justify-center text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
+          <div>
+            <label className={labelCls}>房间名称</label>
+            <input
+              type="text"
+              value={label}
+              onChange={(e) =>
+                onUpdateRoom?.(roomId, {
+                  original_label: e.target.value,
+                })
+              }
+              placeholder="例如：主卧 / 客厅 / 书房"
+              className={textInputCls}
+            />
+          </div>
+
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-slate-500">套内面积</span>
+            <span className="font-mono tabular-nums font-medium text-slate-900">
+              {areaM2.toFixed(2)} m²
+            </span>
+          </div>
+
+          {baseRoom && !isBaselineLocked && (
+            <div className="rounded-md bg-slate-50 border border-slate-200/80 px-2 py-1.5 text-[10px] text-slate-600 leading-relaxed">
+              轮廓顶点：<span className="font-mono font-semibold text-slate-800">{baseRoom.polygon.length}</span> 个。画布可直接拖动顶点、点击边中点 <span className="font-mono font-semibold">+</span> 加点、双击或右键顶点删点。
+            </div>
+          )}
+
+          <div>
+            <label className={labelCls}>地面相对标高 elevation_mm (mm)</label>
+            <input
+              type="number"
+              step={5}
+              min={-500}
+              max={500}
+              value={elev}
+              onChange={(e) => {
+                const nextVal = Number(e.target.value);
+                if (!Number.isFinite(nextVal)) return;
+                onUpdateRoom?.(roomId, {
+                  elevation_mm: Math.round(nextVal),
+                  elevation_source: 'verified',
+                });
+              }}
+              className={inputCls}
+            />
+            <div className="mt-1.5 grid grid-cols-4 gap-1">
+              {[-40, -20, 0, 120].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() =>
+                    onUpdateRoom?.(roomId, {
+                      elevation_mm: preset,
+                      elevation_source: 'verified',
+                    })
+                  }
+                  className={`py-1 text-[10px] font-mono rounded border cursor-pointer ${
+                    elev === preset
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {preset > 0 ? `+${preset}` : preset}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1.5 text-[10px] text-slate-500 leading-relaxed">
+              负值表示下沉（如卫生间 -20、阳台 -40），正值表示抬高地台。修改后自动升级为已核实并同步 3D 地面与铺贴。
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   const renderFurnitureInspector = (furn: FurnitureBlock, index: number) => {
     const def = getBlockDefinition(furn.block_name);
@@ -927,100 +1311,169 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     );
   };
 
-  const renderNewOpeningInspector = (op: Opening, index: number) => (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <div>
-          <div className="text-[10px] font-mono text-slate-400">
-            {op.id} · {op.wall_id}
-          </div>
-          <div className="text-xs font-semibold text-slate-900">新开门洞</div>
-        </div>
-        <button
-          type="button"
-          onClick={() => onDeleteNewOpening(index)}
-          title="删除门洞"
-          className="w-6 h-6 flex items-center justify-center text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-        </button>
-      </div>
+  const renderNewOpeningInspector = (op: Opening, index: number) => {
+    const isSwingDoor = op.type === 'door' || op.type === 'entry_door';
+    const trimWidth = op.trim_width_mm ?? (isSwingDoor ? DEFAULT_DOOR_TRIM_WIDTH_MM : 0);
+    const handleDepth = op.handle_depth_mm ?? (isSwingDoor ? DEFAULT_DOOR_HANDLE_DEPTH_MM : 0);
+    const updateVerified = (patch: Partial<Opening>) =>
+      onUpdateNewOpening(index, { ...op, ...patch, source: 'verified' });
 
-      <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
-        <div>
-          <label className={labelCls}>类型</label>
-          <select
-            value={op.type}
-            onChange={(e) => {
-              const nextType = e.target.value as Opening['type'];
-              onUpdateNewOpening(index, {
-                ...op,
-                type: nextType,
-                width: nextType === 'sliding_door' ? Math.max(1200, op.width) : Math.min(1000, op.width),
-                swing_dir: nextType === 'door' ? op.swing_dir || 'left_in' : null,
-              });
-            }}
-            className={selectCls}
-          >
-            <option value="door">平开门</option>
-            <option value="sliding_door">推拉门</option>
-          </select>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2">
+    return (
+      <div className="space-y-3">
+        <div className="flex items-start justify-between gap-2">
           <div>
-            <label className={labelCls}>门宽 (mm)</label>
-            <input
-              type="number"
-              step={50}
-              value={op.width}
-              onChange={(e) =>
-                onUpdateNewOpening(index, { ...op, width: Math.max(600, Number(e.target.value) || 850) })
-              }
-              className={inputCls}
-            />
+            <div className="text-[10px] font-mono text-slate-400">
+              {op.id} · {op.wall_id}
+            </div>
+            <div className="text-xs font-semibold text-slate-900">新开门洞</div>
           </div>
-          <div>
-            <label className={labelCls}>偏移 (mm)</label>
-            <input
-              type="number"
-              step={50}
-              value={op.offset_from_start}
-              onChange={(e) =>
-                onUpdateNewOpening(index, {
-                  ...op,
-                  offset_from_start: Math.max(0, Number(e.target.value) || 0),
-                })
-              }
-              className={inputCls}
-            />
+          <div className="flex items-center gap-1.5">
+            {renderProvenanceBadge(op.source)}
+            <button
+              type="button"
+              onClick={() => onDeleteNewOpening(index)}
+              title="删除门洞"
+              className="w-6 h-6 flex items-center justify-center text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
 
-        {op.type === 'door' && (
+        <div className="space-y-2.5 border-t border-slate-200/80 pt-2.5">
           <div>
-            <label className={labelCls}>开启方向</label>
+            <label className={labelCls}>类型</label>
             <select
-              value={op.swing_dir || 'left_in'}
-              onChange={(e) =>
-                onUpdateNewOpening(index, { ...op, swing_dir: e.target.value as Opening['swing_dir'] })
-              }
+              value={op.type}
+              onChange={(e) => {
+                const nextType = e.target.value as Opening['type'];
+                updateVerified({
+                  type: nextType,
+                  width: nextType === 'sliding_door' ? Math.max(1200, op.width) : Math.min(1000, op.width),
+                  swing_dir: nextType === 'door' ? op.swing_dir || 'left_in' : null,
+                });
+              }}
               className={selectCls}
             >
-              <option value="left_in">左内开</option>
-              <option value="right_in">右内开</option>
-              <option value="left_out">左外开</option>
-              <option value="right_out">右外开</option>
+              <option value="door">平开门</option>
+              <option value="sliding_door">推拉门</option>
             </select>
           </div>
-        )}
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className={labelCls}>门宽 (mm)</label>
+              <input
+                type="number"
+                step={50}
+                value={op.width}
+                onChange={(e) =>
+                  updateVerified({ width: Math.max(600, Number(e.target.value) || 850) })
+                }
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>门高 (mm)</label>
+              <input
+                type="number"
+                step={50}
+                value={op.height}
+                onChange={(e) =>
+                  updateVerified({ height: Math.max(1800, Number(e.target.value) || 2100) })
+                }
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>偏移 (mm)</label>
+              <input
+                type="number"
+                step={50}
+                value={op.offset_from_start}
+                onChange={(e) =>
+                  updateVerified({ offset_from_start: Math.max(0, Number(e.target.value) || 0) })
+                }
+                className={inputCls}
+              />
+            </div>
+          </div>
+
+          {isSwingDoor && (
+            <>
+              <div>
+                <label className={labelCls}>开启方向</label>
+                <select
+                  value={op.swing_dir || 'left_in'}
+                  onChange={(e) =>
+                    updateVerified({ swing_dir: e.target.value as Opening['swing_dir'] })
+                  }
+                  className={selectCls}
+                >
+                  <option value="left_in">左内开</option>
+                  <option value="right_in">右内开</option>
+                  <option value="left_out">左外开</option>
+                  <option value="right_out">右外开</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className={labelCls}>门套线宽 (mm)</label>
+                  <input
+                    type="number"
+                    step={5}
+                    min={0}
+                    max={150}
+                    value={trimWidth}
+                    onChange={(e) =>
+                      updateVerified({ trim_width_mm: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>把手突出 (mm)</label>
+                  <input
+                    type="number"
+                    step={5}
+                    min={0}
+                    max={120}
+                    value={handleDepth}
+                    onChange={(e) =>
+                      updateVerified({ handle_depth_mm: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  updateVerified({
+                    trim_width_mm: trimWidth === 0 ? DEFAULT_DOOR_TRIM_WIDTH_MM : 0,
+                  })
+                }
+                className={`w-full h-7 px-2 rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
+                  trimWidth === 0
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {trimWidth === 0 ? '已设为无框隐形门 (套线 0mm)' : '一键切为无框隐形门 (0mm)'}
+              </button>
+            </>
+          )}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const renderCeilingZoneInspector = (zone: CeilingZone, index: number) => {
     const netRawHeight =
-      (document.meta.slab_height_mm ?? 2850) - (document.meta.floor_buildup_mm ?? 50);
+      (document.meta.slab_height_mm ?? DEFAULT_SLAB_HEIGHT_MM) -
+      (document.meta.floor_buildup_mm ?? DEFAULT_FLOOR_BUILDUP_MM);
     return (
       <div className="space-y-3">
         <div className="flex items-center justify-between gap-2">
@@ -1873,6 +2326,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   } else if (selectedEntity?.kind === 'mep') {
     const m = base.mep_nodes.find((x) => x.id === selectedEntity.id);
     if (m) inspectorBody = renderMepInspector(m);
+  } else if (selectedEntity?.kind === 'room') {
+    inspectorBody = renderRoomInspector(selectedEntity.id);
   } else if (selectedEntity?.kind === 'furniture' && activeProposal) {
     const f = activeProposal.furniture_blocks[selectedEntity.index];
     if (f) inspectorBody = renderFurnitureInspector(f, selectedEntity.index);
@@ -1902,11 +2357,33 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   return (
     <aside
       data-right-inspector="true"
-      className="absolute right-3 top-14 bottom-14 z-20 w-[268px] bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-lg shadow-md flex flex-col overflow-hidden"
+      aria-hidden={!isOpen}
+      inert={!isOpen}
+      className={`absolute right-3 top-14 bottom-14 z-20 w-[268px] backdrop-blur-md rounded-lg flex flex-col overflow-hidden transition-[opacity,transform] duration-200 ease-out ${
+        isOpen
+          ? 'opacity-100 translate-x-0 pointer-events-auto'
+          : 'opacity-0 translate-x-3 pointer-events-none'
+      } ${
+        darkCanvas
+          ? 'bg-[#1A1916]/94 border border-white/12 shadow-2xl ring-1 ring-white/5'
+          : 'bg-white/95 border border-slate-200/90 shadow-md'
+      }`}
     >
       {/* Drawer Header */}
-      <div className="h-9 px-3 border-b border-slate-200/80 flex items-center justify-between shrink-0">
-        <span className="text-xs font-semibold text-slate-900">
+      <div
+        className={`h-9 px-3 border-b flex items-center justify-between shrink-0 ${
+          darkCanvas ? 'border-white/10' : 'border-slate-200/80'
+        }`}
+      >
+        <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+          {inspectorBody && (
+            <span
+              aria-hidden="true"
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                darkCanvas ? 'bg-[#58A4BC]' : 'bg-[#1E4D5C]'
+              }`}
+            />
+          )}
           {inspectorBody ? '对象属性' : '工程属性'}
         </span>
         <button
@@ -1982,32 +2459,46 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>层高 (mm)</label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] text-slate-500">层高 (mm)</label>
+                        {renderProvenanceBadge(document.meta.slab_height_source)}
+                      </div>
                       <input
                         type="number"
                         step={50}
                         min={2400}
                         max={3800}
-                        value={document.meta.slab_height_mm ?? 2850}
+                        value={document.meta.slab_height_mm ?? DEFAULT_SLAB_HEIGHT_MM}
                         onChange={(e) =>
                           onUpdateMeta({
-                            slab_height_mm: Math.max(2400, Number(e.target.value) || 2850),
+                            slab_height_mm: Math.max(
+                              2400,
+                              Number(e.target.value) || DEFAULT_SLAB_HEIGHT_MM
+                            ),
+                            slab_height_source: 'verified',
                           })
                         }
                         className={inputCls}
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>找平 (mm)</label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] text-slate-500">找平 (mm)</label>
+                        {renderProvenanceBadge(document.meta.floor_buildup_source)}
+                      </div>
                       <input
                         type="number"
                         step={10}
                         min={20}
                         max={150}
-                        value={document.meta.floor_buildup_mm ?? 50}
+                        value={document.meta.floor_buildup_mm ?? DEFAULT_FLOOR_BUILDUP_MM}
                         onChange={(e) =>
                           onUpdateMeta({
-                            floor_buildup_mm: Math.max(20, Number(e.target.value) || 50),
+                            floor_buildup_mm: Math.max(
+                              20,
+                              Number(e.target.value) || DEFAULT_FLOOR_BUILDUP_MM
+                            ),
+                            floor_buildup_source: 'verified',
                           })
                         }
                         className={inputCls}
@@ -2042,26 +2533,36 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 <div className="divide-y divide-slate-100 border border-slate-200/80 rounded-md overflow-hidden text-[11px]">
                   {activeProposal?.post_rooms?.length
                     ? activeProposal.post_rooms.map((room) => (
-                        <div
+                        <button
                           key={room.id}
-                          className="px-2.5 py-1.5 flex items-center justify-between bg-white"
+                          type="button"
+                          onClick={() => onQuickSelectEntity?.({ kind: 'room', id: room.id })}
+                          className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 bg-white hover:bg-blue-50/50 text-left transition-colors cursor-pointer"
                         >
                           <span className="text-slate-700 truncate">{room.label}</span>
                           <span className="font-mono tabular-nums text-slate-500 shrink-0">
+                            {room.elevation_mm !== 0
+                              ? `${room.elevation_mm > 0 ? '+' : ''}${room.elevation_mm}mm · `
+                              : ''}
                             {room.area_m2.toFixed(1)} m²
                           </span>
-                        </div>
+                        </button>
                       ))
                     : base.rooms.map((room) => (
-                        <div
+                        <button
                           key={room.id}
-                          className="px-2.5 py-1.5 flex items-center justify-between bg-white"
+                          type="button"
+                          onClick={() => onQuickSelectEntity?.({ kind: 'room', id: room.id })}
+                          className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 bg-white hover:bg-blue-50/50 text-left transition-colors cursor-pointer"
                         >
                           <span className="text-slate-700 truncate">{room.original_label}</span>
                           <span className="font-mono tabular-nums text-slate-500 shrink-0">
+                            {room.elevation_mm !== 0
+                              ? `${room.elevation_mm > 0 ? '+' : ''}${room.elevation_mm}mm · `
+                              : ''}
                             {polygonAreaM2(room.polygon).toFixed(1)} m²
                           </span>
-                        </div>
+                        </button>
                       ))}
                 </div>
               )}

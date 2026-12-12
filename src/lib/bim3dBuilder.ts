@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  DEFAULT_SLAB_HEIGHT_MM,
   MEP_POINT_META,
   type Beam,
   type BimDocument,
@@ -13,6 +14,11 @@ import {
 import { getBlockDefinition } from '../shared/cadBlocks';
 import { getBlock3DSpec, type Block3DPartRole } from './bim3dCatalog';
 import { pointInPolygon2D } from './roomTopology';
+import {
+  type Interval1D,
+  getDemolishedIntervalsForWall,
+  subtractIntervals1D,
+} from './wallGeometry';
 
 export type MaterialPreset3D = 'clay' | 'semantic' | 'xray';
 
@@ -182,29 +188,8 @@ const XRAY_STYLES: Record<MaterialRole, PresetStyle> = {
   mep_plumb: { color: 0x0284c7, opacity: 0.98 },
 };
 
-interface Interval1D {
-  start: number;
-  end: number;
-}
-
 function subtractIntervals(baseEnd: number, cuts: Interval1D[]): Interval1D[] {
-  let intervals: Interval1D[] = [{ start: 0, end: baseEnd }];
-  for (const cut of cuts) {
-    const c0 = Math.max(0, Math.min(baseEnd, cut.start));
-    const c1 = Math.max(0, Math.min(baseEnd, cut.end));
-    if (c1 - c0 < 5) continue;
-    const next: Interval1D[] = [];
-    for (const seg of intervals) {
-      if (c1 <= seg.start || c0 >= seg.end) {
-        next.push(seg);
-      } else {
-        if (c0 > seg.start + 5) next.push({ start: seg.start, end: c0 });
-        if (c1 < seg.end - 5) next.push({ start: c1, end: seg.end });
-      }
-    }
-    intervals = next;
-  }
-  return intervals;
+  return subtractIntervals1D(baseEnd, cuts, 5);
 }
 
 function isSameEntity(a: SelectedEntity | undefined, b: SelectedEntity | undefined): boolean {
@@ -291,7 +276,7 @@ export function buildBim3dScene(
   clashes: SpatialClash3D[],
   options: Bim3dBuildOptions
 ): Bim3dBuildResult {
-  const slabHeightMm = doc.meta.slab_height_mm ?? 2850;
+  const slabHeightMm = doc.meta.slab_height_mm ?? DEFAULT_SLAB_HEIGHT_MM;
   const floorBuildupMm = doc.meta.floor_buildup_mm ?? 50;
   const netHeightMm = Math.max(2200, slabHeightMm - floorBuildupMm);
   const netHeightM = netHeightMm * MM_TO_M;
@@ -547,14 +532,14 @@ export function buildBim3dScene(
     layerGroups.openings.add(group);
   };
 
-  // 1. Floor slabs (rooms)
+  // 1. Floor slabs (rooms) — preserve real/verified room elevation_mm instead of hardcoding -20/0
   const roomsForFloor =
     options.mode === 'proposal' && proposal?.post_rooms?.length
       ? proposal.post_rooms.map((r) => ({
           id: r.id,
           label: r.label,
           polygon: r.polygon,
-          elevation_mm: r.is_wet_zone ? -20 : 0,
+          elevation_mm: Number.isFinite(r.elevation_mm) ? r.elevation_mm : r.is_wet_zone ? -20 : 0,
           isWet: r.is_wet_zone,
         }))
       : doc.base_structure.rooms.map((r) => {
@@ -563,11 +548,14 @@ export function buildBim3dScene(
             r.original_label.includes('卫') ||
             r.original_label.includes('厨') ||
             r.original_label.includes('阳');
+          const hasExplicitElev =
+            Number.isFinite(r.elevation_mm) &&
+            (r.elevation_mm !== 0 || r.elevation_source === 'verified' || r.elevation_source === 'extracted');
           return {
             id: r.id,
             label: r.original_label,
             polygon: r.polygon,
-            elevation_mm: isWet ? -20 : 0,
+            elevation_mm: hasExplicitElev ? r.elevation_mm : isWet ? -20 : 0,
             isWet,
           };
         });
@@ -725,20 +713,14 @@ export function buildBim3dScene(
     }
   }
 
-  // 2. Base walls & openings (with demolition subtraction in proposal mode)
+  // 2. Base walls & openings (with demolition subtraction via wallGeometry SSOT in proposal mode)
   const demolishedMap = new Map<string, Interval1D[]>();
   if (options.mode === 'proposal' && proposal) {
-    for (const demo of proposal.demolished_walls) {
-      const w = doc.base_structure.walls.find((item) => item.id === demo.wall_id);
-      if (!w) continue;
-      const len = wallLengthMm(w.start, w.end) || 1;
-      const ux = (w.end[0] - w.start[0]) / len;
-      const uy = (w.end[1] - w.start[1]) / len;
-      const p0 = (demo.segment[0][0] - w.start[0]) * ux + (demo.segment[0][1] - w.start[1]) * uy;
-      const p1 = (demo.segment[1][0] - w.start[0]) * ux + (demo.segment[1][1] - w.start[1]) * uy;
-      const list = demolishedMap.get(w.id) || [];
-      list.push({ start: Math.min(p0, p1), end: Math.max(p0, p1) });
-      demolishedMap.set(w.id, list);
+    for (const w of doc.base_structure.walls) {
+      const cuts = getDemolishedIntervalsForWall(w, proposal.demolished_walls);
+      if (cuts.length > 0) {
+        demolishedMap.set(w.id, cuts);
+      }
     }
   }
 
@@ -1351,13 +1333,17 @@ export function buildBim3dScene(
   }
 
   // 8. 3D Clash bounding boxes (kept in overlayGroup, excluded from exports)
+  // Tri-color policy: ONLY render 3D translucent boxes for Red & Yellow issues.
+  // Blue site-checklist items are strictly list-only so the 3D white-model viewport stays clean.
   for (const clash of clashes) {
+    if (clash.triColorSeverity === 'blue') continue;
     const [minX, minY, minZ, maxX, maxY, maxZ] = clash.boundsMm;
     const wM = Math.max(0.14, (maxX - minX) * MM_TO_M);
     const dM = Math.max(0.14, (maxY - minY) * MM_TO_M);
     const hM = Math.max(0.14, (maxZ - minZ) * MM_TO_M);
     const isHighlighted = options.highlightedClashId === clash.id;
-    const color = clash.severity === 'fail' ? 0xdc2626 : 0xd97706;
+    const isRed = clash.triColorSeverity ? clash.triColorSeverity === 'red' : clash.severity === 'fail';
+    const color = isRed ? 0xc84b31 : 0xc57b27;
 
     const geo = new THREE.BoxGeometry(wM, hM, dM);
     const mat = new THREE.MeshBasicMaterial({

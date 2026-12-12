@@ -15,6 +15,11 @@ import {
 } from '../shared/bimSchema';
 import { CAD_BLOCK_LIBRARY, getBlockDefinition } from '../shared/cadBlocks';
 import { enrichProposalWithConstructionPlans } from './constructionSync';
+import {
+  getActiveWallSegments,
+  getDemolishedWallSegments,
+  isOpeningDemolished,
+} from './wallGeometry';
 
 /**
  * Industrial-Grade AutoCAD DXF (AC1009 / R12 universal ASCII) Exporter.
@@ -481,7 +486,8 @@ export function exportBimToDxf(
   const sheetStride = maxX + sheetGap;
   const wallMap = new Map<string, Wall>();
   for (const wall of base.walls) wallMap.set(wall.id, wall);
-  const demolishedWallIds = new Set((proposal?.demolished_walls || []).map((d) => d.wall_id));
+  const activeBaseWallSegments = getActiveWallSegments(base, proposal, { includeNewWalls: false });
+  const demolishedWallSpans = getDemolishedWallSegments(base, proposal);
 
   const drawWallEntity = (
     start: Point2D,
@@ -701,32 +707,44 @@ export function exportBimToDxf(
       dxf.insert('05_BEAM_MEP', blk, c[0], c[1], 1, 1, 0);
     }
 
-    // Base Walls
-    for (const wall of base.walls) {
-      const isDemolished = demolishedWallIds.has(wall.id);
-      if (wall.is_load_bearing) {
-        drawWallEntity(wall.start, wall.end, wall.thickness, '01_WALL_LOAD', 'SOLID', offsetX);
-      } else if (sheetKey === 'original') {
-        drawWallEntity(wall.start, wall.end, wall.thickness, '02_WALL_ORIG', 'NONE', offsetX);
-      } else if (sheetKey === 'demolition') {
-        if (isDemolished) {
-          drawWallEntity(wall.start, wall.end, wall.thickness, '03_WALL_DEMO', 'NONE', offsetX);
-          const mid = toCad(
-            [(wall.start[0] + wall.end[0]) / 2, (wall.start[1] + wall.end[1]) / 2],
-            offsetX
-          );
-          dxf.text(
-            '03_WALL_DEMO',
-            mid[0] - 240,
-            mid[1] + 140,
-            125,
-            `DEMO L=${Math.round(wallLengthMm(wall.start, wall.end))}`
-          );
+    // Base Walls (partial-wall demolition aware via wallGeometry SSOT)
+    if (sheetKey === 'original') {
+      for (const wall of base.walls) {
+        if (wall.is_load_bearing) {
+          drawWallEntity(wall.start, wall.end, wall.thickness, '01_WALL_LOAD', 'SOLID', offsetX);
         } else {
           drawWallEntity(wall.start, wall.end, wall.thickness, '02_WALL_ORIG', 'NONE', offsetX);
         }
-      } else if (!isDemolished) {
-        drawWallEntity(wall.start, wall.end, wall.thickness, '02_WALL_ORIG', 'NONE', offsetX);
+      }
+    } else if (sheetKey === 'demolition') {
+      for (const seg of activeBaseWallSegments) {
+        if (seg.is_load_bearing) {
+          drawWallEntity(seg.start, seg.end, seg.thickness, '01_WALL_LOAD', 'SOLID', offsetX);
+        } else {
+          drawWallEntity(seg.start, seg.end, seg.thickness, '02_WALL_ORIG', 'NONE', offsetX);
+        }
+      }
+      for (const span of demolishedWallSpans) {
+        drawWallEntity(span.start, span.end, span.thickness, '03_WALL_DEMO', 'NONE', offsetX);
+        const mid = toCad(
+          [(span.start[0] + span.end[0]) / 2, (span.start[1] + span.end[1]) / 2],
+          offsetX
+        );
+        dxf.text(
+          '03_WALL_DEMO',
+          mid[0] - 240,
+          mid[1] + 140,
+          125,
+          `DEMO L=${Math.round(span.lengthMm)}`
+        );
+      }
+    } else {
+      for (const seg of activeBaseWallSegments) {
+        if (seg.is_load_bearing) {
+          drawWallEntity(seg.start, seg.end, seg.thickness, '01_WALL_LOAD', 'SOLID', offsetX);
+        } else {
+          drawWallEntity(seg.start, seg.end, seg.thickness, '02_WALL_ORIG', 'NONE', offsetX);
+        }
       }
     }
 
@@ -744,11 +762,12 @@ export function exportBimToDxf(
       }
     }
 
-    // Base & Proposal Openings
+    // Base & Proposal Openings (partial-wall demolition aware)
     for (const op of base.openings) {
-      if (sheetKey !== 'original' && demolishedWallIds.has(op.wall_id)) continue;
       const wall = wallMap.get(op.wall_id);
-      if (wall) drawOpeningInsert(op, wall, offsetX);
+      if (!wall) continue;
+      if (sheetKey !== 'original' && isOpeningDemolished(op, wall, proposal)) continue;
+      drawOpeningInsert(op, wall, offsetX);
     }
 
     if (isPostSheet && proposal?.new_openings?.length) {
@@ -765,9 +784,16 @@ export function exportBimToDxf(
         });
       });
       for (const op of proposal.new_openings) {
-        const host = wallMap.get(op.wall_id) || newWallLookup.get(op.wall_id);
-        if (host && !demolishedWallIds.has(host.id)) {
-          drawOpeningInsert(op, host, offsetX);
+        const baseHost = wallMap.get(op.wall_id);
+        if (baseHost) {
+          if (!isOpeningDemolished(op, baseHost, proposal)) {
+            drawOpeningInsert(op, baseHost, offsetX);
+          }
+        } else {
+          const newHost = newWallLookup.get(op.wall_id);
+          if (newHost) {
+            drawOpeningInsert(op, newHost, offsetX);
+          }
         }
       }
     }

@@ -1,4 +1,6 @@
 import {
+  DEFAULT_FLOOR_BUILDUP_MM,
+  DEFAULT_SLAB_HEIGHT_MM,
   type BaseStructure,
   type BimDocument,
   type DesignProposal,
@@ -19,6 +21,10 @@ import {
   pointInPolygon2D,
   reconstructPostRenovationRooms,
 } from './roomTopology';
+import {
+  getDemolishedWallSegments,
+  isOpeningDemolished,
+} from './wallGeometry';
 
 // ============================================================================
 // BIM BOQ (Bill of Quantities) Type Definitions
@@ -101,8 +107,8 @@ export interface BoqCalculationSettings {
 }
 
 export const DEFAULT_BOQ_SETTINGS: BoqCalculationSettings = {
-  slabHeightMm: 2850,
-  floorBuildupMm: 50,
+  slabHeightMm: DEFAULT_SLAB_HEIGHT_MM,
+  floorBuildupMm: DEFAULT_FLOOR_BUILDUP_MM,
   wardrobeHeightMm: 2600,
   bathWaterproofHeightMm: 1800,
   wetUpturnHeightMm: 300,
@@ -466,7 +472,10 @@ export function calculateBimBoq(
   unitPriceOverrides: Record<string, number> = {}
 ): BoqReport {
   const base = doc.base_structure;
-  const slabHeightMm = Math.max(2200, settings.slabHeightMm || doc.meta.slab_height_mm || 2850);
+  const slabHeightMm = Math.max(
+    2200,
+    settings.slabHeightMm || doc.meta.slab_height_mm || DEFAULT_SLAB_HEIGHT_MM
+  );
   const floorBuildupMm = Math.max(0, settings.floorBuildupMm ?? doc.meta.floor_buildup_mm ?? 50);
   const netWallHeightMm = Math.max(2000, slabHeightMm - floorBuildupMm);
   const netWallHeightM = netWallHeightMm / 1000;
@@ -482,10 +491,10 @@ export function calculateBimBoq(
     totalRoomAreaM2 > 1 ? round2(totalRoomAreaM2) : round2(doc.meta.usable_area_m2 || 0);
 
   // --------------------------------------------------------------------------
-  // 1. Demolition & New Walls + Openings
+  // 1. Demolition & New Walls + Openings (partial-wall demolition aware via wallGeometry SSOT)
   // --------------------------------------------------------------------------
   const baseWallMap = new Map(base.walls.map((w) => [w.id, w]));
-  const demolishedWallIds = new Set((proposal?.demolished_walls || []).map((d) => d.wall_id));
+  const demolishedSpans = getDemolishedWallSegments(base, proposal);
 
   const wallChanges: BoqWallChangeRow[] = [];
   let demolishWallLengthM = 0;
@@ -493,17 +502,24 @@ export function calculateBimBoq(
   let demolishWallVolumeM3 = 0;
   let demolishedBaseOpeningsCount = 0;
 
-  for (const d of proposal?.demolished_walls || []) {
-    const baseWall = baseWallMap.get(d.wall_id);
-    const p1 = d.segment?.[0] || baseWall?.start;
-    const p2 = d.segment?.[1] || baseWall?.end;
-    if (!p1 || !p2) continue;
-    const lenM = wallLengthMm(p1, p2) / 1000;
-    const thicknessMm = baseWall?.thickness || 120;
+  for (const span of demolishedSpans) {
+    const lenM = span.lengthMm / 1000;
+    const thicknessMm = span.thickness || 120;
     const grossArea = lenM * slabHeightM;
-    const opsOnWall = base.openings.filter((o) => o.wall_id === d.wall_id);
-    const opsArea = opsOnWall.reduce((s, o) => s + (o.width / 1000) * (o.height / 1000), 0);
-    demolishedBaseOpeningsCount += opsOnWall.length;
+    // Only deduct base openings that overlap this specific demolished 1D span
+    const opsOverlappingSpan = base.openings.filter((o) => {
+      if (o.wall_id !== span.sourceWallId) return false;
+      const oStart = Math.max(0, o.offset_from_start);
+      const oEnd = o.offset_from_start + o.width;
+      return Math.min(oEnd, span.spanEndMm) - Math.max(oStart, span.spanStartMm) > 20;
+    });
+    const opsArea = opsOverlappingSpan.reduce((s, o) => {
+      const oStart = Math.max(0, o.offset_from_start);
+      const oEnd = o.offset_from_start + o.width;
+      const overlapW = Math.max(0, Math.min(oEnd, span.spanEndMm) - Math.max(oStart, span.spanStartMm));
+      return s + (overlapW / 1000) * (o.height / 1000);
+    }, 0);
+    demolishedBaseOpeningsCount += opsOverlappingSpan.length;
     const netDemoArea = Math.max(0, grossArea - opsArea);
     const volume = netDemoArea * (thicknessMm / 1000);
 
@@ -513,14 +529,14 @@ export function calculateBimBoq(
 
     wallChanges.push({
       kind: 'demolish',
-      id: d.wall_id,
+      id: span.sourceWallId,
       materialLabel: `拆除原非承重墙 (${thicknessMm}mm)`,
       lengthM: round2(lenM),
       thicknessMm,
       heightM: round2(slabHeightM),
       grossAreaM2: round2(grossArea),
       deductedOpeningAreaM2: round2(opsArea),
-      deductedOpeningCount: opsOnWall.length,
+      deductedOpeningCount: opsOverlappingSpan.length,
       netAreaM2: round2(netDemoArea),
       volumeM3: round2(volume),
     });
@@ -598,9 +614,8 @@ export function calculateBimBoq(
   const activeOpenings: ResolvedOpeningGeom[] = [];
 
   for (const op of base.openings) {
-    if (demolishedWallIds.has(op.wall_id)) continue;
     const hostWall = baseWallMap.get(op.wall_id);
-    if (!hostWall) continue;
+    if (!hostWall || isOpeningDemolished(op, hostWall, proposal)) continue;
     const geom = resolveOpeningGeometry(op, hostWall.start, hostWall.end, hostWall.thickness, false);
     if (geom) activeOpenings.push(geom);
   }
@@ -608,7 +623,7 @@ export function calculateBimBoq(
   for (const op of newOpenings) {
     const nw = newWallMap.get(op.wall_id);
     const bw = baseWallMap.get(op.wall_id);
-    const host = nw || (bw && !demolishedWallIds.has(bw.id) ? bw : null);
+    const host = nw || (bw && !isOpeningDemolished(op, bw, proposal) ? bw : null);
     if (!host) continue;
     const geom = resolveOpeningGeometry(op, host.start, host.end, host.thickness, true);
     if (geom) activeOpenings.push(geom);
@@ -981,7 +996,7 @@ export function calculateBimBoq(
     wastePercent: 0,
     formula:
       demolishWallLengthM > 0
-        ? `拆除墙体总长 ${round2(demolishWallLengthM)}m × 层高 ${round2(slabHeightM)}m（共 ${proposal?.demolished_walls.length || 0} 段）`
+        ? `拆除墙体总长 ${round2(demolishWallLengthM)}m × 层高 ${round2(slabHeightM)}m（共 ${demolishedSpans.length} 段）`
         : '当前方案无墙体拆除',
     sourceTag: 'A-02 墙体拆除图',
     keepIfZero: true,

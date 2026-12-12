@@ -2,44 +2,77 @@
 
 @layer base {
   :root {
-    --font-display: 'Plus Jakarta Sans', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-sans: 'Noto Sans SC', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-display: 'Noto Serif SC', 'Instrument Serif', Georgia, serif;
+    --font-sans: 'Plus Jakarta Sans', 'PingFang SC', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-    --font-editorial: 'Noto Serif SC', 'Cormorant Garamond', Georgia, serif;
+    --font-editorial: 'Noto Serif SC', 'Instrument Serif', Georgia, serif;
 
-    /* Global Architectural Studio Theme Tokens (Light — Daylight Drafting) */
+    /* Architectural Studio Design System Tokens (Daylight Drafting Paper) */
     color-scheme: light;
-    --app-bg: #F8F9FB;
-    --app-surface: #FFFFFF;
-    --app-surface-subtle: #F1F5F9;
-    --app-surface-elevated: #FFFFFF;
+    --surface-paper: #F7F5F0;
+    --surface-card: #FFFFFF;
+    --surface-subtle: #EFECE4;
+    --ink-primary: #1C1B18;
+    --ink-secondary: #5C5850;
+    --border-hairline: #DCD7CC;
+
+    /* Tri-Color Pre-Construction Audit System */
+    --card-red: #C84B31;
+    --card-red-bg: #FCF0ED;
+    --card-yellow: #C57B27;
+    --card-yellow-bg: #FDF6EB;
+    --card-blue: #1E4D5C;
+    --card-blue-bg: #EDF3F5;
+    --status-pass: #2F6F4E;
+    --status-pass-bg: #ECF5F0;
+
+    /* Global App Semantic Aliases */
+    --app-bg: var(--surface-paper);
+    --app-surface: var(--surface-card);
+    --app-surface-subtle: var(--surface-subtle);
+    --app-surface-elevated: var(--surface-card);
     --app-surface-glass: rgba(255, 255, 255, 0.94);
-    --app-border: rgba(226, 232, 240, 0.9);
-    --app-border-strong: rgba(203, 213, 225, 0.95);
-    --app-ink: #0F172A;
-    --app-ink-secondary: #334155;
-    --app-ink-muted: #64748B;
-    --app-ink-faint: #94A3B8;
-    --app-accent: #2563EB;
-    --studio-3d-bg: linear-gradient(180deg, #EEF1F5 0%, #E4E8EE 100%);
+    --app-border: var(--border-hairline);
+    --app-border-strong: #C9C2B5;
+    --app-ink: var(--ink-primary);
+    --app-ink-secondary: var(--ink-secondary);
+    --app-ink-muted: #767066;
+    --app-ink-faint: #A39D91;
+    --app-accent: var(--card-blue);
+    --studio-3d-bg: linear-gradient(180deg, #F4F1EA 0%, #EAE5DA 100%);
   }
 
   :root[data-theme='dark'] {
     /* Global Architectural Studio Theme Tokens (Dark — Obsidian Drafting) */
     color-scheme: dark;
-    --app-bg: #0D1016;
-    --app-surface: #141821;
-    --app-surface-subtle: #1B212E;
-    --app-surface-elevated: #1E2534;
-    --app-surface-glass: rgba(20, 24, 33, 0.92);
-    --app-border: rgba(148, 163, 184, 0.16);
-    --app-border-strong: rgba(148, 163, 184, 0.28);
-    --app-ink: #F1F5F9;
-    --app-ink-secondary: #CBD5E1;
-    --app-ink-muted: #94A3B8;
-    --app-ink-faint: #64748B;
-    --app-accent: #3B82F6;
-    --studio-3d-bg: radial-gradient(circle at 50% 35%, #1E2433 0%, #10141D 100%);
+    --surface-paper: #121210;
+    --surface-card: #1A1916;
+    --surface-subtle: #23211D;
+    --ink-primary: #F3F0E8;
+    --ink-secondary: #B9B2A4;
+    --border-hairline: rgba(220, 215, 204, 0.16);
+    --card-red: #E46F55;
+    --card-red-bg: rgba(200, 75, 49, 0.18);
+    --card-yellow: #E5A04B;
+    --card-yellow-bg: rgba(197, 123, 39, 0.18);
+    --card-blue: #58A4BC;
+    --card-blue-bg: rgba(30, 77, 92, 0.28);
+    --status-pass: #5DB383;
+    --status-pass-bg: rgba(47, 111, 78, 0.22);
+
+    --app-bg: var(--surface-paper);
+    --app-surface: var(--surface-card);
+    --app-surface-subtle: var(--surface-subtle);
+    --app-surface-elevated: #24221E;
+    --app-surface-glass: rgba(26, 25, 22, 0.92);
+    --app-border: var(--border-hairline);
+    --app-border-strong: rgba(220, 215, 204, 0.28);
+    --app-ink: var(--ink-primary);
+    --app-ink-secondary: var(--ink-secondary);
+    --app-ink-muted: #938C7F;
+    --app-ink-faint: #676156;
+    --app-accent: var(--card-blue);
+    --studio-3d-bg: radial-gradient(circle at 50% 35%, #24221D 0%, #131210 100%);
   }
 
   body {
@@ -58,6 +91,18 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+}
+
+.studio-drafting-paper {
+  background-color: var(--surface-paper);
+  background-image:
+    linear-gradient(to right, rgba(28, 27, 24, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(28, 27, 24, 0.025) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.studio-hairline {
+  border-color: var(--border-hairline);
 }
 
 .tabular-nums {
@@ -85,27 +130,27 @@
    Aligned with Stages 1–4 Slate & Cobalt Blueprint Palette
    ========================================================================= */
 .render-atelier-theme {
-  --render-bg: var(--app-bg);
-  --render-surface: var(--app-surface);
-  --render-surface-elevated: var(--app-surface-elevated);
-  --render-stage: #EEF1F5;
+  --render-bg: var(--surface-paper);
+  --render-surface: var(--surface-card);
+  --render-surface-elevated: var(--surface-card);
+  --render-stage: var(--surface-subtle);
   --render-glass: var(--app-surface-glass);
-  --render-ink: var(--app-ink);
-  --render-ink-soft: var(--app-ink-secondary);
+  --render-ink: var(--ink-primary);
+  --render-ink-soft: var(--ink-secondary);
   --render-muted: var(--app-ink-muted);
-  --render-border: var(--app-border);
+  --render-border: var(--border-hairline);
   --render-border-strong: var(--app-border-strong);
-  --render-accent: #2563EB;
-  --render-accent-hover: #1D4ED8;
-  --render-accent-soft: rgba(37, 99, 235, 0.1);
-  --render-accent-badge: rgba(37, 99, 235, 0.9);
-  --render-accent-glow: #60A5FA;
+  --render-accent: var(--card-blue);
+  --render-accent-hover: #173B47;
+  --render-accent-soft: var(--card-blue-bg);
+  --render-accent-badge: rgba(30, 77, 92, 0.92);
+  --render-accent-glow: #78BDD0;
   --render-accent-ink: #FFFFFF;
-  --render-darkroom: #0F172A;
-  --render-overlay: rgba(15, 23, 42, 0.78);
-  --render-lightbox-bg: rgba(13, 16, 22, 0.96);
-  --render-frame-mark: rgba(15, 23, 42, 0.36);
-  --render-shadow-mat: 0 24px 60px -24px rgba(15, 23, 42, 0.2), 0 4px 14px -4px rgba(15, 23, 42, 0.08);
+  --render-darkroom: #1C1B18;
+  --render-overlay: rgba(28, 27, 24, 0.78);
+  --render-lightbox-bg: rgba(18, 18, 16, 0.96);
+  --render-frame-mark: rgba(28, 27, 24, 0.34);
+  --render-shadow-mat: 0 24px 60px -24px rgba(28, 27, 24, 0.16), 0 4px 14px -4px rgba(28, 27, 24, 0.06);
   background-color: var(--render-bg);
   color: var(--render-ink);
 }

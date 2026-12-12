@@ -1,5 +1,9 @@
 import {
+  DEFAULT_FLOOR_BUILDUP_MM,
+  DEFAULT_SLAB_HEIGHT_MM,
   type BaseStructure,
+  type BimDocument,
+  type BimMeta,
   type ComplianceCheckItem,
   type ComplianceReport,
   type DesignProposal,
@@ -12,6 +16,12 @@ import {
   wallLengthMm,
 } from '../shared/bimSchema';
 import { getBlockDefinition } from '../shared/cadBlocks';
+import {
+  buildRuleContext,
+  evaluateClearanceZonesObb,
+  evaluateProposalRules,
+} from './rules';
+import { getActiveOpenings, getActiveWallSegments } from './wallGeometry';
 
 export interface RectBox {
   minX: number;
@@ -41,10 +51,13 @@ export interface ClearanceZoneEvaluation {
   sideMm: number;
   /** World-space polygon [4 corners] of the front operating/door-swing zone */
   poly: Point2D[];
+  /** Optional world-space side ventilation clearance polygons (`sideMm`) */
+  sidePolys?: Point2D[][];
   box: RectBox;
   center: Point2D;
   isConflicting: boolean;
   conflictReason?: string;
+  dimensionLine?: { p1: Point2D; p2: Point2D; actualMm: number; requiredMm: number };
 }
 
 interface ActiveWallSegment {
@@ -144,23 +157,10 @@ function getBuildingEnvelope(base: BaseStructure): RectBox {
   return { minX, minY, maxX, maxY };
 }
 
-function buildActiveWalls(
-  base: BaseStructure,
-  demolishedIds: Set<string>,
-  newWalls: { start: Point2D; end: Point2D; thickness: number }[] = []
+function buildActiveWallsFromSegments(
+  segments: { start: Point2D; end: Point2D; thickness: number }[]
 ): ActiveWallSegment[] {
-  const raw: { start: Point2D; end: Point2D; thickness: number }[] = [
-    ...base.walls
-      .filter((w) => !demolishedIds.has(w.id))
-      .map((w) => ({ start: w.start, end: w.end, thickness: w.thickness || 180 })),
-    ...newWalls.map((nw) => ({
-      start: nw.start,
-      end: nw.end,
-      thickness: nw.thickness || 120,
-    })),
-  ];
-
-  return raw.map((w) => {
+  return segments.map((w) => {
     const dx = Math.abs(w.end[0] - w.start[0]);
     const dy = Math.abs(w.end[1] - w.start[1]);
     const halfT = w.thickness / 2;
@@ -173,6 +173,33 @@ function buildActiveWalls(
     };
     return { ...w, axis, box };
   });
+}
+
+function buildActiveWalls(
+  base: BaseStructure,
+  proposalOrDemolishedIds: DesignProposal | Set<string> | null,
+  newWalls: { start: Point2D; end: Point2D; thickness: number }[] = []
+): ActiveWallSegment[] {
+  if (proposalOrDemolishedIds && !(proposalOrDemolishedIds instanceof Set)) {
+    const ssotSegs = getActiveWallSegments(base, proposalOrDemolishedIds, {
+      includeNewWalls: true,
+    });
+    return buildActiveWallsFromSegments(ssotSegs);
+  }
+
+  const demolishedIds = proposalOrDemolishedIds instanceof Set ? proposalOrDemolishedIds : new Set<string>();
+  const raw: { start: Point2D; end: Point2D; thickness: number }[] = [
+    ...base.walls
+      .filter((w) => !demolishedIds.has(w.id))
+      .map((w) => ({ start: w.start, end: w.end, thickness: w.thickness || 180 })),
+    ...newWalls.map((nw) => ({
+      start: nw.start,
+      end: nw.end,
+      thickness: nw.thickness || 120,
+    })),
+  ];
+
+  return buildActiveWallsFromSegments(raw);
 }
 
 function boxOverlapsWall(box: RectBox, wall: ActiveWallSegment, clearanceMm = 0): boolean {
@@ -203,10 +230,10 @@ function boxOverlapsWall(box: RectBox, wall: ActiveWallSegment, clearanceMm = 0)
  */
 export function computeRoomClearBoxes(
   base: BaseStructure,
-  demolishedWallIds: Set<string> = new Set(),
+  demolishedOrProposal: DesignProposal | Set<string> = new Set(),
   newWalls: { start: Point2D; end: Point2D; thickness: number }[] = []
 ): RoomClearBox[] {
-  const activeWalls = buildActiveWalls(base, demolishedWallIds, newWalls);
+  const activeWalls = buildActiveWalls(base, demolishedOrProposal, newWalls);
 
   return base.rooms.map((room) => {
     const raw = polygonBounds(room.polygon);
@@ -282,7 +309,10 @@ export function computeRoomClearBoxes(
   });
 }
 
-function getOpeningWorldSegment(opening: Opening, wall: Wall): { p1: Point2D; p2: Point2D; mid: Point2D } {
+function getOpeningWorldSegment(
+  opening: Opening,
+  wall: { start: Point2D; end: Point2D }
+): { p1: Point2D; p2: Point2D; mid: Point2D } {
   const len = wallLengthMm(wall.start, wall.end) || 1;
   const ux = (wall.end[0] - wall.start[0]) / len;
   const uy = (wall.end[1] - wall.start[1]) / len;
@@ -320,58 +350,74 @@ function isBoxInsideBuilding(box: RectBox, base: BaseStructure, envelope: RectBo
   return samplePts.every((pt) => base.rooms.some((r) => pointInPolygon(pt, r.polygon)));
 }
 
+function buildFallbackMeta(meta?: BimMeta): BimMeta {
+  if (meta) return meta;
+  return {
+    unit: 'mm',
+    north_angle_deg: 0,
+    usable_area_m2: 0,
+    scale_mm_per_px: 10,
+    slab_height_mm: DEFAULT_SLAB_HEIGHT_MM,
+    slab_height_source: 'estimated',
+    floor_buildup_mm: DEFAULT_FLOOR_BUILDUP_MM,
+    floor_buildup_source: 'estimated',
+  };
+}
+
 /**
- * Evaluates a DesignProposal against all 6 architectural & ergonomic engineering rules:
- * 1. Zero load-bearing wall demolition (is_load_bearing == true)
- * 2. Furniture vs active wall zero overlap & building boundary containment
- * 3. Toilet distance to sewage_stack <= 1800mm (building drainage code)
- * 4. Door 90° swing arc vs furniture zero interference
- * 5. Tall cabinets avoid blocking windows & flag overhead beam (LG) soffit clearance
- * 6. Ergonomic minimum clearance & furniture-to-furniture zero collision
+ * Evaluates a DesignProposal against the unified pluggable BIM rule registry (`src/lib/rules/`)
+ * + wall containment & wet drainage rules, returning both backward-compatible `ComplianceCheckItem[]`
+ * and tri-color `BimIssue[]` (red / yellow / blue) with `siteChecklist`.
  */
 export function evaluateProposalCompliance(
   base: BaseStructure,
-  proposal: DesignProposal
+  proposal: DesignProposal,
+  meta?: BimMeta
 ): ComplianceReport {
   const checks: ComplianceCheckItem[] = [];
   const wallMap = new Map<string, Wall>();
   for (const w of base.walls) wallMap.set(w.id, w);
 
-  const demolishedIds = new Set(proposal.demolished_walls.map((d) => d.wall_id));
-  const activeWalls = buildActiveWalls(base, demolishedIds, proposal.new_walls || []);
+  const syntheticDoc: BimDocument = {
+    meta: buildFallbackMeta(meta),
+    base_structure: base,
+    design_proposals: [proposal],
+  };
+  const ruleResult = evaluateProposalRules(syntheticDoc, proposal);
+  const issuesByCode = (code: string) => ruleResult.issues.filter((i) => i.ruleCode === code);
+
+  const activeWalls = buildActiveWalls(base, proposal);
   const envelope = getBuildingEnvelope(base);
 
-  // Rule 1: Load-bearing wall redline check
-  const loadBearingViolations = proposal.demolished_walls.filter((d) => {
-    const w = wallMap.get(d.wall_id);
-    return w?.is_load_bearing;
-  });
-
-  if (loadBearingViolations.length === 0) {
+  // Rule 1 (STR-01): Load-bearing wall demolition, load-bearing new_openings, and new wall sanity
+  const strIssues = issuesByCode('STR-01');
+  const strRed = strIssues.filter((i) => i.severity === 'red');
+  if (strIssues.length === 0) {
     checks.push({
       id: 'chk_load_bearing',
       ruleCode: 'STR-01',
       category: 'structural',
       title: '承重墙结构零侵犯校验',
-      detail: `全部 ${base.walls.filter((w) => w.is_load_bearing).length} 道承重墙体均保持锁定完好，拆改仅作用于非承重隔墙。`,
+      detail: `全部 ${base.walls.filter((w) => w.is_load_bearing).length} 道承重墙体均保持锁定完好，拆改及新开洞仅作用于非承重隔墙。`,
       status: 'pass',
     });
   } else {
-    const first = wallMap.get(loadBearingViolations[0].wall_id);
+    const first = strRed[0] || strIssues[0];
     checks.push({
       id: 'chk_load_bearing',
       ruleCode: 'STR-01',
       category: 'structural',
-      title: '发现承重墙违规拆改',
-      detail: `拆改指令涉及承重墙 ${loadBearingViolations.map((v) => v.wall_id).join(', ')}，必须立即剔除。`,
-      status: 'fail',
-      focusPoint: first ? [(first.start[0] + first.end[0]) / 2, (first.start[1] + first.end[1]) / 2] : undefined,
+      title: first.title,
+      detail: first.detail,
+      status: strRed.length > 0 ? 'fail' : 'warn',
+      focusPoint: first.focusPoint,
     });
   }
 
-  // Rule 2: Furniture vs Wall collision & indoor boundary check
+  // Rule 2 (WALL-01): Furniture vs active wall segment zero overlap & building boundary containment
   const wallViolations: { furn: FurnitureBlock; reason: 'wall' | 'outside' }[] = [];
   for (const furn of proposal.furniture_blocks) {
+    if (furn.block_name.toUpperCase().includes('AC_')) continue; // Wall-mounted AC hangs on wall face
     const box = getFurnitureAabb(furn);
     const hitsWall = activeWalls.some((w) => boxOverlapsWall(box, w, 0));
     if (hitsWall) {
@@ -390,182 +436,145 @@ export function evaluateProposalCompliance(
     title: '家具与墙体零重叠及边界校验',
     detail:
       wallViolations.length === 0
-        ? `全部 ${proposal.furniture_blocks.length} 个家具图块均完整落在室内净空内，与承重墙及新建隔墙零重叠。`
+        ? `全部 ${proposal.furniture_blocks.length} 个家具图块均完整落在室内净空内，与保留墙段及新建隔墙零重叠。`
         : `检测到 ${wallViolations.length} 处家具与墙体重叠或超出房间边界（如 ${wallViolations[0].furn.block_name}），点击下方“自动求解”即可贴合室内边界。`,
     status: wallViolations.length === 0 ? 'pass' : 'fail',
     focusPoint: wallViolations[0]?.furn.insert_point,
   });
 
-  // Rule 3: Toilet-to-sewage-stack displacement check
-  const sewageStacks = base.mep_nodes.filter((n) => n.type === 'sewage_stack');
-  const toilets = proposal.furniture_blocks.filter((b) => getBlockDefinition(b.block_name).isToilet);
-
-  if (toilets.length > 0 && sewageStacks.length > 0) {
-    let maxDist = 0;
-    let worstToilet: FurnitureBlock | null = null;
-    for (const toilet of toilets) {
-      let nearest = Infinity;
-      for (const stack of sewageStacks) {
-        const d = Math.hypot(
-          toilet.insert_point[0] - stack.center[0],
-          toilet.insert_point[1] - stack.center[1]
-        );
-        if (d < nearest) nearest = d;
-      }
-      if (nearest > maxDist) {
-        maxDist = nearest;
-        worstToilet = toilet;
-      }
-    }
-    const distMm = Math.round(maxDist);
+  // Rule 3 (MEP-01): Toilet-to-sewage-stack two-tier displacement check (>1500 warn, >1800 fail)
+  const mep01Issues = issuesByCode('MEP-01');
+  if (mep01Issues.length > 0) {
+    const first = mep01Issues[0];
     checks.push({
       id: 'chk_mep_toilet',
       ruleCode: 'MEP-01',
       category: 'mep',
-      title: '坐便器排污立管位移校核',
-      detail:
-        distMm <= 1800
-          ? `坐便器距最近排污立管 ${distMm}mm（规范上限 1800mm），坡度排水合规。`
-          : `坐便器距排污立管 ${distMm}mm，超出 1800mm 位移红线，需移近立管或采用同层壁挂排水。`,
-      status: distMm <= 1800 ? 'pass' : 'fail',
-      measuredMm: distMm,
-      requiredMm: 1800,
-      focusPoint: worstToilet?.insert_point,
+      title: first.title,
+      detail: first.detail,
+      status: first.severity === 'red' ? 'fail' : 'warn',
+      measuredMm: first.dimensionLine?.actualMm,
+      requiredMm: first.dimensionLine?.requiredMm,
+      focusPoint: first.focusPoint,
+      dimensionLine: first.dimensionLine,
     });
   } else {
     checks.push({
       id: 'chk_mep_toilet',
       ruleCode: 'MEP-01',
       category: 'mep',
-      title: '管井与排污点位保留',
-      detail: `已锁定 ${base.mep_nodes.length} 处原管井/烟道节点，未发生结构移位。`,
+      title: '坐便器排污立管位移校核',
+      detail: `已锁定 ${base.mep_nodes.length} 处原管井/烟道节点，坐便器排水位移合规（≤ 1500mm）。`,
       status: 'pass',
     });
   }
 
-  // Rule 4: Door 90° swing arc vs furniture interference
-  const activeOpenings = base.openings.filter((o) => !demolishedIds.has(o.wall_id));
-  const swingConflicts: { doorId: string; blockName: string; pt: Point2D }[] = [];
-
-  for (const op of activeOpenings) {
-    if ((op.type !== 'door' && op.type !== 'entry_door') || !op.swing_dir) continue;
-    const wall = wallMap.get(op.wall_id);
-    if (!wall) continue;
-    const seg = getOpeningWorldSegment(op, wall);
-    const swingRadius = op.width * 0.72;
-    for (const furn of proposal.furniture_blocks) {
-      const box = getFurnitureAabb(furn);
-      const nearestX = Math.max(box.minX, Math.min(seg.mid[0], box.maxX));
-      const nearestY = Math.max(box.minY, Math.min(seg.mid[1], box.maxY));
-      const dist = Math.hypot(seg.mid[0] - nearestX, seg.mid[1] - nearestY);
-      if (dist < swingRadius * 0.55) {
-        swingConflicts.push({ doorId: op.id, blockName: furn.block_name, pt: seg.mid });
-      }
-    }
-  }
-
+  // Rule 4 (ARC-02 & DOOR-02): Real 90° door swing sector + trim/handle/top clearance
+  const arc02Issues = issuesByCode('ARC-02');
   checks.push({
     id: 'chk_door_swing',
     ruleCode: 'ARC-02',
     category: 'door_swing',
-    title: '门扇 90° 开启弧线防干涉校验',
+    title: arc02Issues.length === 0 ? '门扇 90° 开启弧线防干涉校验' : arc02Issues[0].title,
     detail:
-      swingConflicts.length === 0
-        ? `已校核 ${activeOpenings.filter((o) => o.swing_dir).length} 樘平开门开启扇区，与家具零干涉。`
-        : `检测到 ${swingConflicts.length} 处门扇开启区接近家具（${swingConflicts[0].doorId} ↔ ${swingConflicts[0].blockName}），建议微调家具坐标。`,
-    status: swingConflicts.length === 0 ? 'pass' : 'warn',
-    focusPoint: swingConflicts[0]?.pt,
+      arc02Issues.length === 0
+        ? '已按真实 90° 扇形多边形校核全部保留与新增平开门，与家具 OBB 零干涉。'
+        : `${arc02Issues.length} 处门扇开启干涉：${arc02Issues[0].detail}`,
+    status: arc02Issues.length === 0 ? 'pass' : 'fail',
+    focusPoint: arc02Issues[0]?.focusPoint,
   });
 
-  // Rule 5: Tall cabinets vs daylight windows & overhead beams (LK/LG)
-  const windows = base.openings.filter((o) => o.type === 'window' || o.type === 'bay_window');
-  let windowBlocked: { furn: FurnitureBlock; winId: string } | null = null;
-  let beamTallOverlap: { furn: FurnitureBlock; beamId: string; lg: number } | null = null;
+  const door02Issues = issuesByCode('DOOR-02');
+  if (door02Issues.length > 0) {
+    const first = door02Issues[0];
+    checks.push({
+      id: 'chk_door_trim',
+      ruleCode: 'DOOR-02',
+      category: 'door_swing',
+      title: first.title,
+      detail: first.detail,
+      status: first.severity === 'red' ? 'fail' : 'warn',
+      focusPoint: first.focusPoint,
+    });
+  }
 
+  // Rule 5 (DAY-03 & BEAM-02): Daylight windows (demolition-aware) & 3D beam clash
+  const activeWindows = getActiveOpenings(base, proposal, { includeNewOpenings: true }).filter(
+    (item) => item.opening.type === 'window' || item.opening.type === 'bay_window'
+  );
+  let windowBlocked: { furn: FurnitureBlock; winId: string } | null = null;
   for (const furn of proposal.furniture_blocks) {
     const def = getBlockDefinition(furn.block_name);
     if (!def.isTallCabinet) continue;
     const box = getFurnitureAabb(furn);
-
-    for (const win of windows) {
-      const wall = wallMap.get(win.wall_id);
-      if (!wall) continue;
-      const seg = getOpeningWorldSegment(win, wall);
+    for (const { opening: win, hostWall } of activeWindows) {
+      const seg = getOpeningWorldSegment(win, hostWall);
       const dist = pointToSegmentDist(furn.insert_point, seg.p1, seg.p2);
       const halfSpan = Math.max(box.maxX - box.minX, box.maxY - box.minY) / 2;
       if (dist < Math.min(480, halfSpan * 0.6)) {
         windowBlocked = { furn, winId: win.id };
       }
     }
-
-    for (const beam of base.beams) {
-      const dist = pointToSegmentDist(furn.insert_point, beam.start, beam.end);
-      if (dist < beam.width_lk / 2 + 220) {
-        beamTallOverlap = { furn, beamId: beam.id, lg: beam.height_lg };
-      }
-    }
   }
+  const beam02Issues = issuesByCode('BEAM-02');
+  const beam02Red = beam02Issues.filter((i) => i.severity === 'red');
 
   checks.push({
     id: 'chk_daylight_beam',
-    ruleCode: 'DAY-03',
+    ruleCode: beam02Issues.length > 0 ? 'BEAM-02' : 'DAY-03',
     category: 'daylight_beam',
-    title: '采光窗遮挡与梁下通顶柜净高校核',
+    title: windowBlocked
+      ? '采光窗遮挡预警'
+      : beam02Issues.length > 0
+        ? beam02Issues[0].title
+        : '采光窗遮挡与梁下通顶柜净高校核',
     detail: windowBlocked
       ? `高柜 ${windowBlocked.furn.block_name} 靠近采光窗 ${windowBlocked.winId}，可能遮挡自然采光。`
-      : beamTallOverlap
-        ? `通顶柜 ${beamTallOverlap.furn.block_name} 接近结构梁 ${beamTallOverlap.beamId}（LG=${beamTallOverlap.lg}mm），深化时需做假梁/见光板避让。`
-        : '所有高柜/通顶衣柜均未遮挡采光窗，且已避开主要梁底投影区。',
-    status: windowBlocked ? 'fail' : beamTallOverlap ? 'warn' : 'pass',
-    focusPoint: windowBlocked?.furn.insert_point || beamTallOverlap?.furn.insert_point,
+      : beam02Issues.length > 0
+        ? beam02Issues[0].detail
+        : '所有高柜/厨吊柜均未遮挡采光窗，且已避开结构横梁 3D 包络区。',
+    status: windowBlocked || beam02Red.length > 0 ? 'fail' : beam02Issues.length > 0 ? 'warn' : 'pass',
+    focusPoint: windowBlocked?.furn.insert_point || beam02Issues[0]?.focusPoint,
   });
 
-  // Rule 6: Furniture-to-furniture collision & ergonomic minimum clearance
-  const collisions: { a: FurnitureBlock; b: FurnitureBlock }[] = [];
-  const boxes = proposal.furniture_blocks.map(getFurnitureAabb);
-  for (let i = 0; i < boxes.length; i++) {
-    for (let j = i + 1; j < boxes.length; j++) {
-      if (boxesOverlap(boxes[i], boxes[j], 30)) {
-        collisions.push({
-          a: proposal.furniture_blocks[i],
-          b: proposal.furniture_blocks[j],
-        });
-      }
-    }
-  }
-
+  // Rule 6 (ERG-04): Real ergonomic clearance & OBB collision (NO hardcoded 920mm!)
+  const erg04Issues = issuesByCode('ERG-04');
+  const erg04Red = erg04Issues.filter((i) => i.severity === 'red');
+  const worstErgoDim = erg04Issues.find((i) => i.dimensionLine)?.dimensionLine;
   checks.push({
     id: 'chk_ergo_collision',
     ruleCode: 'ERG-04',
     category: 'ergonomics',
-    title: '家具零重叠与人体工学净距校核',
+    title: erg04Issues.length === 0 ? '家具零重叠与人体工学净距校核' : erg04Issues[0].title,
     detail:
-      collisions.length === 0
-        ? `全部 ${proposal.furniture_blocks.length} 个标准家具图块排布无重叠，满足主要动线净距要求。`
-        : `检测到 ${collisions.length} 组家具图块重叠（${collisions[0].a.block_name} 与 ${collisions[0].b.block_name}），点击“自动防碰撞求解”即可毫米级修正。`,
-    status: collisions.length === 0 ? 'pass' : 'fail',
-    measuredMm: collisions.length === 0 ? 920 : 0,
-    requiredMm: 900,
-    focusPoint: collisions[0]?.a.insert_point,
+      erg04Issues.length === 0
+        ? `全部 ${proposal.furniture_blocks.length} 个家具图块 OBB 无重叠，床边(≥500mm)/餐椅(≥750mm)/主过道(≥900mm)净距均达标。`
+        : `${erg04Issues.length} 处人体工学净距或重叠问题：${erg04Issues[0].detail}`,
+    status: erg04Red.length > 0 ? 'fail' : erg04Issues.length > 0 ? 'warn' : 'pass',
+    measuredMm: worstErgoDim?.actualMm,
+    requiredMm: worstErgoDim?.requiredMm,
+    focusPoint: erg04Issues[0]?.focusPoint,
+    dimensionLine: worstErgoDim,
   });
 
-  // Rule 7 (CLR-05): Appliance & Fixture Operating / Door-Swing Clearance Zones
-  const clearanceEvals = evaluateClearanceZones(base, proposal);
-  const clearanceConflicts = clearanceEvals.filter((c) => c.isConflicting);
-  if (clearanceEvals.length > 0) {
-    checks.push({
-      id: 'chk_appliance_clearance',
-      ruleCode: 'CLR-05',
-      category: 'clearance',
-      title: '电器与洁具开门/操作净区校核',
-      detail:
-        clearanceConflicts.length === 0
-          ? `已校核 ${clearanceEvals.length} 件设备与柜体前方开门/操作净区，无墙体或家具阻挡。`
-          : `${clearanceConflicts.length} 处设备操作净区受阻：${clearanceConflicts[0].blockLabel}（${clearanceConflicts[0].conflictReason || '前方净区干涉'}），请微调朝向或位置。`,
-      status: clearanceConflicts.length === 0 ? 'pass' : 'warn',
-      focusPoint: clearanceConflicts[0]?.center,
-    });
-  }
+  // Rule 7 (CLR-05): Appliance & Fixture Operating + Side Ventilation Clearance Zones (OBB)
+  const clr05Issues = issuesByCode('CLR-05');
+  const clr05Red = clr05Issues.filter((i) => i.severity === 'red');
+  checks.push({
+    id: 'chk_appliance_clearance',
+    ruleCode: 'CLR-05',
+    category: 'clearance',
+    title: clr05Issues.length === 0 ? '电器与洁具开门/侧方散热净区校核' : clr05Issues[0].title,
+    detail:
+      clr05Issues.length === 0
+        ? '已按精确 OBB 校核全部设备前方开门区与侧方散热净区，无墙体或家具阻挡。'
+        : `${clr05Issues.length} 处设备净区受阻：${clr05Issues[0].detail}`,
+    status: clr05Red.length > 0 ? 'fail' : clr05Issues.length > 0 ? 'warn' : 'pass',
+    measuredMm: clr05Issues[0]?.dimensionLine?.actualMm,
+    requiredMm: clr05Issues[0]?.dimensionLine?.requiredMm,
+    focusPoint: clr05Issues[0]?.focusPoint,
+    dimensionLine: clr05Issues[0]?.dimensionLine,
+  });
 
   // Rule 8 (MEP-02): Sink / Vanity / Washer / Dishwasher Plumbing Drainage Distance
   const wetFixtures = proposal.furniture_blocks
@@ -611,40 +620,89 @@ export function evaluateProposalCompliance(
     });
   }
 
-  // Rule 9 (MEP-03): Kitchen Stove to Public Flue Exhaust Distance
-  const flues = base.mep_nodes.filter((n) => n.type === 'flue');
-  const stoveBlocks = proposal.furniture_blocks
-    .map((furn) => ({ furn, def: getBlockDefinition(furn.block_name) }))
-    .filter((x) => x.def.utilityNeeds?.requiresFlue);
-
-  if (flues.length > 0 && stoveBlocks.length > 0) {
-    let worstFlue: { label: string; dist: number; limit: number; pt: Point2D } | null = null;
-    for (const st of stoveBlocks) {
-      const limit = st.def.utilityNeeds?.maxFlueDistMm || 3000;
-      const nearest = Math.min(
-        ...flues.map((f) => Math.hypot(st.furn.insert_point[0] - f.center[0], st.furn.insert_point[1] - f.center[1]))
-      );
-      if (nearest > limit && (!worstFlue || nearest > worstFlue.dist)) {
-        worstFlue = {
-          label: st.def.label,
-          dist: Math.round(nearest),
-          limit,
-          pt: st.furn.insert_point,
-        };
-      }
-    }
+  // Rule 9 (MEP-03): Kitchen Stove to Public Flue Exhaust Path & Wall Crossings
+  const mep03Issues = issuesByCode('MEP-03');
+  if (mep03Issues.length > 0) {
+    const first = mep03Issues[0];
     checks.push({
       id: 'chk_kitchen_flue',
       ruleCode: 'MEP-03',
       category: 'mep',
-      title: '厨房灶具至公共烟道排烟距离校核',
-      detail: worstFlue
-        ? `${worstFlue.label} 距公共烟道 ${worstFlue.dist}mm（建议 ≤ ${worstFlue.limit}mm），烟管过长会衰减排烟效率。`
-        : `灶具至公共烟道距离在 3000mm 以内，排烟路径顺畅。`,
-      status: worstFlue ? 'warn' : 'pass',
-      measuredMm: worstFlue?.dist,
-      requiredMm: worstFlue?.limit,
-      focusPoint: worstFlue?.pt,
+      title: first.title,
+      detail: first.detail,
+      status: first.severity === 'red' ? 'fail' : 'warn',
+      measuredMm: first.dimensionLine?.actualMm,
+      requiredMm: first.dimensionLine?.requiredMm,
+      focusPoint: first.focusPoint,
+      dimensionLine: first.dimensionLine,
+    });
+  } else if (base.mep_nodes.some((n) => n.type === 'flue')) {
+    checks.push({
+      id: 'chk_kitchen_flue',
+      ruleCode: 'MEP-03',
+      category: 'mep',
+      title: '厨房灶具至公共烟道排烟路径校核',
+      detail: '灶具至公共烟道路径未穿越承重墙且距离在 3000mm 以内，排烟顺畅。',
+      status: 'pass',
+    });
+  }
+
+  // Rule 10 (MEP-04): Back-panel dead zone, splashbox & distribution box blocking
+  const mep04Issues = issuesByCode('MEP-04');
+  if (mep04Issues.length > 0) {
+    const first = mep04Issues[0];
+    checks.push({
+      id: 'chk_mep_safety',
+      ruleCode: 'MEP-04',
+      category: 'mep',
+      title: first.title,
+      detail: `${mep04Issues.length} 处水电点位风险：${first.detail}`,
+      status: mep04Issues.some((i) => i.severity === 'red') ? 'fail' : 'warn',
+      focusPoint: first.focusPoint,
+    });
+  }
+
+  // Rule 11 (AC-01, STEP-01, MOD-06): HVAC, Elevation Steps, and Standard Modules
+  const ac01Issues = issuesByCode('AC-01');
+  if (ac01Issues.length > 0) {
+    const first = ac01Issues[0];
+    checks.push({
+      id: 'chk_hvac_ac',
+      ruleCode: 'AC-01',
+      category: 'clearance',
+      title: first.title,
+      detail: first.detail,
+      status: ac01Issues.some((i) => i.severity === 'red') ? 'fail' : 'warn',
+      focusPoint: first.focusPoint,
+      dimensionLine: first.dimensionLine,
+    });
+  }
+
+  const step01Issues = issuesByCode('STEP-01').filter((i) => i.severity !== 'blue');
+  if (step01Issues.length > 0) {
+    const first = step01Issues[0];
+    checks.push({
+      id: 'chk_step_elevation',
+      ruleCode: 'STEP-01',
+      category: 'door_swing',
+      title: first.title,
+      detail: first.detail,
+      status: step01Issues.some((i) => i.severity === 'red') ? 'fail' : 'warn',
+      focusPoint: first.focusPoint,
+    });
+  }
+
+  const mod06Issues = issuesByCode('MOD-06');
+  if (mod06Issues.length > 0) {
+    const first = mod06Issues[0];
+    checks.push({
+      id: 'chk_module_std',
+      ruleCode: 'MOD-06',
+      category: 'ergonomics',
+      title: first.title,
+      detail: first.detail,
+      status: 'warn',
+      focusPoint: first.focusPoint,
     });
   }
 
@@ -652,101 +710,53 @@ export function evaluateProposalCompliance(
   const warnCount = checks.filter((c) => c.status === 'warn').length;
   const failCount = checks.filter((c) => c.status === 'fail').length;
 
-  return { passedCount, warnCount, failCount, checks };
+  return {
+    passedCount,
+    warnCount,
+    failCount,
+    checks,
+    issues: ruleResult.issues,
+    redCount: ruleResult.redCount,
+    yellowCount: ruleResult.yellowCount,
+    blueCount: ruleResult.blueCount,
+    siteChecklist: ruleResult.siteChecklist,
+  };
 }
 
 /**
- * Computes world-space front operating/door-swing clearance zones for every furniture/appliance block
- * that declares `clearanceZone`, and detects obstructions against active walls and other furniture.
+ * Computes world-space front & side operating/ventilation clearance zones for every furniture/appliance block
+ * using exact OBB polygon intersection (`@flatten-js/core`) and partial-wall-aware active walls.
  */
 export function evaluateClearanceZones(
   base: BaseStructure,
-  proposal: DesignProposal
+  proposal: DesignProposal,
+  meta?: BimMeta
 ): ClearanceZoneEvaluation[] {
-  const demolishedIds = new Set(proposal.demolished_walls.map((d) => d.wall_id));
-  const activeWalls = buildActiveWalls(base, demolishedIds, proposal.new_walls);
-  const furnBoxes = proposal.furniture_blocks.map(getFurnitureAabb);
-  const results: ClearanceZoneEvaluation[] = [];
+  const ctx = buildRuleContext(
+    {
+      meta: buildFallbackMeta(meta),
+      base_structure: base,
+      design_proposals: [proposal],
+    },
+    proposal
+  );
+  const evals = evaluateClearanceZonesObb(ctx);
 
-  for (let i = 0; i < proposal.furniture_blocks.length; i++) {
-    const item = proposal.furniture_blocks[i];
-    const def = getBlockDefinition(item.block_name);
-    if (!def.clearanceZone) continue;
-
-    const { frontMm, sideMm = 0, label: zoneLabel } = def.clearanceZone;
-    const rad = ((item.rotation_deg % 360) * Math.PI) / 180;
-    const c = Math.cos(rad);
-    const s = Math.sin(rad);
-
-    const toWorld = (lx: number, ly: number): Point2D => [
-      item.insert_point[0] + lx * c - ly * s,
-      item.insert_point[1] + lx * s + ly * c,
-    ];
-
-    const halfW = item.width / 2;
-    const halfD = item.depth / 2;
-
-    // Visual full front clearance zone polygon
-    const poly: Point2D[] = [
-      toWorld(-halfW, halfD),
-      toWorld(halfW, halfD),
-      toWorld(halfW, halfD + frontMm),
-      toWorld(-halfW, halfD + frontMm),
-    ];
-
-    // Slightly inset test box (60mm side margin, 50mm front-attach offset) to avoid false positives when flush beside walls/cabinets
-    const insetSide = Math.min(80, Math.max(40, halfW * 0.14));
-    const testPoly: Point2D[] = [
-      toWorld(-halfW + insetSide, halfD + 50),
-      toWorld(halfW - insetSide, halfD + 50),
-      toWorld(halfW - insetSide, halfD + frontMm - 30),
-      toWorld(-halfW + insetSide, halfD + frontMm - 30),
-    ];
-    const testBox = polygonBounds(testPoly);
-    const fullBox = polygonBounds(poly);
-    const zoneCenter = toWorld(0, halfD + frontMm / 2);
-
-    let isConflicting = false;
-    let conflictReason: string | undefined;
-
-    // 1. Check obstruction by active solid walls
-    for (const w of activeWalls) {
-      if (boxOverlapsWall(testBox, w, 0)) {
-        isConflicting = true;
-        conflictReason = '前方净区撞墙';
-        break;
-      }
-    }
-
-    // 2. Check obstruction by other furniture blocks
-    if (!isConflicting) {
-      for (let j = 0; j < furnBoxes.length; j++) {
-        if (i === j) continue;
-        if (boxesOverlap(testBox, furnBoxes[j], 30)) {
-          const blockerDef = getBlockDefinition(proposal.furniture_blocks[j].block_name);
-          isConflicting = true;
-          conflictReason = `前方净区被「${blockerDef.label}」阻挡`;
-          break;
-        }
-      }
-    }
-
-    results.push({
-      furnitureIndex: i,
-      blockName: item.block_name,
-      blockLabel: def.label,
-      zoneLabel,
-      frontMm,
-      sideMm,
-      poly,
-      box: fullBox,
-      center: zoneCenter,
-      isConflicting,
-      conflictReason,
-    });
-  }
-
-  return results;
+  return evals.map((ev) => ({
+    furnitureIndex: ev.furnitureIndex,
+    blockName: ev.blockName,
+    blockLabel: ev.blockLabel,
+    zoneLabel: ev.zoneLabel,
+    frontMm: ev.frontMm,
+    sideMm: ev.sideMm,
+    poly: ev.frontPoly,
+    sidePolys: ev.sidePolys,
+    box: polygonBounds(ev.frontPoly),
+    center: ev.center,
+    isConflicting: ev.isConflicting,
+    conflictReason: ev.conflictReason,
+    dimensionLine: ev.dimensionLine,
+  }));
 }
 
 function findBestOwningRoom(
@@ -863,7 +873,6 @@ export function enforceAndSolveProposal(
     const w = wallMap.get(d.wall_id);
     return w && !w.is_load_bearing;
   });
-  const demolishedIds = new Set(safeDemolished.map((d) => d.wall_id));
 
   const safeNewWalls = (proposal.new_walls || [])
     .filter(
@@ -887,7 +896,12 @@ export function enforceAndSolveProposal(
       material: nw.material || 'light_brick',
     }));
 
-  const activeWalls = buildActiveWalls(base, demolishedIds, safeNewWalls);
+  const workingProposal: DesignProposal = {
+    ...proposal,
+    demolished_walls: safeDemolished,
+    new_walls: safeNewWalls,
+  };
+  const activeWalls = buildActiveWalls(base, workingProposal);
   const rawEnvelope = getBuildingEnvelope(base);
   const safeEnvelope: RectBox = {
     minX: rawEnvelope.minX + 120 + WALL_CLEARANCE_MM,
@@ -896,7 +910,7 @@ export function enforceAndSolveProposal(
     maxY: rawEnvelope.maxY - 120 - WALL_CLEARANCE_MM,
   };
 
-  const roomClearBoxes = computeRoomClearBoxes(base, demolishedIds, safeNewWalls);
+  const roomClearBoxes = computeRoomClearBoxes(base, workingProposal);
   const roomBoxMap = new Map<string, RoomClearBox>();
   for (const rb of roomClearBoxes) roomBoxMap.set(rb.room_id, rb);
 
@@ -1116,11 +1130,18 @@ export function enforceAndSolveProposal(
     ];
   }
 
+  // Hard-block new_openings cut into load-bearing walls
+  const safeNewOpenings = (proposal.new_openings || []).filter((op) => {
+    if (!op) return false;
+    const w = wallMap.get(op.wall_id);
+    return !w || !w.is_load_bearing;
+  });
+
   return {
     ...proposal,
     demolished_walls: safeDemolished,
     new_walls: safeNewWalls,
-    new_openings: proposal.new_openings || [],
+    new_openings: safeNewOpenings,
     furniture_blocks: blocks,
   };
 }

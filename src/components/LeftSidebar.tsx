@@ -22,6 +22,7 @@ import {
   SlidersHorizontal,
   Sofa,
   Sparkles,
+  Square,
   Unlock,
   Wind,
   Wrench,
@@ -41,8 +42,11 @@ import {
   type ExportSheetId,
   type HvacVentKind,
   type LuminaireKind,
+  type OpeningType,
   type Point2D,
   type ProposalMepPointKind,
+  type SelectedEntity,
+  type SiteChecklistItem,
   type WorkflowStage,
 } from '../shared/bimSchema';
 import { CAD_BLOCK_LIBRARY } from '../shared/cadBlocks';
@@ -51,7 +55,10 @@ import type { RectificationStats } from '../lib/floorplanRectifier';
 import type { SyncTargetSheet } from '../lib/constructionSync';
 import type { DxfExportOptions } from '../lib/dxfExporter';
 import type { BoqCalculationSettings, BoqPricingTier } from '../lib/boqCalculator';
+import type { BimQuickFix, BimVerifyAction } from '../lib/rules';
+import { DEFAULT_OPENING_SPECS, OPENING_TYPE_LIST } from '../lib/baseEditorHelpers';
 import type { ProofingTool } from './CadCanvas';
+import { TriColorAuditPanel } from './TriColorAuditPanel';
 
 export type LeftDrawerTab = 'import' | 'ai' | 'audit' | 'layers';
 
@@ -95,6 +102,14 @@ interface LeftSidebarProps {
   complianceReport: ComplianceReport | null;
   onAutoSolveCollisions: () => void;
   onFocusPoint: (pt: Point2D) => void;
+  onFocusIssue?: (pt?: Point2D, entity?: SelectedEntity) => void;
+  onExecuteQuickFix?: (quickFix: BimQuickFix) => void;
+  onVerifyMeasurement?: (verifyAction: BimVerifyAction, measuredValue: number) => void;
+  onToggleChecklistItem?: (
+    allRuleItems: SiteChecklistItem[],
+    itemId: string,
+    patch: { checked?: boolean; verifiedNote?: string }
+  ) => void;
   showRenovationOverlay: boolean;
   onToggleRenovationOverlay: (val: boolean) => void;
   showMepOverlay: boolean;
@@ -117,6 +132,8 @@ interface LeftSidebarProps {
   onGoToBaselineStage?: () => void;
   newDoorType: 'door' | 'sliding_door';
   onNewDoorTypeChange: (t: 'door' | 'sliding_door') => void;
+  pendingOpeningType?: OpeningType;
+  onPendingOpeningTypeChange?: (t: OpeningType) => void;
   canUndo: boolean;
   canRedo: boolean;
   canResetProposal: boolean;
@@ -148,6 +165,7 @@ const BRIEF_TAGS = [
 ];
 
 const PLACEMENT_TOOLS: ProofingTool[] = [
+  'add_opening',
   'place_furniture',
   'add_door',
   'place_mep_point',
@@ -242,6 +260,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   complianceReport,
   onAutoSolveCollisions,
   onFocusPoint,
+  onFocusIssue,
+  onExecuteQuickFix,
+  onVerifyMeasurement,
+  onToggleChecklistItem,
   showRenovationOverlay,
   onToggleRenovationOverlay,
   showMepOverlay,
@@ -264,6 +286,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onGoToBaselineStage,
   newDoorType,
   onNewDoorTypeChange,
+  pendingOpeningType = 'window',
+  onPendingOpeningTypeChange,
   canResetProposal,
   onResetProposal,
   boqSettings,
@@ -565,10 +589,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           ? [
               { id: 'select', label: '选择/移点位', icon: MousePointer2 },
               { id: 'place_mep_point', label: '水电配点', icon: Zap },
+              { id: 'add_mep', label: '标管井/空调孔', icon: PlusCircle },
             ]
           : designSheet === 'ceiling'
             ? [
                 { id: 'select', label: '选择/移风口', icon: MousePointer2 },
+                { id: 'draw_beam', label: '补充画横梁', icon: Wrench },
                 { id: 'place_hvac_vent', label: '风口/检修口', icon: Wind },
               ]
             : designSheet === 'lighting'
@@ -584,6 +610,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     { id: 'toggle_demolish', label: '点选拆墙', icon: Hammer },
                     { id: 'draw_new_wall', label: '画新建墙', icon: PenLine },
                     { id: 'add_door', label: '开新门洞', icon: DoorOpen },
+                    { id: 'draw_beam', label: '补充画横梁', icon: Wrench },
+                    { id: 'add_mep', label: '标管井/空调孔', icon: PlusCircle },
                     { id: 'place_mep_point', label: '水电配点', icon: Zap },
                   ];
 
@@ -591,15 +619,18 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     { id: 'select', label: '选择/拖拽', icon: MousePointer2 },
     { id: 'toggle_load', label: '切承重墙', icon: ShieldAlert },
     { id: 'draw_wall', label: '正交绘墙', icon: PenLine },
-    { id: 'add_mep', label: '标排污立管', icon: PlusCircle },
+    { id: 'add_opening', label: '添门窗', icon: DoorOpen },
+    { id: 'draw_beam', label: '补充画横梁', icon: Wrench },
+    { id: 'add_mep', label: '标管井/空调孔', icon: PlusCircle },
+    { id: 'add_room', label: '添房间', icon: Square },
   ];
 
   const showToolPopover =
-    stage === 'design' &&
-    hasProposals &&
     !isOpen &&
     !toolPopoverDismissed &&
-    PLACEMENT_TOOLS.includes(activeTool);
+    PLACEMENT_TOOLS.includes(activeTool) &&
+    ((stage === 'base' && !isLocked && activeTool === 'add_opening') ||
+      (stage === 'design' && hasProposals));
 
   const drawerTitleMap: Record<LeftDrawerTab, string> = {
     import: '底图导入',
@@ -806,15 +837,17 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         <div className="absolute left-15 top-3 z-20 w-[240px] max-h-[calc(100%-76px)] bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-lg shadow-md flex flex-col overflow-hidden">
           <div className="h-9 px-3 border-b border-slate-200/80 flex items-center justify-between shrink-0">
             <span className="text-xs font-semibold text-slate-900">
-              {activeTool === 'place_furniture'
-                ? '放置家具'
-                : activeTool === 'add_door'
-                  ? '新开门洞'
-                  : activeTool === 'place_mep_point'
-                    ? '水电点位'
-                    : activeTool === 'place_hvac_vent'
-                      ? '风口 / 检修口'
-                      : '布置灯具'}
+              {activeTool === 'add_opening'
+                ? '底图添门窗'
+                : activeTool === 'place_furniture'
+                  ? '放置家具'
+                  : activeTool === 'add_door'
+                    ? '新开门洞'
+                    : activeTool === 'place_mep_point'
+                      ? '水电点位'
+                      : activeTool === 'place_hvac_vent'
+                        ? '风口 / 检修口'
+                        : '布置灯具'}
             </span>
             <div className="flex items-center gap-1">
               {activeTool === 'place_mep_point' && mepPoints.length > 0 && (
@@ -839,6 +872,76 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           </div>
 
           <div className="p-2.5 overflow-y-auto space-y-2">
+            {activeTool === 'add_opening' && (
+              <div className="space-y-1.5">
+                <p className="text-[10px] text-slate-500 leading-relaxed">
+                  选择门窗图例后，直接点击画布任意原始墙体即可开洞（含外墙/承重墙）。
+                </p>
+                <div className="space-y-1">
+                  {OPENING_TYPE_LIST.map((t) => {
+                    const spec = DEFAULT_OPENING_SPECS[t];
+                    const picked = pendingOpeningType === t;
+                    return (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => onPendingOpeningTypeChange?.(t)}
+                        className={`w-full px-2 py-1.5 rounded-md border flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+                          picked
+                            ? 'border-blue-600 bg-blue-50/90 text-blue-800'
+                            : 'border-slate-200/80 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <svg
+                          viewBox="0 0 36 22"
+                          className="w-9 h-5.5 shrink-0"
+                          aria-hidden="true"
+                        >
+                          {t === 'window' && (
+                            <>
+                              <rect x="3" y="7" width="30" height="8" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                              <line x1="3" y1="10" x2="33" y2="10" stroke="currentColor" strokeWidth="1.1" />
+                              <line x1="3" y1="12.5" x2="33" y2="12.5" stroke="currentColor" strokeWidth="1.1" />
+                            </>
+                          )}
+                          {t === 'bay_window' && (
+                            <>
+                              <rect x="3" y="4" width="30" height="13" fill="currentColor" fillOpacity="0.12" stroke="currentColor" strokeWidth="1.5" />
+                              <line x1="3" y1="8.5" x2="33" y2="8.5" stroke="currentColor" strokeWidth="1.1" />
+                              <line x1="3" y1="12.5" x2="33" y2="12.5" stroke="currentColor" strokeWidth="1.1" />
+                            </>
+                          )}
+                          {(t === 'door' || t === 'entry_door') && (
+                            <>
+                              <line x1="6" y1="17" x2="6" y2="4" stroke="currentColor" strokeWidth={t === 'entry_door' ? '2.4' : '1.6'} />
+                              <path d="M 19 17 A 13 13 0 0 0 6 4" fill="none" stroke="currentColor" strokeWidth="1.1" strokeDasharray="2.5 2" />
+                              <line x1="3" y1="17" x2="6" y2="17" stroke="currentColor" strokeWidth="1.6" />
+                              <line x1="19" y1="17" x2="33" y2="17" stroke="currentColor" strokeWidth="1.6" />
+                            </>
+                          )}
+                          {t === 'sliding_door' && (
+                            <>
+                              <line x1="4" y1="7" x2="4" y2="15" stroke="currentColor" strokeWidth="1.5" />
+                              <line x1="32" y1="7" x2="32" y2="15" stroke="currentColor" strokeWidth="1.5" />
+                              <line x1="4" y1="9.5" x2="20" y2="9.5" stroke="currentColor" strokeWidth="1.7" />
+                              <line x1="16" y1="12.5" x2="32" y2="12.5" stroke="currentColor" strokeWidth="1.7" />
+                            </>
+                          )}
+                        </svg>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-medium leading-tight">{spec.label}</div>
+                          <div className="text-[10px] font-mono tabular-nums text-slate-400">
+                            {spec.width}×{spec.height}
+                            {spec.sill_height_ld > 0 ? ` · LD${spec.sill_height_ld}` : ''}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {activeTool === 'place_furniture' && (
               <>
                 <div className="flex items-center gap-0.5 p-0.5 bg-slate-100 rounded-md overflow-x-auto">
@@ -1510,8 +1613,36 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   </div>
                 )}
 
-                {/* Ergonomic & Redline Compliance */}
-                {complianceReport && (
+                {/* Tri-Color Pre-Construction Audit Drawer (Red / Yellow / Blue) */}
+                {complianceReport && complianceReport.issues ? (
+                  <div className="pt-2.5 border-t border-slate-200/80 space-y-2">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-slate-700">三色防踩坑体检</span>
+                      <span className="font-mono tabular-nums text-[10px] text-slate-500">
+                        红{complianceReport.redCount ?? 0} · 黄{complianceReport.yellowCount ?? 0} · 蓝
+                        {complianceReport.blueCount ?? 0}
+                      </span>
+                    </div>
+                    <TriColorAuditPanel
+                      document={document}
+                      proposal={activeProposal}
+                      issues={complianceReport.issues}
+                      ruleChecklist={complianceReport.siteChecklist || []}
+                      onFocusIssue={(pt, entity) => {
+                        if (onFocusIssue) {
+                          onFocusIssue(pt, entity);
+                        } else if (pt) {
+                          onFocusPoint(pt);
+                        }
+                      }}
+                      onExecuteQuickFix={(qf) => onExecuteQuickFix?.(qf)}
+                      onVerifyMeasurement={(va, val) => onVerifyMeasurement?.(va, val)}
+                      onToggleChecklistItem={(allItems, id, patch) =>
+                        onToggleChecklistItem?.(allItems, id, patch)
+                      }
+                    />
+                  </div>
+                ) : complianceReport ? (
                   <div className="pt-2.5 border-t border-slate-200/80 space-y-1.5">
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="font-medium text-slate-600">红线与人体工学</span>
@@ -1552,7 +1683,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       ))}
                     </div>
                   </div>
-                )}
+                ) : null}
               </>
             )}
 

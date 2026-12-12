@@ -1,4 +1,6 @@
 import {
+  DEFAULT_FLOOR_BUILDUP_MM,
+  DEFAULT_SLAB_HEIGHT_MM,
   type Beam,
   type BimDocument,
   type DesignProposal,
@@ -6,6 +8,7 @@ import {
   type Opening,
   type Point2D,
   type SpatialClash3D,
+  type SpatialClash3DKind,
   wallLengthMm,
 } from '../shared/bimSchema';
 import { getBlockDefinition } from '../shared/cadBlocks';
@@ -17,6 +20,8 @@ import {
   getBlock3DSpec,
 } from './bim3dCatalog';
 import { pointInPolygon2D } from './roomTopology';
+import { type BimIssue, evaluateProposalRules } from './rules';
+import { getActiveOpenings } from './wallGeometry';
 
 export interface SpatialClashDetectOptions {
   mode: 'base' | 'proposal';
@@ -101,36 +106,74 @@ function collectActiveOpenings(
   proposal: DesignProposal | null,
   mode: 'base' | 'proposal'
 ): ActiveOpeningRecord[] {
-  const demolishedIds = new Set(
-    mode === 'proposal' ? (proposal?.demolished_walls || []).map((d) => d.wall_id) : []
-  );
-  const wallMap = new Map<string, ActiveWallRecord>();
-  for (const w of doc.base_structure.walls) {
-    if (!demolishedIds.has(w.id)) {
-      wallMap.set(w.id, { id: w.id, start: w.start, end: w.end, thickness: w.thickness });
-    }
-  }
-  if (mode === 'proposal' && proposal) {
-    for (let i = 0; i < proposal.new_walls.length; i++) {
-      const nw = proposal.new_walls[i];
-      const wid = nw.id || `nw_${String(i + 1).padStart(2, '0')}`;
-      wallMap.set(wid, { id: wid, start: nw.start, end: nw.end, thickness: nw.thickness });
-    }
-  }
+  const resolved = getActiveOpenings(doc.base_structure, mode === 'proposal' ? proposal : null, {
+    includeNewOpenings: mode === 'proposal',
+    ignoreDemolition: mode === 'base',
+  });
+  return resolved.map((item) => ({
+    opening: item.opening,
+    wall: {
+      id: item.hostWall.id,
+      start: item.hostWall.start,
+      end: item.hostWall.end,
+      thickness: item.hostWall.thickness,
+    },
+    entity:
+      item.isNew && item.newIndex !== undefined
+        ? { kind: 'new_opening', index: item.newIndex }
+        : { kind: 'opening', id: item.opening.id },
+  }));
+}
 
-  const list: ActiveOpeningRecord[] = [];
-  for (const op of doc.base_structure.openings) {
-    const wall = wallMap.get(op.wall_id);
-    if (wall) list.push({ opening: op, wall, entity: { kind: 'opening', id: op.id } });
+function mapIssueCategoryToClashKind(issue: BimIssue): SpatialClash3DKind {
+  switch (issue.category) {
+    case 'beam':
+      return 'beam_headroom';
+    case 'hvac':
+      return 'hvac_clash';
+    case 'door':
+      return 'door_clearance';
+    case 'mep':
+      return 'mep_clash';
+    case 'step':
+      return 'step_elevation';
+    default:
+      return 'opening_ceiling_clash';
   }
-  if (mode === 'proposal' && proposal) {
-    for (let i = 0; i < proposal.new_openings.length; i++) {
-      const op = proposal.new_openings[i];
-      const wall = wallMap.get(op.wall_id);
-      if (wall) list.push({ opening: op, wall, entity: { kind: 'new_opening', index: i } });
-    }
-  }
-  return list;
+}
+
+function bimIssueToSpatialClash3D(issue: BimIssue): SpatialClash3D | null {
+  if (issue.severity === 'blue' || !issue.bounds3dMm) return null;
+  const { min, max } = issue.bounds3dMm;
+  const focus: [number, number, number] = [
+    issue.focusPoint?.[0] ?? Math.round((min[0] + max[0]) / 2),
+    issue.focusPoint?.[1] ?? Math.round((min[1] + max[1]) / 2),
+    Math.round((min[2] + max[2]) / 2),
+  ];
+  return {
+    id: `rule_${issue.id}`,
+    kind: mapIssueCategoryToClashKind(issue),
+    severity: issue.severity === 'red' ? 'fail' : 'warn',
+    title: `[${issue.ruleCode}] ${issue.title}`,
+    detail: issue.detail,
+    suggestion: issue.quickFix?.label || issue.verifyAction?.label || '请结合 2D/3D 视图核实尺寸或调整布局。',
+    measuredMm: issue.dimensionLine?.actualMm ?? Math.round(max[2] - min[2]),
+    requiredMm: issue.dimensionLine?.requiredMm ?? 0,
+    focusPointMm: focus,
+    boundsMm: [min[0], min[1], min[2], max[0], max[1], max[2]],
+    entity: issue.entity,
+    ruleCode: issue.ruleCode,
+    triColorSeverity: issue.severity,
+    provenanceDriver: issue.provenanceDriver,
+  };
+}
+
+export interface SpatialIssues3DReport {
+  clashes: SpatialClash3D[];
+  issues: BimIssue[];
+  redCount: number;
+  yellowCount: number;
+  blueCount: number;
 }
 
 /**
@@ -143,8 +186,8 @@ export function detectSpatialClashes3D(
   options: SpatialClashDetectOptions
 ): SpatialClash3D[] {
   const clashes: SpatialClash3D[] = [];
-  const slabHeightMm = doc.meta.slab_height_mm ?? 2850;
-  const floorBuildupMm = doc.meta.floor_buildup_mm ?? 50;
+  const slabHeightMm = doc.meta.slab_height_mm ?? DEFAULT_SLAB_HEIGHT_MM;
+  const floorBuildupMm = doc.meta.floor_buildup_mm ?? DEFAULT_FLOOR_BUILDUP_MM;
   const netHeightMm = Math.max(2200, slabHeightMm - floorBuildupMm);
   const wardrobeHeightMm = options.wardrobeHeightMm ?? 2400;
 
@@ -394,16 +437,26 @@ export function detectSpatialClashes3D(
   }
 
   // 4. Opening top vs CeilingZone / CurtainBox clash
+  const emittedOpeningCeilingIds = new Set<string>();
   if (proposal.ceiling_plan) {
     for (const rec of activeOpenings) {
       const op = rec.opening;
       const opTop = op.sill_height_ld + op.height;
       const opMid = openingMidpoint(rec.wall, op);
+      const wLen = wallLengthMm(rec.wall.start, rec.wall.end) || 1;
+      const nx = -(rec.wall.end[1] - rec.wall.start[1]) / wLen;
+      const ny = (rec.wall.end[0] - rec.wall.start[0]) / wLen;
+      const sideOffset = rec.wall.thickness / 2 + 120;
+      const opProbes: Point2D[] = [
+        opMid,
+        [opMid[0] + nx * sideOffset, opMid[1] + ny * sideOffset],
+        [opMid[0] - nx * sideOffset, opMid[1] - ny * sideOffset],
+      ];
 
       let lowestCeiling = netHeightMm;
       let ceilingName = '吊顶';
       for (const cz of proposal.ceiling_plan.zones) {
-        if (pointInPolygon2D(opMid, cz.polygon)) {
+        if (opProbes.some((pt) => pointInPolygon2D(pt, cz.polygon))) {
           if (cz.finish_elevation_mm < lowestCeiling) {
             lowestCeiling = cz.finish_elevation_mm;
             ceilingName = cz.material_label || '吊顶';
@@ -418,6 +471,7 @@ export function detectSpatialClashes3D(
       }
 
       if (opTop > lowestCeiling + 5) {
+        emittedOpeningCeilingIds.add(op.id);
         clashes.push({
           id: `clash_op_ceil_${op.id}`,
           kind: 'opening_ceiling_clash',
@@ -442,5 +496,57 @@ export function detectSpatialClashes3D(
     }
   }
 
+  // 5. Merge 3D-bounded red/yellow issues from the pluggable rule registry (never blue checklist items)
+  const ruleEval = evaluateProposalRules(doc, proposal, {
+    wardrobeHeightMm,
+    includeBlueChecklist: false,
+  });
+  for (const issue of ruleEval.issues) {
+    if (issue.severity === 'blue' || !issue.bounds3dMm) continue;
+    // Avoid duplicating beam_headroom or opening_ceiling_clash already emitted above
+    if (issue.id.startsWith('beam02_headroom_')) continue;
+    if (
+      (issue.id.startsWith('door02_top_ceil_') || issue.id.startsWith('ac01_hvac_win_')) &&
+      issue.entity?.kind === 'opening' &&
+      emittedOpeningCeilingIds.has(issue.entity.id)
+    ) {
+      continue;
+    }
+    const mapped = bimIssueToSpatialClash3D(issue);
+    if (mapped) clashes.push(mapped);
+  }
+
   return clashes.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'fail' ? -1 : 1));
+}
+
+/**
+ * Unified 3D spatial audit returning both Three.js-ready `SpatialClash3D[]` (red + yellow only)
+ * and the full tri-color `BimIssue[]` summary (including blue site checklist count).
+ */
+export function detectSpatialIssues3D(
+  doc: BimDocument,
+  proposal: DesignProposal | null,
+  options: SpatialClashDetectOptions
+): SpatialIssues3DReport {
+  const clashes = detectSpatialClashes3D(doc, proposal, options);
+  if (options.mode === 'base' || !proposal) {
+    return {
+      clashes,
+      issues: [],
+      redCount: clashes.filter((c) => c.severity === 'fail').length,
+      yellowCount: clashes.filter((c) => c.severity === 'warn').length,
+      blueCount: 0,
+    };
+  }
+  const ruleEval = evaluateProposalRules(doc, proposal, {
+    wardrobeHeightMm: options.wardrobeHeightMm,
+    includeBlueChecklist: true,
+  });
+  return {
+    clashes,
+    issues: ruleEval.issues,
+    redCount: ruleEval.redCount,
+    yellowCount: ruleEval.yellowCount,
+    blueCount: ruleEval.blueCount,
+  };
 }

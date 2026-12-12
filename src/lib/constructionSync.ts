@@ -1,16 +1,22 @@
 import {
+  DEFAULT_FLOOR_BUILDUP_MM,
+  DEFAULT_SLAB_HEIGHT_MM,
   type BaseStructure,
+  type BimDocument,
   type BimMeta,
   type CeilingPlanData,
   type CrossDisciplineClash,
+  type DataProvenance,
   type DesignProposal,
   type Opening,
   type PavingPlanData,
   type Point2D,
   type Wall,
+  polygonAreaM2,
+  polygonCentroid,
   wallLengthMm,
 } from '../shared/bimSchema';
-import { reconstructPostRenovationRooms } from './roomTopology';
+import { pointInPolygon2D, reconstructPostRenovationRooms } from './roomTopology';
 import { generateMepPointsForProposal } from './mepAutoGenerator';
 import {
   generateCeilingAndLightingPlan,
@@ -22,6 +28,7 @@ import {
   recalculatePavingZoneMetrics,
   summarizePavingPlan,
 } from './pavingSolver';
+import { getActiveOpenings } from './wallGeometry';
 
 export type SyncTargetSheet = 'all' | 'mep' | 'ceiling' | 'lighting' | 'paving';
 
@@ -53,13 +60,42 @@ export function computeUpstreamFingerprint(
 ): string {
   const r = (n: number) => Math.round(n);
   const payload = {
-    z: [meta.slab_height_mm ?? 2850, meta.floor_buildup_mm ?? 50],
+    z: [meta.slab_height_mm ?? DEFAULT_SLAB_HEIGHT_MM, meta.floor_buildup_mm ?? DEFAULT_FLOOR_BUILDUP_MM],
     bw: base.walls.map((w) => [w.id, r(w.start[0]), r(w.start[1]), r(w.end[0]), r(w.end[1]), w.thickness, w.is_load_bearing ? 1 : 0]),
-    bo: base.openings.map((o) => [o.id, o.wall_id, o.type, r(o.offset_from_start), r(o.width)]),
+    bo: base.openings.map((o) => [
+      o.id,
+      o.wall_id,
+      o.type,
+      r(o.offset_from_start),
+      r(o.width),
+      r(o.height),
+      r(o.sill_height_ld),
+      o.trim_width_mm ?? -1,
+      o.handle_depth_mm ?? -1,
+    ]),
     bb: base.beams.map((b) => [b.id, r(b.start[0]), r(b.start[1]), r(b.end[0]), r(b.end[1]), b.width_lk, b.height_lg]),
-    dw: proposal.demolished_walls.map((d) => d.wall_id).sort(),
+    br: base.rooms.map((rm) => [rm.id, r(rm.elevation_mm), rm.elevation_source ?? 'estimated']),
+    dw: proposal.demolished_walls
+      .map((d) => [
+        d.wall_id,
+        d.segment?.[0] ? r(d.segment[0][0]) : -1,
+        d.segment?.[0] ? r(d.segment[0][1]) : -1,
+        d.segment?.[1] ? r(d.segment[1][0]) : -1,
+        d.segment?.[1] ? r(d.segment[1][1]) : -1,
+      ])
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0])) || Number(a[1]) - Number(b[1])),
     nw: proposal.new_walls.map((w) => [w.id ?? '', r(w.start[0]), r(w.start[1]), r(w.end[0]), r(w.end[1]), w.thickness]),
-    no: (proposal.new_openings || []).map((o) => [o.id, o.wall_id, o.type, r(o.offset_from_start), r(o.width)]),
+    no: (proposal.new_openings || []).map((o) => [
+      o.id,
+      o.wall_id,
+      o.type,
+      r(o.offset_from_start),
+      r(o.width),
+      r(o.height),
+      r(o.sill_height_ld),
+      o.trim_width_mm ?? -1,
+      o.handle_depth_mm ?? -1,
+    ]),
     fb: proposal.furniture_blocks.map((f) => [
       f.block_name,
       r(f.insert_point[0]),
@@ -396,29 +432,9 @@ export function evaluateCrossDisciplineClashes(
 ): CrossDisciplineClash[] {
   if (!proposal) return [];
   const clashes: CrossDisciplineClash[] = [];
-  const demolished = new Set(proposal.demolished_walls.map((d) => d.wall_id));
 
-  // Build active wall & opening lookup
-  const wallMap = new Map<string, Wall>();
-  for (const w of base.walls) {
-    if (!demolished.has(w.id)) wallMap.set(w.id, w);
-  }
-  proposal.new_walls.forEach((nw, idx) => {
-    const id = nw.id || `nw_${String(idx + 1).padStart(2, '0')}`;
-    wallMap.set(id, {
-      id,
-      start: nw.start,
-      end: nw.end,
-      thickness: nw.thickness,
-      is_load_bearing: false,
-      demolishable: true,
-    });
-  });
-
-  const activeOpenings: Opening[] = [
-    ...base.openings.filter((o) => !demolished.has(o.wall_id)),
-    ...(proposal.new_openings || []),
-  ];
+  // Partial-wall demolition aware active openings & resolved host walls via wallGeometry SSOT
+  const resolvedOpenings = getActiveOpenings(base, proposal, { includeNewOpenings: true });
 
   // 1. A-07 Luminaires vs A-01 Beams & A-06 HVAC Vents
   if (proposal.ceiling_plan) {
@@ -490,9 +506,7 @@ export function evaluateCrossDisciplineClashes(
   mepPoints.forEach((mp, idx) => {
     // Check opening overlap (skip floor drains)
     if (mp.kind !== 'drain_outlet') {
-      for (const op of activeOpenings) {
-        const w = wallMap.get(op.wall_id);
-        if (!w) continue;
+      for (const { opening: op, hostWall: w } of resolvedOpenings) {
         const len = wallLengthMm(w.start, w.end);
         if (len < 100) continue;
         const ux = (w.end[0] - w.start[0]) / len;
@@ -545,4 +559,302 @@ export function evaluateCrossDisciplineClashes(
   });
 
   return clashes;
+}
+
+/**
+ * Bidirectionally updates a room's elevation_mm / elevation_source / original_label across
+ * base_structure.rooms, every proposal's post_rooms (matched via base_room_ids, exact ID, or
+ * centroid containment fallback), and paving_plan.zones so edits in proposal stage persist
+ * across subsequent "同步施工图" (enrichProposalWithConstructionPlans) runs.
+ */
+export function applyRoomElevationUpdate(
+  doc: BimDocument,
+  roomId: string,
+  patch: { elevation_mm?: number; elevation_source?: DataProvenance; original_label?: string }
+): BimDocument {
+  const baseRooms = doc.base_structure.rooms;
+  const matchedBaseIds = new Set<string>();
+  const matchedPostIds = new Set<string>();
+
+  if (baseRooms.some((r) => r.id === roomId)) {
+    matchedBaseIds.add(roomId);
+  }
+
+  // Resolve any post_rooms whose ID matches roomId, and trace back to linked base_structure.rooms
+  for (const p of doc.design_proposals) {
+    for (const pr of p.post_rooms || []) {
+      if (pr.id === roomId) {
+        matchedPostIds.add(pr.id);
+        if (pr.base_room_ids && pr.base_room_ids.length > 0) {
+          for (const bid of pr.base_room_ids) matchedBaseIds.add(bid);
+        } else {
+          // Legacy project fallback: match base rooms whose centroid falls inside pr.polygon (or pr centroid inside base)
+          const prCenter = polygonCentroid(pr.polygon);
+          for (const br of baseRooms) {
+            if (
+              pointInPolygon2D(prCenter, br.polygon) ||
+              pointInPolygon2D(polygonCentroid(br.polygon), pr.polygon)
+            ) {
+              matchedBaseIds.add(br.id);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Forward-resolve all post_rooms linked to matchedBaseIds
+  for (const p of doc.design_proposals) {
+    for (const pr of p.post_rooms || []) {
+      if (matchedPostIds.has(pr.id)) continue;
+      if (pr.base_room_ids?.some((bid) => matchedBaseIds.has(bid))) {
+        matchedPostIds.add(pr.id);
+      } else {
+        const prCenter = polygonCentroid(pr.polygon);
+        if (
+          baseRooms.some(
+            (br) => matchedBaseIds.has(br.id) && pointInPolygon2D(prCenter, br.polygon)
+          )
+        ) {
+          matchedPostIds.add(pr.id);
+        }
+      }
+    }
+  }
+
+  const nextBaseRooms = baseRooms.map((r) =>
+    matchedBaseIds.has(r.id)
+      ? {
+          ...r,
+          ...(patch.elevation_mm !== undefined ? { elevation_mm: patch.elevation_mm } : {}),
+          ...(patch.elevation_source !== undefined
+            ? { elevation_source: patch.elevation_source }
+            : {}),
+          ...(patch.original_label !== undefined ? { original_label: patch.original_label } : {}),
+        }
+      : r
+  );
+
+  const nextProposals = doc.design_proposals.map((p) => {
+    const nextPostRooms = p.post_rooms?.map((pr) =>
+      matchedPostIds.has(pr.id) || pr.id === roomId
+        ? {
+            ...pr,
+            ...(patch.elevation_mm !== undefined ? { elevation_mm: patch.elevation_mm } : {}),
+            ...(patch.elevation_source !== undefined
+              ? { elevation_source: patch.elevation_source }
+              : {}),
+            ...(patch.original_label !== undefined ? { label: patch.original_label } : {}),
+          }
+        : pr
+    );
+
+    const nextPavingPlan =
+      p.paving_plan && patch.elevation_mm !== undefined
+        ? {
+            ...p.paving_plan,
+            zones: p.paving_plan.zones.map((z) =>
+              matchedPostIds.has(z.room_id) || matchedBaseIds.has(z.room_id) || z.room_id === roomId
+                ? { ...z, elevation_offset_mm: patch.elevation_mm! }
+                : z
+            ),
+          }
+        : p.paving_plan;
+
+    return {
+      ...p,
+      ...(nextPostRooms ? { post_rooms: nextPostRooms } : {}),
+      ...(nextPavingPlan ? { paving_plan: nextPavingPlan } : {}),
+    };
+  });
+
+  return {
+    ...doc,
+    base_structure: {
+      ...doc.base_structure,
+      rooms: nextBaseRooms,
+    },
+    design_proposals: nextProposals,
+  };
+}
+
+/**
+ * Proportionally scales the entire BimDocument (meta.registration, base_structure, and every
+ * proposal's walls, openings, furniture, MEP, post_rooms, ceiling_plan, and paving_plan) by `ratio`.
+ * Pure function suitable for single-step atomic Undo/Redo via commitDoc.
+ */
+export function applyScaleCalibrationToDoc(doc: BimDocument, ratio: number): BimDocument {
+  if (!Number.isFinite(ratio) || ratio < 0.1 || ratio > 10 || Math.abs(ratio - 1) < 1e-6) {
+    return doc;
+  }
+
+  const scalePt = (pt: Point2D): Point2D => [
+    Math.round((pt[0] * ratio) / 5) * 5,
+    Math.round((pt[1] * ratio) / 5) * 5,
+  ];
+  const scalePoly = (poly: Point2D[]): Point2D[] => poly.map(scalePt);
+
+  const nextBaseRooms = doc.base_structure.rooms.map((r) => ({
+    ...r,
+    polygon: scalePoly(r.polygon),
+  }));
+  const computedArea = nextBaseRooms.reduce((sum, r) => sum + polygonAreaM2(r.polygon), 0);
+  const prevScaleMmPerPx = doc.meta.scale_mm_per_px || 12.45;
+  const nextScaleMmPerPx = Number((prevScaleMmPerPx * ratio).toFixed(4));
+  const nextReg = doc.meta.registration
+    ? {
+        ...doc.meta.registration,
+        scaleMmPerPx: Number((doc.meta.registration.scaleMmPerPx * ratio).toFixed(4)),
+        offsetXMm: Math.round(doc.meta.registration.offsetXMm * ratio),
+        offsetYMm: Math.round(doc.meta.registration.offsetYMm * ratio),
+      }
+    : undefined;
+
+  const nextMeta: BimMeta = {
+    ...doc.meta,
+    scale_mm_per_px: nextScaleMmPerPx,
+    ...(nextReg ? { registration: nextReg } : {}),
+    usable_area_m2:
+      computedArea > 5 ? Number(computedArea.toFixed(1)) : doc.meta.usable_area_m2,
+  };
+
+  const nextBase: BaseStructure = {
+    walls: doc.base_structure.walls.map((w) => ({
+      ...w,
+      start: scalePt(w.start),
+      end: scalePt(w.end),
+    })),
+    openings: doc.base_structure.openings.map((o) => ({
+      ...o,
+      offset_from_start: Math.round((o.offset_from_start * ratio) / 10) * 10,
+      width: Math.max(500, Math.round((o.width * ratio) / 10) * 10),
+    })),
+    beams: doc.base_structure.beams.map((b) => ({
+      ...b,
+      start: scalePt(b.start),
+      end: scalePt(b.end),
+    })),
+    mep_nodes: doc.base_structure.mep_nodes.map((m) => ({
+      ...m,
+      center: scalePt(m.center),
+    })),
+    rooms: nextBaseRooms,
+  };
+
+  const nextProposals = doc.design_proposals.map((p) => {
+    const scaledPostRooms = p.post_rooms?.map((pr) => {
+      const poly = scalePoly(pr.polygon);
+      return {
+        ...pr,
+        polygon: poly,
+        area_m2: Number(polygonAreaM2(poly).toFixed(2)),
+      };
+    });
+
+    const scaledCeiling: CeilingPlanData | undefined = p.ceiling_plan
+      ? {
+          ...p.ceiling_plan,
+          zones: p.ceiling_plan.zones.map((z) => ({
+            ...z,
+            polygon: scalePoly(z.polygon),
+          })),
+          curtain_boxes: p.ceiling_plan.curtain_boxes.map((cb) => ({
+            ...cb,
+            polygon: scalePoly(cb.polygon),
+            length_mm: Math.max(300, Math.round((cb.length_mm * ratio) / 10) * 10),
+          })),
+          hvac_vents: p.ceiling_plan.hvac_vents.map((hv) => ({
+            ...hv,
+            center: scalePt(hv.center),
+          })),
+          luminaires: p.ceiling_plan.luminaires.map((lt) => ({
+            ...lt,
+            position: scalePt(lt.position),
+            ...(lt.end_position ? { end_position: scalePt(lt.end_position) } : {}),
+          })),
+          circuits: p.ceiling_plan.circuits.map((c) => ({
+            ...c,
+            switch_positions: c.switch_positions.map(scalePt),
+            arcs: c.arcs.map((a) => ({
+              from: scalePt(a.from),
+              control: scalePt(a.control),
+              to: scalePt(a.to),
+            })),
+          })),
+        }
+      : undefined;
+
+    const scaledPaving: PavingPlanData | undefined = p.paving_plan
+      ? summarizePavingPlan({
+          ...p.paving_plan,
+          zones: p.paving_plan.zones.map((z) =>
+            recalculatePavingZoneMetrics({
+              ...z,
+              polygon: scalePoly(z.polygon),
+              grid_origin: scalePt(z.grid_origin),
+              start_point: scalePt(z.start_point),
+              ...(z.drain_slope_arrow
+                ? {
+                    drain_slope_arrow: {
+                      from: scalePt(z.drain_slope_arrow.from),
+                      to: scalePt(z.drain_slope_arrow.to),
+                    },
+                  }
+                : {}),
+            })
+          ),
+          thresholds: p.paving_plan.thresholds.map((t) => ({
+            ...t,
+            polygon: scalePoly(t.polygon),
+            center: scalePt(t.center),
+            width_mm: Math.max(400, Math.round((t.width_mm * ratio) / 10) * 10),
+          })),
+        })
+      : undefined;
+
+    const scaledProposal: DesignProposal = {
+      ...p,
+      demolished_walls: p.demolished_walls.map((d) => ({
+        ...d,
+        segment: [scalePt(d.segment[0]), scalePt(d.segment[1])],
+      })),
+      new_walls: p.new_walls.map((nw) => ({
+        ...nw,
+        start: scalePt(nw.start),
+        end: scalePt(nw.end),
+      })),
+      new_openings: p.new_openings.map((no) => ({
+        ...no,
+        offset_from_start: Math.round((no.offset_from_start * ratio) / 10) * 10,
+        width: Math.max(500, Math.round((no.width * ratio) / 10) * 10),
+      })),
+      furniture_blocks: p.furniture_blocks.map((fb) => ({
+        ...fb,
+        insert_point: scalePt(fb.insert_point),
+      })),
+      mep_points: p.mep_points?.map((mp) => ({
+        ...mp,
+        position: scalePt(mp.position),
+      })),
+      ...(scaledPostRooms ? { post_rooms: scaledPostRooms } : {}),
+      ...(scaledCeiling ? { ceiling_plan: scaledCeiling } : {}),
+      ...(scaledPaving ? { paving_plan: scaledPaving } : {}),
+    };
+
+    if (p.synced_upstream_hash) {
+      scaledProposal.synced_upstream_hash = computeUpstreamFingerprint(
+        nextMeta,
+        nextBase,
+        scaledProposal
+      );
+    }
+    return scaledProposal;
+  });
+
+  return {
+    ...doc,
+    meta: nextMeta,
+    base_structure: nextBase,
+    design_proposals: nextProposals,
+  };
 }

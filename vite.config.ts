@@ -19,8 +19,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -30,7 +30,68 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
+      },
+    },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (id.includes('node_modules')) {
+              if (id.includes('three')) return 'vendor-three';
+              if (id.includes('xlsx')) return 'vendor-xlsx';
+              if (
+                id.includes('jspdf') ||
+                id.includes('fflate') ||
+                id.includes('canvg') ||
+                id.includes('svgpath') ||
+                id.includes('html2canvas') ||
+                id.includes('dompurify') ||
+                id.includes('core-js') ||
+                id.includes('rgbcolor') ||
+                id.includes('stackblur') ||
+                id.includes('raf') ||
+                id.includes('performance-now')
+              ) {
+                return undefined;
+              }
+              if (id.includes('@flatten-js')) return 'vendor-geometry';
+              if (id.includes('lucide-react') || id.includes('motion')) return 'vendor-ui';
+              if (id.includes('react') || id.includes('zustand') || id.includes('scheduler')) {
+                return 'vendor-react';
+              }
+              return 'vendor-misc';
+            }
+            if (
+              id.includes('/src/lib/dxfExporter') ||
+              id.includes('/src/lib/boqCalculator') ||
+              id.includes('/src/lib/boqExcelExporter') ||
+              id.includes('/src/lib/pythonReferenceExport')
+            ) {
+              return 'bim-exporters';
+            }
+            if (
+              id.includes('/src/lib/rules/') ||
+              id.includes('/src/lib/wallGeometry') ||
+              id.includes('/src/lib/ergonomicSolver') ||
+              id.includes('/src/lib/ceilingSolver') ||
+              id.includes('/src/lib/pavingSolver') ||
+              id.includes('/src/lib/mepAutoGenerator') ||
+              id.includes('/src/lib/constructionSync') ||
+              id.includes('/src/lib/roomTopology')
+            ) {
+              return 'bim-solvers';
+            }
+            if (
+              id.includes('/src/components/CadCanvas') ||
+              id.includes('/src/components/RightInspector') ||
+              id.includes('/src/components/LeftSidebar')
+            ) {
+              return 'cad-workspace';
+            }
+            return undefined;
+          },
+        },
       },
     },
     server: {

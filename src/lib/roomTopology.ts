@@ -8,37 +8,18 @@ import {
   polygonAreaM2,
   polygonCentroid,
 } from '../shared/bimSchema';
+import {
+  type ActiveWallSegment,
+  getActiveWallSegments,
+} from './wallGeometry';
 
-export interface ActiveWallSegment {
-  id: string;
-  start: Point2D;
-  end: Point2D;
-  thickness: number;
-  is_load_bearing: boolean;
-}
+export type { ActiveWallSegment };
 
 export function collectActiveSolidWalls(
   base: BaseStructure,
   proposal: DesignProposal | null
 ): ActiveWallSegment[] {
-  const demolished = new Set((proposal?.demolished_walls || []).map((d) => d.wall_id));
-  const retained: ActiveWallSegment[] = base.walls
-    .filter((w) => !demolished.has(w.id))
-    .map((w) => ({
-      id: w.id,
-      start: w.start,
-      end: w.end,
-      thickness: w.thickness || 180,
-      is_load_bearing: w.is_load_bearing,
-    }));
-  const newlyBuilt: ActiveWallSegment[] = (proposal?.new_walls || []).map((nw, idx) => ({
-    id: nw.id || `nw_${String(idx + 1).padStart(2, '0')}`,
-    start: nw.start,
-    end: nw.end,
-    thickness: nw.thickness || 120,
-    is_load_bearing: false,
-  }));
-  return [...retained, ...newlyBuilt];
+  return getActiveWallSegments(base, proposal, { includeNewWalls: true });
 }
 
 export function pointInPolygon2D(pt: Point2D, poly: Point2D[]): boolean {
@@ -267,6 +248,30 @@ function simplifyOrthogonalPolygon(pts: Point2D[]): Point2D[] {
   return out.length >= 3 ? out : pts;
 }
 
+function resolveRoomElevationMm(
+  rawElev: number | undefined,
+  elevSource: 'extracted' | 'estimated' | 'verified' | undefined,
+  fnKind: RoomFunctionKind
+): { elevation_mm: number; elevation_source: 'extracted' | 'estimated' | 'verified' } {
+  const isFiniteVal = typeof rawElev === 'number' && Number.isFinite(rawElev);
+  if (isFiniteVal && (rawElev !== 0 || elevSource === 'verified' || elevSource === 'extracted')) {
+    return {
+      elevation_mm: rawElev,
+      elevation_source: elevSource || 'extracted',
+    };
+  }
+  if (isFiniteVal && rawElev === 0 && elevSource === 'estimated') {
+    return { elevation_mm: 0, elevation_source: 'estimated' };
+  }
+  if (fnKind === 'bathroom') {
+    return { elevation_mm: -20, elevation_source: 'estimated' };
+  }
+  return {
+    elevation_mm: isFiniteVal ? rawElev : 0,
+    elevation_source: elevSource || 'estimated',
+  };
+}
+
 function fallbackFromBaseRooms(
   base: BaseStructure,
   proposal: DesignProposal | null
@@ -277,13 +282,16 @@ function fallbackFromBaseRooms(
     );
     const fn = classifyRoomFunction(r.original_label, furns);
     const wet = isWetRoomFunction(fn);
+    const elev = resolveRoomElevationMm(r.elevation_mm, r.elevation_source, fn);
     return {
       id: r.id,
       label: r.original_label,
       function_kind: fn,
       polygon: r.polygon,
       area_m2: Number(polygonAreaM2(r.polygon).toFixed(2)),
-      elevation_mm: wet && fn === 'bathroom' ? -20 : r.elevation_mm || 0,
+      elevation_mm: elev.elevation_mm,
+      elevation_source: elev.elevation_source,
+      base_room_ids: [r.id],
       is_wet_zone: wet,
       source: 'fallback_base',
     };
@@ -415,8 +423,17 @@ export function reconstructPostRenovationRooms(
       const areaM2 = polygonAreaM2(poly);
       if (poly.length < 3 || areaM2 < 1.1) continue;
 
-      // Determine semantic room identity from overlapped base rooms + contained furniture
-      const baseHits = new Map<string, { label: string; weight: number }>();
+      // Determine semantic room identity & elevation from overlapped base rooms + contained furniture
+      const baseHits = new Map<
+        string,
+        {
+          id: string;
+          label: string;
+          weight: number;
+          elevation_mm: number;
+          elevation_source?: 'extracted' | 'estimated' | 'verified';
+        }
+      >();
       for (const [cx, cy] of cluster) {
         const cellMid: Point2D = [(xs[cx] + xs[cx + 1]) / 2, (ys[cy] + ys[cy + 1]) / 2];
         const cellArea = ((xs[cx + 1] - xs[cx]) * (ys[cy + 1] - ys[cy])) / 1_000_000;
@@ -424,8 +441,11 @@ export function reconstructPostRenovationRooms(
           if (pointInPolygon2D(cellMid, br.polygon)) {
             const prev = baseHits.get(br.id);
             baseHits.set(br.id, {
+              id: br.id,
               label: br.original_label,
               weight: (prev?.weight || 0) + cellArea,
+              elevation_mm: br.elevation_mm,
+              elevation_source: br.elevation_source,
             });
             break;
           }
@@ -436,9 +456,8 @@ export function reconstructPostRenovationRooms(
         pointInPolygon2D(f.insert_point, poly)
       );
 
-      const significantHits = Array.from(baseHits.values())
-        .filter((h) => h.weight >= Math.min(1.5, areaM2 * 0.18))
-        .sort((a, b) => b.weight - a.weight);
+      const allHitsSorted = Array.from(baseHits.values()).sort((a, b) => b.weight - a.weight);
+      const significantHits = allHitsSorted.filter((h) => h.weight >= Math.min(1.5, areaM2 * 0.18));
 
       let label = '';
       if (significantHits.length >= 2) {
@@ -474,13 +493,25 @@ export function reconstructPostRenovationRooms(
 
       const fnKind = classifyRoomFunction(label, furnInRoom);
       const wet = isWetRoomFunction(fnKind);
+      const dominantHit = significantHits[0] || allHitsSorted[0];
+      const linkedBaseIds = (significantHits.length > 0 ? significantHits : allHitsSorted).map(
+        (h) => h.id
+      );
+      const resolvedElev = dominantHit
+        ? resolveRoomElevationMm(dominantHit.elevation_mm, dominantHit.elevation_source, fnKind)
+        : {
+            elevation_mm: fnKind === 'bathroom' ? -20 : 0,
+            elevation_source: 'estimated' as const,
+          };
       reconstructed.push({
         id: `pr_${String(seq++).padStart(2, '0')}`,
         label,
         function_kind: fnKind,
         polygon: poly,
         area_m2: Number(areaM2.toFixed(2)),
-        elevation_mm: fnKind === 'bathroom' ? -20 : 0,
+        elevation_mm: resolvedElev.elevation_mm,
+        elevation_source: resolvedElev.elevation_source,
+        base_room_ids: linkedBaseIds,
         is_wet_zone: wet,
         source: 'reconstructed',
       });

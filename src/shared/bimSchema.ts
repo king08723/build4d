@@ -187,6 +187,42 @@ export const CAD_LAYERS: CadLayerSpec[] = [
   },
 ];
 
+export const DEFAULT_SLAB_HEIGHT_MM = 2800;
+export const DEFAULT_FLOOR_BUILDUP_MM = 50;
+export const DEFAULT_DOOR_TRIM_WIDTH_MM = 70;
+export const DEFAULT_DOOR_HANDLE_DEPTH_MM = 60;
+
+export type DataProvenance = 'extracted' | 'estimated' | 'verified';
+
+export interface FloorplanRegistration {
+  imageWidthPx: number;
+  imageHeightPx: number;
+  scaleMmPerPx: number;
+  offsetXMm: number;
+  offsetYMm: number;
+  sourceType: 'cad' | 'photo' | 'sketch';
+  autoRectified: boolean;
+}
+
+export interface SiteChecklistItem {
+  id: string;
+  ruleCode: string;
+  category:
+    | 'electrical_box'
+    | 'gas_pipe'
+    | 'ac_hole'
+    | 'floor_drain'
+    | 'beam_check'
+    | 'elevation_check'
+    | 'water_valve';
+  title: string;
+  instruction: string;
+  roomName?: string;
+  checked: boolean;
+  verifiedNote?: string;
+  relatedEntityId?: string;
+}
+
 export interface BimMeta {
   unit: 'mm';
   north_angle_deg: number;
@@ -194,10 +230,14 @@ export interface BimMeta {
   scale_mm_per_px: number;
   project_name?: string;
   baseline_locked?: boolean;
-  /** Structural slab soffit clear height (mm), typically 2800~3000mm */
+  /** Structural slab soffit clear height (mm), default DEFAULT_SLAB_HEIGHT_MM = 2800mm */
   slab_height_mm?: number;
+  slab_height_source?: DataProvenance;
   /** Finished floor build-up thickness (mm), typically 50mm (tile) ~ 80mm (underfloor heating) */
   floor_buildup_mm?: number;
+  floor_buildup_source?: DataProvenance;
+  /** Proportional bitmap registration metadata from auto-rectified source floorplan */
+  registration?: FloorplanRegistration;
 }
 
 export interface Wall {
@@ -221,6 +261,11 @@ export interface Opening {
   height: number; // CH / MH
   sill_height_ld: number; // LD
   swing_dir: SwingDir;
+  /** Door casing / trim width in mm (default 70, frameless invisible door = 0) */
+  trim_width_mm?: number;
+  /** Door handle projection depth in mm (default 60) */
+  handle_depth_mm?: number;
+  source?: DataProvenance;
 }
 
 export interface Beam {
@@ -229,9 +274,18 @@ export interface Beam {
   end: Point2D;
   width_lk: number;
   height_lg: number;
+  source?: DataProvenance;
+  is_custom?: boolean;
 }
 
-export type MepNodeType = 'sewage_stack' | 'flue' | 'water_riser' | 'floor_drain';
+export type MepNodeType =
+  | 'sewage_stack'
+  | 'flue'
+  | 'water_riser'
+  | 'floor_drain'
+  | 'ac_hole'
+  | 'gas_meter'
+  | 'main_water_valve';
 
 export interface MepNode {
   id: string;
@@ -239,6 +293,7 @@ export interface MepNode {
   center: Point2D;
   radius: number;
   movable: boolean;
+  source?: DataProvenance;
 }
 
 export interface Room {
@@ -246,6 +301,7 @@ export interface Room {
   original_label: string;
   polygon: Point2D[];
   elevation_mm: number;
+  elevation_source?: DataProvenance;
   adjacent_room_ids: string[];
 }
 
@@ -269,6 +325,9 @@ export interface PostRenovationRoom {
   polygon: Point2D[];
   area_m2: number;
   elevation_mm: number;
+  elevation_source?: DataProvenance;
+  /** Linked base_structure.rooms IDs ordered by overlapped area (dominant first) */
+  base_room_ids?: string[];
   is_wet_zone: boolean;
   source: 'reconstructed' | 'fallback_base';
 }
@@ -302,6 +361,9 @@ export interface FurnitureBlock {
   rotation_deg: number; // Degrees clockwise in CAD top-down
   width: number; // Local X dimension in mm
   depth: number; // Local Y dimension in mm
+  ac_type?: 'wall_split' | 'ducted' | 'central';
+  z_min_mm?: number;
+  z_max_mm?: number;
 }
 
 export type ProposalMepSystem = 'electrical' | 'plumbing';
@@ -676,6 +738,29 @@ export interface DesignProposal {
   paving_plan?: PavingPlanData;
   /** Deterministic fingerprint of upstream A-01~A-04 state when A-05~A-08 was last synced */
   synced_upstream_hash?: string;
+  /** Step B generated 2D colored floorplan design image URL or data URL */
+  design_plan_image_url?: string;
+  /** Alignment confidence (0..1) from Step C dual-image joint parsing */
+  alignment_confidence?: number;
+  /** Site verification checklist items derived from hidden/unlabeled engineering items */
+  site_checklist?: SiteChecklistItem[];
+}
+
+export interface DesignPlanAsset {
+  id: string;
+  planId: string;
+  planName: string;
+  directionFocus: string;
+  mimeType: string;
+  imageDataUrl: string;
+  /** Optional raw base64 present right after AI generation */
+  imageBase64?: string;
+  /** Linked BIM proposal ID after Step C joint-parse (null/undefined = unlinked draft) */
+  proposalId?: string | null;
+  /** Generation batch identifier */
+  batchId?: string | null;
+  createdAt: number;
+  persisted?: boolean;
 }
 
 export interface CrossDisciplineClash {
@@ -736,6 +821,7 @@ export interface ComplianceCheckItem {
   measuredMm?: number;
   requiredMm?: number;
   focusPoint?: Point2D;
+  dimensionLine?: { p1: Point2D; p2: Point2D; actualMm: number; requiredMm: number; label?: string };
 }
 
 export interface ComplianceReport {
@@ -743,13 +829,23 @@ export interface ComplianceReport {
   warnCount: number;
   failCount: number;
   checks: ComplianceCheckItem[];
+  /** Unified tri-color BIM rule engine issues (Phase 2) */
+  issues?: import('../lib/rules/types').BimIssue[];
+  redCount?: number;
+  yellowCount?: number;
+  blueCount?: number;
+  siteChecklist?: SiteChecklistItem[];
 }
 
 export type SpatialClash3DKind =
   | 'beam_headroom'
   | 'cabinet_window'
   | 'vanity_mirror_clash'
-  | 'opening_ceiling_clash';
+  | 'opening_ceiling_clash'
+  | 'hvac_clash'
+  | 'door_clearance'
+  | 'mep_clash'
+  | 'step_elevation';
 
 export interface SpatialClash3D {
   id: string;
@@ -765,6 +861,9 @@ export interface SpatialClash3D {
   /** 3D highlight bounds [minX, minY, minZ, maxX, maxY, maxZ] in mm (BIM XY + elevation Z) */
   boundsMm: [number, number, number, number, number, number];
   entity?: SelectedEntity;
+  ruleCode?: string;
+  triColorSeverity?: 'red' | 'yellow' | 'blue';
+  provenanceDriver?: DataProvenance;
 }
 
 export function polygonAreaM2(polygon: Point2D[]): number {

@@ -22,9 +22,9 @@ import {
   Save,
   SlidersHorizontal,
   Sun,
+  Wand2,
 } from 'lucide-react';
 import {
-  CAD_LAYERS,
   HVAC_VENT_META,
   LUMINAIRE_META,
   MEP_POINT_META,
@@ -34,6 +34,7 @@ import {
   type CeilingZone,
   type CrossDisciplineClash,
   type CurtainBox,
+  type DataProvenance,
   type DesignProposal,
   type DrawingSheetMode,
   type ExportSheetId,
@@ -62,7 +63,14 @@ import { type CvPreAnalysisResult, analyzeFloorplanBitmap } from './lib/cvPreAna
 import type { RectificationStats } from './lib/floorplanRectifier';
 import { enforceAndSolveProposal, evaluateProposalCompliance } from './lib/ergonomicSolver';
 import {
+  DEFAULT_OPENING_SPECS,
+  computeOpeningPlacementOnWall,
+  createDefaultRoomPolygon,
+} from './lib/baseEditorHelpers';
+import {
   type SyncTargetSheet,
+  applyRoomElevationUpdate,
+  applyScaleCalibrationToDoc,
   enrichProposalWithConstructionPlans,
   evaluateCrossDisciplineClashes,
   isConstructionPlanStale,
@@ -80,8 +88,15 @@ import {
   calculateBimBoq,
 } from './lib/boqCalculator';
 import { exportBoqToCsv, exportBoqToExcel } from './lib/boqExcelExporter';
-import { CadCanvas, type ProofingTool } from './components/CadCanvas';
-import { LeftSidebar, type LeftDrawerTab } from './components/LeftSidebar';
+import {
+  type ClipboardSummary,
+  type EntityClipboardState,
+  buildClipboardPayload,
+  canCopyEntity,
+  executeClipboardPaste,
+} from './lib/entityClipboard';
+import { CadCanvas } from './components/CadCanvas';
+import { LeftSidebar } from './components/LeftSidebar';
 import { RightInspector } from './components/RightInspector';
 import { CodeExportModal } from './components/CodeExportModal';
 import { AuthModal, type AuthSuccessPayload } from './components/AuthModal';
@@ -98,6 +113,18 @@ import type {
   ProjectSummary,
   PublicUserModelConfig,
 } from './shared/modelConfig';
+import { DesignPlanStudioModal } from './components/DesignPlanStudioModal';
+import {
+  applyQuickFixToDocument,
+  applySiteChecklistToggle,
+  applyVerifyActionToDocument,
+} from './lib/triColorAuditActions';
+import type { BimQuickFix, BimVerifyAction } from './lib/rules';
+import type { DesignPlanAsset, SiteChecklistItem } from './shared/bimSchema';
+import { EMPTY_BIM_DOCUMENT, useBimStore } from './store/useBimStore';
+import { useViewportStore } from './store/useViewportStore';
+import { useWorkflowStore } from './store/useWorkflowStore';
+import { useRenderStore } from './store/useRenderStore';
 
 const Model3dWorkspace = lazy(() => import('./components/Model3dWorkspace'));
 const RenderWorkspace = lazy(() => import('./components/RenderWorkspace'));
@@ -109,39 +136,8 @@ import {
   saveWorkspaceCache,
 } from './dev/sampleFloorplan88';
 
-const INITIAL_LAYER_VISIBILITY = CAD_LAYERS.reduce(
-  (acc, l) => {
-    acc[l.id] = true;
-    return acc;
-  },
-  {} as Record<CadLayerId, boolean>
-);
-
-const EMPTY_BIM_DOCUMENT: BimDocument = {
-  meta: {
-    unit: 'mm',
-    north_angle_deg: 0,
-    usable_area_m2: 0,
-    scale_mm_per_px: 12.45,
-    project_name: '未命名户型工程',
-    baseline_locked: false,
-    slab_height_mm: 2850,
-    floor_buildup_mm: 50,
-  },
-  base_structure: {
-    walls: [],
-    openings: [],
-    beams: [],
-    mep_nodes: [],
-    rooms: [],
-  },
-  design_proposals: [],
-};
-
 const isDownstreamStage = (s: WorkflowStage): boolean =>
   s === 'boq' || s === 'model3d' || s === 'render';
-
-const MAX_HISTORY = 50;
 
 const EXPORT_SHEET_META: { id: ExportSheetId; code: string; label: string }[] = [
   { id: 'original', code: 'A-01', label: '原图' },
@@ -509,66 +505,144 @@ export default function App() {
   }
   const initialCache = initialCacheRef.current;
 
-  const [history, setHistory] = useState<{
-    past: BimDocument[];
-    present: BimDocument;
-    future: BimDocument[];
-  }>(() => ({
-    past: [],
-    present: initialCache?.doc || EMPTY_BIM_DOCUMENT,
-    future: [],
-  }));
-  const doc = history.present;
-  const dragSnapshotPendingRef = useRef(false);
+  // Hydrate Zustand stores once from optional dev localStorage cache
+  const storeHydratedRef = useRef(false);
+  if (!storeHydratedRef.current) {
+    storeHydratedRef.current = true;
+    if (initialCache?.doc) {
+      const cached = initialCache.stage as string | undefined;
+      const hasCachedFinalized = Boolean(
+        initialCache.finalizedProposalId &&
+          initialCache.doc.design_proposals?.some(
+            (p) => p.proposal_id === initialCache.finalizedProposalId
+          )
+      );
+      const resolvedStage: WorkflowStage =
+        cached === 'base' || cached === 'design'
+          ? cached
+          : cached === 'boq' || cached === 'model3d' || cached === 'render'
+            ? hasCachedFinalized
+              ? cached
+              : 'design'
+            : cached === 'export'
+              ? 'design'
+              : 'base';
+      useBimStore.getState().resetDocument(initialCache.doc, {
+        activeProposalId:
+          initialCache.activeProposalId ?? initialCache.doc.design_proposals?.[0]?.proposal_id ?? null,
+        finalizedProposalId: initialCache.finalizedProposalId ?? null,
+      });
+      useWorkflowStore.setState({
+        stage: resolvedStage,
+        leftDrawerTab: resolvedStage === 'design' ? 'ai' : 'import',
+      });
+    }
+  }
 
-  const [aiOriginalProposals, setAiOriginalProposals] = useState<Record<string, DesignProposal>>(() => {
-    const map: Record<string, DesignProposal> = {};
-    for (const p of initialCache?.doc?.design_proposals || []) {
-      map[p.proposal_id] = JSON.parse(JSON.stringify(p));
-    }
-    return map;
-  });
-  const [stage, setStage] = useState<WorkflowStage>(() => {
-    const cached = initialCache?.stage as string | undefined;
-    const hasCachedFinalized = Boolean(
-      initialCache?.finalizedProposalId &&
-        initialCache?.doc?.design_proposals?.some(
-          (p) => p.proposal_id === initialCache.finalizedProposalId
-        )
-    );
-    if (cached === 'base' || cached === 'design') return cached;
-    if (cached === 'boq' || cached === 'model3d' || cached === 'render') {
-      return hasCachedFinalized ? cached : 'design';
-    }
-    if (cached === 'export') return 'design';
-    return 'base';
-  });
-  const [activeProposalId, setActiveProposalId] = useState<string | null>(
-    () => initialCache?.activeProposalId ?? initialCache?.doc?.design_proposals?.[0]?.proposal_id ?? null
-  );
-  const [finalizedProposalId, setFinalizedProposalId] = useState<string | null>(
-    () => initialCache?.finalizedProposalId ?? null
-  );
-  const [visibleLayers, setVisibleLayers] = useState<Record<CadLayerId, boolean>>(
-    INITIAL_LAYER_VISIBILITY
-  );
-  const [selectedEntity, setSelectedEntity] = useState<SelectedEntity>(null);
-  const [activeTool, setActiveTool] = useState<ProofingTool>('select');
-  const [leftPanelOpen, setLeftPanelOpen] = useState(false);
-  const [rightPanelOpen, setRightPanelOpen] = useState(false);
-  const [leftDrawerTab, setLeftDrawerTab] = useState<LeftDrawerTab>(() =>
-    stage === 'design' ? 'ai' : 'import'
-  );
+  // Domain Store 1: BIM SSOT & Undo/Redo History
+  const doc = useBimStore((s) => s.doc);
+  const canUndo = useBimStore((s) => s.past.length > 0);
+  const canRedo = useBimStore((s) => s.future.length > 0);
+  const aiOriginalProposals = useBimStore((s) => s.aiOriginalProposals);
+  const activeProposalId = useBimStore((s) => s.activeProposalId);
+  const finalizedProposalId = useBimStore((s) => s.finalizedProposalId);
+  const resetDocument = useBimStore((s) => s.resetDocument);
+  const commitDoc = useBimStore((s) => s.commitDoc);
+  const handleBeginDragHistory = useBimStore((s) => s.beginDragHistory);
+  const updateDocDuringDrag = useBimStore((s) => s.updateDocDuringDrag);
+  const setDocNoHistory = useBimStore((s) => s.setDocNoHistory);
+  const undoBim = useBimStore((s) => s.undo);
+  const redoBim = useBimStore((s) => s.redo);
+  const setAiOriginalProposals = useBimStore((s) => s.setAiOriginalProposals);
+  const setActiveProposalId = useBimStore((s) => s.setActiveProposalId);
+  const setFinalizedProposalId = useBimStore((s) => s.setFinalizedProposalId);
+
+  // Domain Store 2: Viewport & Drafting Tools
+  const visibleLayers = useViewportStore((s) => s.visibleLayers);
+  const selectedEntity = useViewportStore((s) => s.selectedEntity);
+  const activeTool = useViewportStore((s) => s.activeTool);
+  const focusPoint = useViewportStore((s) => s.focusPoint);
+  const designSheet = useViewportStore((s) => s.designSheet);
+  const showQuadPreview = useViewportStore((s) => s.showQuadPreview);
+  const showRenovationOverlay = useViewportStore((s) => s.showRenovationOverlay);
+  const showMepOverlay = useViewportStore((s) => s.showMepOverlay);
+  const linkFurnitureMove = useViewportStore((s) => s.linkFurnitureMove);
+  const pendingFurnitureBlock = useViewportStore((s) => s.pendingFurnitureBlock);
+  const pendingFurnitureRotation = useViewportStore((s) => s.pendingFurnitureRotation);
+  const pendingMepKind = useViewportStore((s) => s.pendingMepKind);
+  const pendingHvacKind = useViewportStore((s) => s.pendingHvacKind);
+  const pendingLuminaireKind = useViewportStore((s) => s.pendingLuminaireKind);
+  const pendingOpeningType = useViewportStore((s) => s.pendingOpeningType);
+  const newDoorType = useViewportStore((s) => s.newDoorType);
+  const toggleLayer = useViewportStore((s) => s.toggleLayer);
+  const setSelectedEntity = useViewportStore((s) => s.setSelectedEntity);
+  const setActiveTool = useViewportStore((s) => s.setActiveTool);
+  const setFocusPoint = useViewportStore((s) => s.setFocusPoint);
+  const setDesignSheet = useViewportStore((s) => s.setDesignSheet);
+  const setShowQuadPreview = useViewportStore((s) => s.setShowQuadPreview);
+  const setShowRenovationOverlay = useViewportStore((s) => s.setShowRenovationOverlay);
+  const setShowMepOverlay = useViewportStore((s) => s.setShowMepOverlay);
+  const setLinkFurnitureMove = useViewportStore((s) => s.setLinkFurnitureMove);
+  const setPendingFurnitureBlock = useViewportStore((s) => s.setPendingFurnitureBlock);
+  const setPendingFurnitureRotation = useViewportStore((s) => s.setPendingFurnitureRotation);
+  const setPendingMepKind = useViewportStore((s) => s.setPendingMepKind);
+  const setPendingHvacKind = useViewportStore((s) => s.setPendingHvacKind);
+  const setPendingLuminaireKind = useViewportStore((s) => s.setPendingLuminaireKind);
+  const setPendingOpeningType = useViewportStore((s) => s.setPendingOpeningType);
+  const setNewDoorType = useViewportStore((s) => s.setNewDoorType);
+
+  // Domain Store 3: Workflow & AI Pipeline UI State
+  const stage = useWorkflowStore((s) => s.stage);
+  const leftPanelOpen = useWorkflowStore((s) => s.leftPanelOpen);
+  const rightPanelOpen = useWorkflowStore((s) => s.rightPanelOpen);
+  const leftDrawerTab = useWorkflowStore((s) => s.leftDrawerTab);
+  const appTheme = useWorkflowStore((s) => s.appTheme);
+  const toastMessage = useWorkflowStore((s) => s.toastMessage);
+  const cvResult = useWorkflowStore((s) => s.cvResult);
+  const rectifiedOverlayUrl = useWorkflowStore((s) => s.rectifiedOverlayUrl);
+  const targetWidthMm = useWorkflowStore((s) => s.targetWidthMm);
+  const isParsing = useWorkflowStore((s) => s.isParsing);
+  const parseProgress = useWorkflowStore((s) => s.parseProgress);
+  const parseError = useWorkflowStore((s) => s.parseError);
+  const rectificationStats = useWorkflowStore((s) => s.rectificationStats);
+  const clientBrief = useWorkflowStore((s) => s.clientBrief);
+  const isGeneratingProposals = useWorkflowStore((s) => s.isGeneratingProposals);
+  const designProgress = useWorkflowStore((s) => s.designProgress);
+  const designError = useWorkflowStore((s) => s.designError);
+  const setStage = useWorkflowStore((s) => s.setStage);
+  const setLeftPanelOpen = useWorkflowStore((s) => s.setLeftPanelOpen);
+  const setRightPanelOpen = useWorkflowStore((s) => s.setRightPanelOpen);
+  const setLeftDrawerTab = useWorkflowStore((s) => s.setLeftDrawerTab);
+  const setAppTheme = useWorkflowStore((s) => s.setAppTheme);
+  const setToastMessage = useWorkflowStore((s) => s.setToastMessage);
+  const setCvResult = useWorkflowStore((s) => s.setCvResult);
+  const setRectifiedOverlayUrl = useWorkflowStore((s) => s.setRectifiedOverlayUrl);
+  const setTargetWidthMm = useWorkflowStore((s) => s.setTargetWidthMm);
+  const setIsParsing = useWorkflowStore((s) => s.setIsParsing);
+  const setParseProgress = useWorkflowStore((s) => s.setParseProgress);
+  const setParseError = useWorkflowStore((s) => s.setParseError);
+  const setRectificationStats = useWorkflowStore((s) => s.setRectificationStats);
+  const setClientBrief = useWorkflowStore((s) => s.setClientBrief);
+  const setIsGeneratingProposals = useWorkflowStore((s) => s.setIsGeneratingProposals);
+  const setDesignProgress = useWorkflowStore((s) => s.setDesignProgress);
+  const setDesignError = useWorkflowStore((s) => s.setDesignError);
+
+  // Domain Store 4: Stage 5 Render Gallery & Style State
+  const renderGallery = useRenderStore((s) => s.renderGallery);
+  const renderStyleId = useRenderStore((s) => s.renderStyleId);
+  const renderSyncStates = useRenderStore((s) => s.renderSyncStates);
+  const setRenderGallery = useRenderStore((s) => s.setRenderGallery);
+  const setRenderStyleId = useRenderStore((s) => s.setRenderStyleId);
+  const setRenderSyncStates = useRenderStore((s) => s.setRenderSyncStates);
+
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
-  const [appTheme, setAppTheme] = useState<'light' | 'dark'>(() => {
-    try {
-      const saved = window.localStorage.getItem('build4d_theme_v1');
-      if (saved === 'dark' || saved === 'light') return saved;
-    } catch {
-      // Ignore storage errors in restricted environments
-    }
-    return 'light';
-  });
+  const [isGeneratingDesignPlans, setIsGeneratingDesignPlans] = useState(false);
+  const [designPlanProgress, setDesignPlanProgress] = useState<string | null>(null);
+  const [designPlanCandidates, setDesignPlanCandidates] = useState<DesignPlanAsset[]>([]);
+  const [designPlanStudioOpen, setDesignPlanStudioOpen] = useState(false);
+  const [designPlanStudioInitialId, setDesignPlanStudioInitialId] = useState<string | null>(null);
+  const [canvasDesignPlanId, setCanvasDesignPlanId] = useState<string | null>(null);
+  const [jointParsingPlanId, setJointParsingPlanId] = useState<string | null>(null);
 
   useEffect(() => {
     window.document.documentElement.dataset.theme = appTheme;
@@ -587,12 +661,6 @@ export default function App() {
   const handleRegisterRenderExporters = useCallback((actions: RenderExportActions | null) => {
     renderExportersRef.current = actions;
   }, []);
-  // Stage 5: Render gallery (fixed 5 slots per project, backed by cloud disk storage when logged in)
-  const [renderGallery, setRenderGallery] = useState<GeneratedRenderItem[]>([]);
-  const [renderStyleId, setRenderStyleId] = useState<RenderStyleId>('modern_minimal');
-  const [renderSyncStates, setRenderSyncStates] = useState<
-    Partial<Record<FixedRenderSlotId, RenderSlotSyncState>>
-  >({});
 
   // Auth, Model Router & Cloud Projects State
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
@@ -643,32 +711,6 @@ export default function App() {
     window.addEventListener('pointerdown', onPointerDown);
     return () => window.removeEventListener('pointerdown', onPointerDown);
   }, [exportMenuOpen]);
-
-  // Stage 1: Hybrid Vision state
-  const [cvResult, setCvResult] = useState<CvPreAnalysisResult | null>(null);
-  const [targetWidthMm, setTargetWidthMm] = useState<string>('');
-  const [isParsing, setIsParsing] = useState(false);
-  const [parseProgress, setParseProgress] = useState<string | null>(null);
-  const [parseError, setParseError] = useState<string | null>(null);
-  const [rectificationStats, setRectificationStats] = useState<RectificationStats | null>(null);
-
-  // Stage 2: AI Spatial Planning & Refinement state
-  const [clientBrief, setClientBrief] = useState<string>(
-    '三口之家改善居住，希望扩大客餐厅采光通透感，保留独立书房兼客卧，卫生间尽量实现干湿分离，并增加入户与卧室通顶收纳。'
-  );
-  const [isGeneratingProposals, setIsGeneratingProposals] = useState(false);
-  const [designProgress, setDesignProgress] = useState<string | null>(null);
-  const [designError, setDesignError] = useState<string | null>(null);
-  const [focusPoint, setFocusPoint] = useState<Point2D | null>(null);
-  const [showRenovationOverlay, setShowRenovationOverlay] = useState(true);
-  const [showMepOverlay, setShowMepOverlay] = useState(false);
-  const [linkFurnitureMove, setLinkFurnitureMove] = useState(true);
-  const [pendingFurnitureBlock, setPendingFurnitureBlock] = useState<string>('SOFA_3SEAT_2400');
-  const [pendingFurnitureRotation, setPendingFurnitureRotation] = useState<number>(0);
-  const [pendingMepKind, setPendingMepKind] = useState<ProposalMepPointKind>('socket_5hole');
-  const [pendingHvacKind, setPendingHvacKind] = useState<HvacVentKind>('supply_return');
-  const [pendingLuminaireKind, setPendingLuminaireKind] = useState<LuminaireKind>('downlight');
-  const [newDoorType, setNewDoorType] = useState<'door' | 'sliding_door'>('door');
 
   // Stage 3: BOQ Calculation & Pricing state
   const [boqSettings, setBoqSettings] = useState<BoqCalculationSettings>(() => ({
@@ -734,11 +776,9 @@ export default function App() {
   }, [authBootChecked, authUser, cloudSessionReady, activeProjectId]);
 
   // Stage 2 integrated Export & Code Modal state
-  const [designSheet, setDesignSheet] = useState<ExportSheetId>('layout');
-  const [showQuadPreview, setShowQuadPreview] = useState(false);
   const [dxfOptions, setDxfOptions] = useState<DxfExportOptions>(DEFAULT_DXF_OPTIONS);
   const [codeModalOpen, setCodeModalOpen] = useState(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [entityClipboard, setEntityClipboard] = useState<EntityClipboardState | null>(null);
 
   const sheetMode: DrawingSheetMode =
     stage === 'base' ? 'original' : showQuadPreview ? 'quad' : designSheet;
@@ -746,21 +786,21 @@ export default function App() {
   const handleCanvasSelectEntity = useCallback(
     (entity: SelectedEntity) => {
       setSelectedEntity(entity);
-      if (stage === 'design') {
+      if (stage === 'base' || stage === 'design') {
         setRightPanelOpen(Boolean(entity));
       }
     },
     [stage]
   );
 
-  // Stage 2 ("2. AI 方案"): expand right inspector when an entity is selected, collapse when unselected or focus is lost
+  // 2D editing stages ("1. 户型底图" & "2. AI 方案"): expand right inspector when an entity is selected, collapse when unselected or focus is lost
   useEffect(() => {
-    if (stage !== 'design') return;
+    if (stage !== 'base' && stage !== 'design') return;
     setRightPanelOpen(Boolean(selectedEntity));
   }, [stage, selectedEntity]);
 
   useEffect(() => {
-    if (stage !== 'design' || (!selectedEntity && !rightPanelOpen)) return;
+    if ((stage !== 'base' && stage !== 'design') || (!selectedEntity && !rightPanelOpen)) return;
 
     const handlePointerDownOutside = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
@@ -842,6 +882,7 @@ export default function App() {
             workspaceMeta?: Record<string, unknown>;
           };
           renders?: GeneratedRenderItem[];
+          designPlans?: DesignPlanAsset[];
           error?: string;
         };
         if (!res.ok || !data.project) {
@@ -868,18 +909,18 @@ export default function App() {
         }
 
         const loadedRenders = data.renders || [];
-        const syncMap: Partial<Record<FixedRenderSlotId, RenderSlotSyncState>> = {};
+        const syncMap: Record<string, RenderSlotSyncState> = {};
         for (const r of loadedRenders) {
           syncMap[r.slotId] = { status: 'saved' };
         }
 
-        setHistory({ past: [], present: loadedDoc, future: [] });
-        setAiOriginalProposals(originalsMap);
+        resetDocument(loadedDoc, {
+          originalsMap,
+          activeProposalId:
+            meta.activeProposalId ?? loadedDoc.design_proposals?.[0]?.proposal_id ?? null,
+          finalizedProposalId: meta.finalizedProposalId ?? null,
+        });
         setActiveProjectId(data.project.id);
-        setActiveProposalId(
-          meta.activeProposalId ?? loadedDoc.design_proposals?.[0]?.proposal_id ?? null
-        );
-        setFinalizedProposalId(meta.finalizedProposalId ?? null);
         if (meta.boqSettings) {
           setBoqSettings((prev) => ({ ...prev, ...meta.boqSettings }));
         }
@@ -894,6 +935,8 @@ export default function App() {
         }
         setRenderGallery(loadedRenders);
         setRenderSyncStates(syncMap);
+        setDesignPlanCandidates(Array.isArray(data.designPlans) ? data.designPlans : []);
+        setCanvasDesignPlanId(null);
         setSelectedEntity(null);
         setFocusPoint(null);
         setParseError(null);
@@ -1318,7 +1361,7 @@ export default function App() {
   );
 
   const handleRetryRenderSync = useCallback(
-    (slotId: FixedRenderSlotId) => {
+    (slotId: string) => {
       const target = renderGalleryRef.current.find((r) => r.slotId === slotId);
       if (!target) return;
       void uploadRenderToCloud(target);
@@ -1395,12 +1438,16 @@ export default function App() {
     syncUrlProjectId(null);
     writeLastActiveProjectId(null);
     setCloudSyncStatus('idle');
-    setHistory({ past: [], present: EMPTY_BIM_DOCUMENT, future: [] });
-    setAiOriginalProposals({});
-    setActiveProposalId(null);
-    setFinalizedProposalId(null);
+    resetDocument(EMPTY_BIM_DOCUMENT, {
+      originalsMap: {},
+      activeProposalId: null,
+      finalizedProposalId: null,
+    });
+    setRectifiedOverlayUrl(null);
     setRenderGallery([]);
     setRenderSyncStates({});
+    setDesignPlanCandidates([]);
+    setCanvasDesignPlanId(null);
     setSelectedEntity(null);
     setFocusPoint(null);
     setCvResult(null);
@@ -1478,76 +1525,15 @@ export default function App() {
     }
   };
 
-  // Commit a discrete document edit onto the Undo/Redo history stack
-  const commitDoc = useCallback((updater: (prev: BimDocument) => BimDocument) => {
-    dragSnapshotPendingRef.current = false;
-    setHistory((h) => {
-      const next = updater(h.present);
-      if (next === h.present) return h;
-      return {
-        past: [...h.past.slice(-(MAX_HISTORY - 1)), h.present],
-        present: next,
-        future: [],
-      };
-    });
-  }, []);
-
-  // Update document during continuous drag (pushes 1 snapshot on first drag delta)
-  const updateDocDuringDrag = useCallback((updater: (prev: BimDocument) => BimDocument) => {
-    setHistory((h) => {
-      const next = updater(h.present);
-      if (next === h.present) return h;
-      if (dragSnapshotPendingRef.current) {
-        dragSnapshotPendingRef.current = false;
-        return {
-          past: [...h.past.slice(-(MAX_HISTORY - 1)), h.present],
-          present: next,
-          future: [],
-        };
-      }
-      return { ...h, present: next };
-    });
-  }, []);
-
-  // Direct update without recording history (meta lock toggle, initial load, etc.)
-  const setDocNoHistory = useCallback((updater: (prev: BimDocument) => BimDocument) => {
-    setHistory((h) => ({ ...h, present: updater(h.present) }));
-  }, []);
-
-  const handleBeginDragHistory = useCallback(() => {
-    dragSnapshotPendingRef.current = true;
-  }, []);
-
-  const canUndo = history.past.length > 0;
-  const canRedo = history.future.length > 0;
-
   const handleUndo = useCallback(() => {
-    dragSnapshotPendingRef.current = false;
-    setHistory((h) => {
-      if (h.past.length === 0) return h;
-      const previous = h.past[h.past.length - 1];
-      return {
-        past: h.past.slice(0, -1),
-        present: previous,
-        future: [h.present, ...h.future.slice(0, MAX_HISTORY - 1)],
-      };
-    });
+    undoBim();
     setSelectedEntity(null);
-  }, []);
+  }, [undoBim, setSelectedEntity]);
 
   const handleRedo = useCallback(() => {
-    dragSnapshotPendingRef.current = false;
-    setHistory((h) => {
-      if (h.future.length === 0) return h;
-      const next = h.future[0];
-      return {
-        past: [...h.past.slice(-(MAX_HISTORY - 1)), h.present],
-        present: next,
-        future: h.future.slice(1),
-      };
-    });
+    redoBim();
     setSelectedEntity(null);
-  }, []);
+  }, [redoBim, setSelectedEntity]);
 
   const activeProposal = useMemo(
     () =>
@@ -1566,8 +1552,8 @@ export default function App() {
 
   const complianceReport = useMemo(() => {
     if (!activeProposal) return null;
-    return evaluateProposalCompliance(doc.base_structure, activeProposal);
-  }, [doc.base_structure, activeProposal]);
+    return evaluateProposalCompliance(doc.base_structure, activeProposal, doc.meta);
+  }, [doc.base_structure, doc.meta, activeProposal]);
 
   const isConstructionStale = useMemo(
     () => isConstructionPlanStale(doc.meta, doc.base_structure, activeProposal),
@@ -1711,22 +1697,26 @@ export default function App() {
     for (const p of sampleDoc.design_proposals) {
       originalsMap[p.proposal_id] = JSON.parse(JSON.stringify(p));
     }
-    setHistory({ past: [], present: sampleDoc, future: [] });
-    setAiOriginalProposals(originalsMap);
+    resetDocument(sampleDoc, {
+      originalsMap,
+      finalizedProposalId: null,
+      activeProposalId:
+        includeProposals && sampleDoc.design_proposals.length > 0
+          ? sampleDoc.design_proposals[0].proposal_id
+          : null,
+    });
+    setRectifiedOverlayUrl(null);
     setRectificationStats(null);
     setParseError(null);
     setDesignError(null);
     setSelectedEntity(null);
     setFocusPoint(null);
     setActiveTool('select');
-    setFinalizedProposalId(null);
     setRenderGallery([]);
     if (includeProposals && sampleDoc.design_proposals.length > 0) {
-      setActiveProposalId(sampleDoc.design_proposals[0].proposal_id);
       setStage('design');
       showToast('已载入 88.7㎡ 样板工程与 3 套预设方案（0 Token 离线模式）');
     } else {
-      setActiveProposalId(null);
       setStage('base');
       showToast('已载入 88.7㎡ 样板底图（0 Token 离线模式）');
     }
@@ -1754,10 +1744,12 @@ export default function App() {
       for (const p of normalizedProposals) {
         originalsMap[p.proposal_id] = JSON.parse(JSON.stringify(p));
       }
-      setHistory({ past: [], present: nextDoc, future: [] });
-      setAiOriginalProposals(originalsMap);
-      setActiveProposalId(normalizedProposals[0]?.proposal_id ?? null);
-      setFinalizedProposalId(null);
+      resetDocument(nextDoc, {
+        originalsMap,
+        activeProposalId: normalizedProposals[0]?.proposal_id ?? null,
+        finalizedProposalId: null,
+      });
+      setRectifiedOverlayUrl(null);
       setRenderGallery([]);
       setSelectedEntity(null);
       setFocusPoint(null);
@@ -1770,10 +1762,12 @@ export default function App() {
 
   const handleResetWorkspace = () => {
     clearWorkspaceCache();
-    setHistory({ past: [], present: EMPTY_BIM_DOCUMENT, future: [] });
-    setAiOriginalProposals({});
-    setActiveProposalId(null);
-    setFinalizedProposalId(null);
+    resetDocument(EMPTY_BIM_DOCUMENT, {
+      originalsMap: {},
+      activeProposalId: null,
+      finalizedProposalId: null,
+    });
+    setRectifiedOverlayUrl(null);
     setRenderGallery([]);
     setSelectedEntity(null);
     setFocusPoint(null);
@@ -1802,7 +1796,11 @@ export default function App() {
     setParseError(null);
     try {
       const widthNum = Number(targetWidthMm);
-      const payload = await runAsyncJob<{ document?: BimDocument; stats?: RectificationStats }>(
+      const payload = await runAsyncJob<{
+        document?: BimDocument;
+        stats?: RectificationStats;
+        rectifiedImageDataUrl?: string;
+      }>(
         '/api/jobs/parse-floorplan',
         {
           imageBase64: cvResult.base64Payload,
@@ -1823,11 +1821,13 @@ export default function App() {
       if (!payload.document) {
         throw new Error('混合视觉解析未返回有效底图数据');
       }
-      setHistory({ past: [], present: payload.document, future: [] });
-      setAiOriginalProposals({});
+      resetDocument(payload.document, {
+        originalsMap: {},
+        activeProposalId: null,
+        finalizedProposalId: null,
+      });
+      setRectifiedOverlayUrl(payload.rectifiedImageDataUrl || null);
       setRectificationStats(payload.stats || null);
-      setActiveProposalId(null);
-      setFinalizedProposalId(null);
       setRenderGallery([]);
       setSelectedEntity(null);
       setStage('base');
@@ -1850,7 +1850,7 @@ export default function App() {
 
   // Stage 2 Proofing Handlers
   const handleToggleLayer = (id: CadLayerId) => {
-    setVisibleLayers((prev) => ({ ...prev, [id]: !prev[id] }));
+    toggleLayer(id);
   };
 
   const handleToggleBaselineLock = () => {
@@ -1910,6 +1910,18 @@ export default function App() {
     }));
   };
 
+  const handleTranslateWall = (wallId: string, start: Point2D, end: Point2D) => {
+    updateDocDuringDrag((prev) => ({
+      ...prev,
+      base_structure: {
+        ...prev.base_structure,
+        walls: prev.base_structure.walls.map((w) =>
+          w.id === wallId ? { ...w, start, end } : w
+        ),
+      },
+    }));
+  };
+
   const handleAddWall = (start: Point2D, end: Point2D) => {
     const nextId = `w_${String(doc.base_structure.walls.length + 1).padStart(2, '0')}`;
     const newWall: Wall = {
@@ -1955,6 +1967,77 @@ export default function App() {
     }));
   };
 
+  const handleUpdateOpeningDrag = (
+    openingId: string,
+    patch: { offset_from_start?: number; width?: number }
+  ) => {
+    updateDocDuringDrag((prev) => ({
+      ...prev,
+      base_structure: {
+        ...prev.base_structure,
+        openings: prev.base_structure.openings.map((o) =>
+          o.id === openingId ? { ...o, ...patch, source: 'verified' } : o
+        ),
+      },
+    }));
+  };
+
+  const handleAddBaseOpening = (wallId: string, clickWorldPt: Point2D) => {
+    if (doc.meta.baseline_locked) return;
+    const hostWall = doc.base_structure.walls.find((w) => w.id === wallId);
+    if (!hostWall) return;
+    const spec = DEFAULT_OPENING_SPECS[pendingOpeningType];
+    const placed = computeOpeningPlacementOnWall(hostWall, clickWorldPt, spec.width);
+    if (!placed) {
+      showToast('该墙段过短（不足 300mm），无法放置门窗洞口');
+      return;
+    }
+    const existingIds = new Set(doc.base_structure.openings.map((o) => o.id));
+    let seq = doc.base_structure.openings.length + 1;
+    const prefix = spec.type === 'window' || spec.type === 'bay_window' ? 'win' : 'door';
+    let nextId = `${prefix}_${String(seq).padStart(2, '0')}`;
+    while (existingIds.has(nextId)) {
+      seq += 1;
+      nextId = `${prefix}_${String(seq).padStart(2, '0')}`;
+    }
+    const newOpening: Opening = {
+      id: nextId,
+      wall_id: wallId,
+      type: spec.type,
+      offset_from_start: placed.offset_from_start,
+      width: placed.width,
+      height: spec.height,
+      sill_height_ld: spec.sill_height_ld,
+      swing_dir: spec.swing_dir,
+      source: 'verified',
+    };
+    commitDoc((prev) => ({
+      ...prev,
+      base_structure: {
+        ...prev.base_structure,
+        openings: [...prev.base_structure.openings, newOpening],
+      },
+    }));
+    setSelectedEntity({ kind: 'opening', id: nextId });
+    setRightPanelOpen(true);
+    showToast(`已添加${spec.label}（${placed.width}×${spec.height}mm），可拖动移位或调宽`);
+  };
+
+  const handleDeleteOpening = useCallback(
+    (openingId: string) => {
+      commitDoc((prev) => ({
+        ...prev,
+        base_structure: {
+          ...prev.base_structure,
+          openings: prev.base_structure.openings.filter((o) => o.id !== openingId),
+        },
+      }));
+      setSelectedEntity(null);
+      showToast('已删除该门窗洞口');
+    },
+    [commitDoc, setSelectedEntity, showToast]
+  );
+
   const handleUpdateBeam = (updated: Beam) => {
     commitDoc((prev) => ({
       ...prev,
@@ -1964,6 +2047,148 @@ export default function App() {
       },
     }));
   };
+
+  const handleUpdateBeamEndpoint = (beamId: string, which: 'start' | 'end', nextPt: Point2D) => {
+    updateDocDuringDrag((prev) => ({
+      ...prev,
+      base_structure: {
+        ...prev.base_structure,
+        beams: prev.base_structure.beams.map((b) =>
+          b.id === beamId ? { ...b, [which]: nextPt, source: 'verified' } : b
+        ),
+      },
+    }));
+  };
+
+  const handleAddBeam = (start: Point2D, end: Point2D) => {
+    const existingIds = new Set(doc.base_structure.beams.map((b) => b.id));
+    let seq = doc.base_structure.beams.length + 1;
+    let nextId = `beam_${String(seq).padStart(2, '0')}`;
+    while (existingIds.has(nextId)) {
+      seq += 1;
+      nextId = `beam_${String(seq).padStart(2, '0')}`;
+    }
+    const newBeam: Beam = {
+      id: nextId,
+      start,
+      end,
+      width_lk: 240,
+      height_lg: 360,
+      source: 'verified',
+      is_custom: true,
+    };
+    commitDoc((prev) => ({
+      ...prev,
+      base_structure: {
+        ...prev.base_structure,
+        beams: [...prev.base_structure.beams, newBeam],
+      },
+    }));
+    setSelectedEntity({ kind: 'beam', id: nextId });
+    setRightPanelOpen(true);
+    showToast(`已补充结构梁 ${nextId}（LK240×LG360），可在右侧直接调整截面`);
+  };
+
+  const handleDeleteBeam = useCallback(
+    (id: string) => {
+      commitDoc((prev) => ({
+        ...prev,
+        base_structure: {
+          ...prev.base_structure,
+          beams: prev.base_structure.beams.filter((b) => b.id !== id),
+        },
+      }));
+      setSelectedEntity(null);
+    },
+    [commitDoc, setSelectedEntity]
+  );
+
+  const handleUpdateRoom = useCallback(
+    (
+      roomId: string,
+      patch: { elevation_mm?: number; elevation_source?: DataProvenance; original_label?: string }
+    ) => {
+      commitDoc((prev) => applyRoomElevationUpdate(prev, roomId, patch));
+    },
+    [commitDoc]
+  );
+
+  const handleAddRoom = useCallback(
+    (center: Point2D) => {
+      if (doc.meta.baseline_locked) return;
+      const existingIds = new Set(doc.base_structure.rooms.map((r) => r.id));
+      let seq = doc.base_structure.rooms.length + 1;
+      let nextId = `room_${String(seq).padStart(2, '0')}`;
+      while (existingIds.has(nextId)) {
+        seq += 1;
+        nextId = `room_${String(seq).padStart(2, '0')}`;
+      }
+      const nextRoom = {
+        id: nextId,
+        original_label: `新房间 ${seq}`,
+        polygon: createDefaultRoomPolygon(center),
+        elevation_mm: 0,
+        elevation_source: 'verified' as const,
+        adjacent_room_ids: [],
+      };
+      commitDoc((prev) => ({
+        ...prev,
+        base_structure: {
+          ...prev.base_structure,
+          rooms: [...prev.base_structure.rooms, nextRoom],
+        },
+      }));
+      setActiveTool('select');
+      setSelectedEntity({ kind: 'room', id: nextId });
+      setRightPanelOpen(true);
+      showToast('已添加矩形房间，可拖动顶点调整轮廓或在右侧改名');
+    },
+    [doc.meta.baseline_locked, doc.base_structure.rooms, commitDoc, setActiveTool, setSelectedEntity, setRightPanelOpen, showToast]
+  );
+
+  const handleDeleteRoom = useCallback(
+    (roomId: string) => {
+      commitDoc((prev) => ({
+        ...prev,
+        base_structure: {
+          ...prev.base_structure,
+          rooms: prev.base_structure.rooms.filter((r) => r.id !== roomId),
+        },
+      }));
+      setSelectedEntity(null);
+      showToast('已删除该房间区域');
+    },
+    [commitDoc, setSelectedEntity, showToast]
+  );
+
+  const handleUpdateRoomPolygon = useCallback(
+    (roomId: string, polygon: Point2D[], isDrag = false) => {
+      const updater = (prev: BimDocument): BimDocument => ({
+        ...prev,
+        base_structure: {
+          ...prev.base_structure,
+          rooms: prev.base_structure.rooms.map((r) =>
+            r.id === roomId ? { ...r, polygon } : r
+          ),
+        },
+      });
+      if (isDrag) {
+        updateDocDuringDrag(updater);
+      } else {
+        commitDoc(updater);
+      }
+    },
+    [commitDoc, updateDocDuringDrag]
+  );
+
+  const handleApplyScaleCalibration = useCallback(
+    (ratio: number, measuredMm: number, targetMm: number) => {
+      if (!Number.isFinite(ratio) || ratio < 0.1 || ratio > 10) return;
+      commitDoc((prev) => applyScaleCalibrationToDoc(prev, ratio));
+      showToast(`比例尺已校准（${measuredMm}mm → ${targetMm}mm，缩放系数 ${ratio.toFixed(3)}）`);
+    },
+    [commitDoc, showToast]
+  );
 
   const handleUpdateMep = (updated: MepNode) => {
     commitDoc((prev) => ({
@@ -1975,14 +2200,33 @@ export default function App() {
     }));
   };
 
+  const handleMoveMepNode = (mepId: string, center: Point2D) => {
+    updateDocDuringDrag((prev) => ({
+      ...prev,
+      base_structure: {
+        ...prev.base_structure,
+        mep_nodes: prev.base_structure.mep_nodes.map((m) =>
+          m.id === mepId ? { ...m, center, source: 'verified' } : m
+        ),
+      },
+    }));
+  };
+
   const handleAddMepNode = (center: Point2D) => {
-    const nextId = `pipe_${String(doc.base_structure.mep_nodes.length + 1).padStart(2, '0')}`;
+    const existingIds = new Set(doc.base_structure.mep_nodes.map((m) => m.id));
+    let seq = doc.base_structure.mep_nodes.length + 1;
+    let nextId = `pipe_${String(seq).padStart(2, '0')}`;
+    while (existingIds.has(nextId)) {
+      seq += 1;
+      nextId = `pipe_${String(seq).padStart(2, '0')}`;
+    }
     const node: MepNode = {
       id: nextId,
       type: 'sewage_stack',
       center,
       radius: 55,
       movable: false,
+      source: 'verified',
     };
     commitDoc((prev) => ({
       ...prev,
@@ -1992,6 +2236,7 @@ export default function App() {
       },
     }));
     setSelectedEntity({ kind: 'mep', id: nextId });
+    setRightPanelOpen(true);
   };
 
   const handleDeleteMep = useCallback(
@@ -2322,21 +2567,40 @@ export default function App() {
   }, [activeProposal, selectedEntity, commitActiveProposal, showToast]);
 
   const handleFlipSelectedOpening = useCallback(() => {
-    if (!activeProposal || selectedEntity?.kind !== 'new_opening') return;
-    const idx = selectedEntity.index;
     const cycle: Record<Exclude<Opening['swing_dir'], null>, Exclude<Opening['swing_dir'], null>> = {
       left_in: 'right_in',
       right_in: 'right_out',
       right_out: 'left_out',
       left_out: 'left_in',
     };
+    if (selectedEntity?.kind === 'opening') {
+      const targetId = selectedEntity.id;
+      commitDoc((prev) => ({
+        ...prev,
+        base_structure: {
+          ...prev.base_structure,
+          openings: prev.base_structure.openings.map((op) =>
+            op.id === targetId && (op.type === 'door' || op.type === 'entry_door')
+              ? {
+                  ...op,
+                  swing_dir: cycle[op.swing_dir || 'left_in'],
+                  source: 'verified',
+                }
+              : op
+          ),
+        },
+      }));
+      return;
+    }
+    if (!activeProposal || selectedEntity?.kind !== 'new_opening') return;
+    const idx = selectedEntity.index;
     commitActiveProposal((p) => ({
       ...p,
       new_openings: p.new_openings.map((op, i) =>
         i === idx && op.swing_dir ? { ...op, swing_dir: cycle[op.swing_dir] } : op
       ),
     }));
-  }, [activeProposal, selectedEntity, commitActiveProposal]);
+  }, [activeProposal, selectedEntity, commitActiveProposal, commitDoc]);
 
   const handleSyncConstructionPlans = useCallback(
     (preserveManualMep: boolean, targetSheet: SyncTargetSheet = 'all') => {
@@ -3075,13 +3339,23 @@ export default function App() {
       handleDeleteLuminaire(selectedEntity.index);
     } else if (selectedEntity.kind === 'wall' && stage === 'base' && !doc.meta.baseline_locked) {
       handleDeleteWall(selectedEntity.id);
-    } else if (selectedEntity.kind === 'mep' && stage === 'base' && !doc.meta.baseline_locked) {
+    } else if (selectedEntity.kind === 'opening' && stage === 'base' && !doc.meta.baseline_locked) {
+      handleDeleteOpening(selectedEntity.id);
+    } else if (selectedEntity.kind === 'room' && stage === 'base' && !doc.meta.baseline_locked) {
+      handleDeleteRoom(selectedEntity.id);
+    } else if (selectedEntity.kind === 'beam') {
+      const targetBeam = doc.base_structure.beams.find((b) => b.id === selectedEntity.id);
+      if (targetBeam && (targetBeam.is_custom || !doc.meta.baseline_locked)) {
+        handleDeleteBeam(selectedEntity.id);
+      }
+    } else if (selectedEntity.kind === 'mep') {
       handleDeleteMep(selectedEntity.id);
     }
   }, [
     selectedEntity,
     stage,
     doc.meta.baseline_locked,
+    doc.base_structure.beams,
     handleDeleteFurniture,
     handleDeleteMepPoint,
     handleDeleteNewWall,
@@ -3091,6 +3365,9 @@ export default function App() {
     handleDeleteHvacVent,
     handleDeleteLuminaire,
     handleDeleteWall,
+    handleDeleteOpening,
+    handleDeleteRoom,
+    handleDeleteBeam,
     handleDeleteMep,
   ]);
 
@@ -3104,6 +3381,145 @@ export default function App() {
     setFocusPoint(null);
     showToast('已还原至 AI 原始生成方案（按 Ctrl+Z 可撤销还原）');
   };
+
+  const canCopySelected = useMemo(
+    () => canCopyEntity(doc, activeProposal, stage, selectedEntity),
+    [doc, activeProposal, stage, selectedEntity]
+  );
+
+  const clipboardSummary = useMemo<ClipboardSummary | null>(
+    () =>
+      entityClipboard
+        ? {
+            domain: entityClipboard.payload.domain,
+            kind: entityClipboard.payload.kind,
+            label: entityClipboard.payload.label,
+          }
+        : null,
+    [entityClipboard]
+  );
+
+  const handleCopySelectedEntity = useCallback((): boolean => {
+    const res = buildClipboardPayload(doc, activeProposal, stage, selectedEntity);
+    if (!res.ok) {
+      if (res.message) showToast(res.message);
+      return false;
+    }
+    setEntityClipboard({ payload: res.payload, pasteCount: 0 });
+    showToast(`已复制「${res.payload.label}」（按 Ctrl+V 黏贴，或右键黏贴到此处）`);
+    return true;
+  }, [doc, activeProposal, stage, selectedEntity, showToast]);
+
+  const handlePasteEntity = useCallback(
+    (targetWorldPt?: Point2D): boolean => {
+      if (stage !== 'base' && stage !== 'design') return false;
+      if (!entityClipboard) {
+        showToast('剪贴板为空，请先选中元素并复制（Ctrl+C）');
+        return false;
+      }
+      const res = executeClipboardPaste({
+        clipboard: entityClipboard,
+        doc,
+        activeProposal,
+        stage,
+        designSheet,
+        selectedEntity,
+        targetWorldPt,
+      });
+      if (!res.ok) {
+        showToast(res.message);
+        return false;
+      }
+      setEntityClipboard((prev) => (prev ? { ...prev, pasteCount: res.nextPasteCount } : prev));
+      setActiveTool('select');
+      if (res.domain === 'base') {
+        commitDoc(() => res.nextDoc);
+        setSelectedEntity(res.nextSelected);
+        showToast(res.message);
+        return true;
+      }
+      if (showQuadPreview) {
+        setShowQuadPreview(false);
+      }
+      if (res.targetSheet) {
+        setDesignSheet(res.targetSheet);
+      }
+      commitActiveProposal(() => res.nextProposal);
+      setSelectedEntity(res.nextSelected);
+      showToast(res.message);
+      return true;
+    },
+    [
+      stage,
+      entityClipboard,
+      doc,
+      activeProposal,
+      designSheet,
+      selectedEntity,
+      showQuadPreview,
+      commitDoc,
+      commitActiveProposal,
+      setActiveTool,
+      setSelectedEntity,
+      setShowQuadPreview,
+      setDesignSheet,
+      showToast,
+    ]
+  );
+
+  const handleCloneSelectedEntity = useCallback((): boolean => {
+    const copied = buildClipboardPayload(doc, activeProposal, stage, selectedEntity);
+    if (!copied.ok) {
+      if (copied.message) showToast(copied.message);
+      return false;
+    }
+    const freshClipboard: EntityClipboardState = { payload: copied.payload, pasteCount: 0 };
+    const res = executeClipboardPaste({
+      clipboard: freshClipboard,
+      doc,
+      activeProposal,
+      stage,
+      designSheet,
+      selectedEntity: null,
+    });
+    if (!res.ok) {
+      setEntityClipboard(freshClipboard);
+      showToast(res.message);
+      return false;
+    }
+    setEntityClipboard({ payload: copied.payload, pasteCount: res.nextPasteCount });
+    setActiveTool('select');
+    if (res.domain === 'base') {
+      commitDoc(() => res.nextDoc);
+      setSelectedEntity(res.nextSelected);
+      showToast(res.message.replace('已黏贴', '已克隆'));
+      return true;
+    }
+    if (showQuadPreview) {
+      setShowQuadPreview(false);
+    }
+    if (res.targetSheet) {
+      setDesignSheet(res.targetSheet);
+    }
+    commitActiveProposal(() => res.nextProposal);
+    setSelectedEntity(res.nextSelected);
+    showToast(res.message.replace('已黏贴', '已克隆'));
+    return true;
+  }, [
+    doc,
+    activeProposal,
+    stage,
+    selectedEntity,
+    designSheet,
+    showQuadPreview,
+    commitDoc,
+    commitActiveProposal,
+    setActiveTool,
+    setSelectedEntity,
+    setShowQuadPreview,
+    setDesignSheet,
+    showToast,
+  ]);
 
   // Global keyboard shortcuts for CAD/BIM editing
   useEffect(() => {
@@ -3132,6 +3548,34 @@ export default function App() {
         e.preventDefault();
         handleRedo();
         return;
+      }
+
+      if ((stage === 'base' || stage === 'design') && mod && !e.shiftKey && !e.altKey) {
+        if (key === 'c' || code === 'KeyC') {
+          const nativeTextSelection = window.getSelection?.()?.toString();
+          if (nativeTextSelection && nativeTextSelection.trim().length > 0) {
+            return;
+          }
+          if (selectedEntity) {
+            e.preventDefault();
+            handleCopySelectedEntity();
+          }
+          return;
+        }
+        if (key === 'v' || code === 'KeyV') {
+          if (entityClipboard) {
+            e.preventDefault();
+            handlePasteEntity();
+          }
+          return;
+        }
+        if (key === 'd' || code === 'KeyD') {
+          if (selectedEntity) {
+            e.preventDefault();
+            handleCloneSelectedEntity();
+          }
+          return;
+        }
       }
 
       if (e.key === 'Escape') {
@@ -3258,6 +3702,11 @@ export default function App() {
     linkFurnitureMove,
     handleUndo,
     handleRedo,
+    handleCopySelectedEntity,
+    handlePasteEntity,
+    handleCloneSelectedEntity,
+    entityClipboard,
+    stage,
     handleDeleteSelectedEntity,
     handleRotateSelectedFurniture,
     commitActiveProposal,
@@ -3393,6 +3842,389 @@ export default function App() {
     [setDocNoHistory]
   );
 
+  // Phase 3.3: Tri-Color Audit Panel Pure Reducers (with Undo/Redo via commitDoc)
+  const handleFocusAuditIssue = useCallback(
+    (pt?: Point2D, entity?: SelectedEntity) => {
+      if (stage !== 'design') {
+        setStage('design');
+      }
+      if (pt) setFocusPoint(pt);
+      if (entity) {
+        setSelectedEntity(entity);
+        setRightPanelOpen(true);
+      }
+    },
+    [stage, setStage, setFocusPoint, setSelectedEntity, setRightPanelOpen]
+  );
+
+  const handleExecuteAuditQuickFix = useCallback(
+    (quickFix: BimQuickFix) => {
+      if (!activeProposal) return;
+      let summary = '';
+      commitDoc((prev) => {
+        const res = applyQuickFixToDocument(prev, activeProposal.proposal_id, quickFix);
+        summary = res.summary;
+        return res.changed ? res.document : prev;
+      });
+      if (summary) showToast(summary);
+    },
+    [activeProposal, commitDoc, showToast]
+  );
+
+  const handleVerifyAuditMeasurement = useCallback(
+    (verifyAction: BimVerifyAction, measuredValue: number) => {
+      if (!activeProposal) return;
+      let summary = '';
+      commitDoc((prev) => {
+        const res = applyVerifyActionToDocument(
+          prev,
+          activeProposal.proposal_id,
+          verifyAction,
+          measuredValue
+        );
+        summary = res.summary;
+        if (!res.changed) return prev;
+        if (
+          verifyAction.targetType === 'meta' &&
+          (verifyAction.field === 'slab_height_mm' || verifyAction.field === 'floor_buildup_mm')
+        ) {
+          return {
+            ...res.document,
+            design_proposals: res.document.design_proposals.map((p) =>
+              p.ceiling_plan
+                ? enrichProposalWithConstructionPlans(res.document.meta, res.document.base_structure, p, {
+                    preserveManualMep: true,
+                    targetSheet: 'ceiling',
+                  }).proposal
+                : p
+            ),
+          };
+        }
+        return res.document;
+      });
+      if (summary) showToast(`${summary}，已即时重算三色体检`);
+    },
+    [activeProposal, commitDoc, showToast]
+  );
+
+  const handleToggleSiteChecklistItem = useCallback(
+    (
+      allRuleItems: SiteChecklistItem[],
+      itemId: string,
+      patch: { checked?: boolean; verifiedNote?: string }
+    ) => {
+      if (!activeProposal) return;
+      commitDoc((prev) =>
+        applySiteChecklistToggle(prev, activeProposal.proposal_id, allRuleItems, itemId, patch)
+      );
+    },
+    [activeProposal, commitDoc]
+  );
+
+  // Phase 1 Step B/C Dual-Image Colored Design Plans + Joint Alignment Parsing
+  const getOriginalFloorplanBase64 = useCallback((): { base64: string; mimeType: string } | null => {
+    if (rectifiedOverlayUrl) {
+      const m = /^data:([^;,]+);base64,(.*)$/i.exec(rectifiedOverlayUrl);
+      if (m && m[2]) return { mimeType: m[1], base64: m[2] };
+    }
+    if (cvResult?.base64Payload) {
+      return { base64: cvResult.base64Payload, mimeType: cvResult.mimeType || 'image/jpeg' };
+    }
+    return null;
+  }, [rectifiedOverlayUrl, cvResult]);
+
+  const resolveDesignPlanBase64 = useCallback(
+    async (plan: DesignPlanAsset): Promise<{ base64: string; mimeType: string }> => {
+      if (plan.imageBase64) {
+        return { base64: plan.imageBase64, mimeType: plan.mimeType || 'image/png' };
+      }
+      const dataMatch = /^data:([^;,]+);base64,(.*)$/i.exec(plan.imageDataUrl);
+      if (dataMatch && dataMatch[2]) {
+        return { mimeType: dataMatch[1], base64: dataMatch[2] };
+      }
+      const resp = await fetch(plan.imageDataUrl, { cache: 'no-store' });
+      if (!resp.ok) {
+        throw new Error(`读取已保存彩平图失败（HTTP ${resp.status}）`);
+      }
+      const blob = await resp.blob();
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = String(reader.result || '');
+          const idx = result.indexOf(',');
+          resolve(idx >= 0 ? result.slice(idx + 1) : result);
+        };
+        reader.onerror = () => reject(new Error('读取彩平图数据失败'));
+        reader.readAsDataURL(blob);
+      });
+      return { base64, mimeType: blob.type || plan.mimeType || 'image/png' };
+    },
+    []
+  );
+
+  const openDesignPlanStudio = useCallback((planId?: string) => {
+    setDesignPlanStudioInitialId(planId || null);
+    setDesignPlanStudioOpen(true);
+  }, []);
+
+  const handleGenerateDesignPlans = useCallback(
+    async (count: number) => {
+      const orig = getOriginalFloorplanBase64();
+      if (!orig) {
+        showToast('请先上传原始户型图（Step A），再生成 2D 平面设计彩平图');
+        return;
+      }
+      if (isGeneratingDesignPlans) return;
+      setIsGeneratingDesignPlans(true);
+      setDesignPlanProgress(`正在生成 ${count} 张平面设计彩平图...`);
+      try {
+        const res = await runAsyncJob<{
+          designPlans?: Array<{
+            planId: string;
+            planName: string;
+            directionFocus: string;
+            imageBase64: string;
+            mimeType: string;
+            imageDataUrl: string;
+          }>;
+        }>(
+          '/api/jobs/generate-design-plans',
+          {
+            originalImageBase64: orig.base64,
+            originalMimeType: orig.mimeType,
+            document: doc,
+            clientBrief,
+            count,
+          },
+          (msg) => setDesignPlanProgress(msg)
+        );
+        const rawPlans = res.designPlans || [];
+        if (rawPlans.length === 0) {
+          throw new Error('未生成有效彩平图，请重试');
+        }
+        const batchId = `batch_${Date.now().toString(36)}`;
+        const now = Date.now();
+        let nextAssets: DesignPlanAsset[] = rawPlans.map((p, idx) => ({
+          id: `dplan_${now.toString(36)}_${idx}`,
+          planId: p.planId,
+          planName: p.planName,
+          directionFocus: p.directionFocus,
+          mimeType: p.mimeType || 'image/png',
+          imageBase64: p.imageBase64,
+          imageDataUrl: p.imageDataUrl,
+          proposalId: null,
+          batchId,
+          createdAt: now + idx,
+          persisted: false,
+        }));
+
+        let savedToCloud = false;
+        if (authUserRef.current) {
+          try {
+            const targetProjectId = await ensureActiveProjectId(docRef.current);
+            if (targetProjectId) {
+              const saveRes = await fetch(
+                `/api/projects/${encodeURIComponent(targetProjectId)}/design-plans`,
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    replaceUnlinkedDrafts: true,
+                    plans: nextAssets.map((a) => ({
+                      planId: a.planId,
+                      planName: a.planName,
+                      directionFocus: a.directionFocus,
+                      imageDataUrl: a.imageDataUrl,
+                      batchId: a.batchId,
+                      createdAt: a.createdAt,
+                    })),
+                  }),
+                }
+              );
+              if (saveRes.ok) {
+                const saveData = (await saveRes.json()) as {
+                  designPlans?: DesignPlanAsset[];
+                  storageUsedBytes?: number;
+                  storageQuotaBytes?: number;
+                };
+                if (Array.isArray(saveData.designPlans) && saveData.designPlans.length > 0) {
+                  nextAssets = saveData.designPlans;
+                  savedToCloud = true;
+                }
+                if (typeof saveData.storageUsedBytes === 'number') {
+                  setStorageUsedBytes(saveData.storageUsedBytes);
+                }
+                if (typeof saveData.storageQuotaBytes === 'number') {
+                  setStorageQuotaBytes(saveData.storageQuotaBytes);
+                }
+              }
+            }
+          } catch {
+            // Keep generated assets in session state if cloud persistence fails
+          }
+        }
+
+        if (savedToCloud) {
+          setDesignPlanCandidates(nextAssets);
+        } else {
+          setDesignPlanCandidates((prev) => [
+            ...nextAssets,
+            ...prev.filter((p) => Boolean(p.proposalId)),
+          ]);
+        }
+
+        const focusAsset =
+          nextAssets.find((p) => p.batchId === batchId) || nextAssets[0] || null;
+        setDesignPlanStudioInitialId(focusAsset?.id || null);
+        setDesignPlanStudioOpen(true);
+        showToast(
+          savedToCloud
+            ? `已生成并保存 ${rawPlans.length} 张 2D 彩平图，已自动打开高清对比台`
+            : `已生成 ${rawPlans.length} 张 2D 彩平图，已打开高清对比台（登录后可自动云端保存）`
+        );
+      } catch (err) {
+        handleAiError(err);
+        showToast(err instanceof Error ? err.message : '彩平图生成失败');
+      } finally {
+        setIsGeneratingDesignPlans(false);
+        setDesignPlanProgress(null);
+      }
+    },
+    [
+      getOriginalFloorplanBase64,
+      isGeneratingDesignPlans,
+      doc,
+      clientBrief,
+      ensureActiveProjectId,
+      showToast,
+      handleAiError,
+    ]
+  );
+
+  const handleJointParseDesignPlan = useCallback(
+    async (plan: DesignPlanAsset) => {
+      const orig = getOriginalFloorplanBase64();
+      if (!orig || doc.base_structure.walls.length === 0) {
+        showToast('双图联解析需要先完成原始户型骨架识别');
+        return;
+      }
+      if (jointParsingPlanId) return;
+      setJointParsingPlanId(plan.id);
+      try {
+        const planPayload = await resolveDesignPlanBase64(plan);
+        const res = await runAsyncJob<{ proposal?: DesignProposal }>(
+          '/api/jobs/joint-parse-proposal',
+          {
+            originalImageBase64: orig.base64,
+            originalMimeType: orig.mimeType,
+            designPlanImageBase64: planPayload.base64,
+            designPlanMimeType: planPayload.mimeType,
+            designPlanImageUrl: plan.persisted ? plan.imageDataUrl : undefined,
+            document: doc,
+            proposalId: `prop_joint_${Date.now().toString(36)}`,
+            proposalName: `${plan.planName}（双图联解析）`,
+            clientBrief,
+          },
+          (msg) => showToast(msg)
+        );
+        if (!res.proposal) {
+          throw new Error('双图联解析未返回有效 BIM 方案');
+        }
+        const enriched = enrichProposalWithConstructionPlans(
+          doc.meta,
+          doc.base_structure,
+          res.proposal,
+          { preserveManualMep: false }
+        ).proposal;
+
+        commitDoc((prev) => ({
+          ...prev,
+          meta: { ...prev.meta, baseline_locked: true },
+          design_proposals: [enriched, ...prev.design_proposals],
+        }));
+
+        // Lock this design plan to the parsed proposal so future draft regeneration preserves it
+        setDesignPlanCandidates((prev) =>
+          prev.map((item) =>
+            item.id === plan.id ? { ...item, proposalId: enriched.proposal_id } : item
+          )
+        );
+        if (activeProjectId && plan.persisted) {
+          void fetch(
+            `/api/projects/${encodeURIComponent(activeProjectId)}/design-plans/${encodeURIComponent(plan.id)}`,
+            {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ proposalId: enriched.proposal_id }),
+            }
+          ).catch(() => {});
+        }
+
+        setActiveProposalId(enriched.proposal_id);
+        setFinalizedProposalId(enriched.proposal_id);
+        setCanvasDesignPlanId(plan.id);
+        setDesignPlanStudioOpen(false);
+        setStage('design');
+        setLeftDrawerTab('audit');
+        setLeftPanelOpen(true);
+        showToast(`「${enriched.proposal_name}」双图联解析完成，彩平图已锁定并关联至画布底图`);
+      } catch (err) {
+        handleAiError(err);
+        showToast(err instanceof Error ? err.message : '双图联解析失败');
+      } finally {
+        setJointParsingPlanId(null);
+      }
+    },
+    [
+      getOriginalFloorplanBase64,
+      resolveDesignPlanBase64,
+      doc,
+      jointParsingPlanId,
+      clientBrief,
+      commitDoc,
+      activeProjectId,
+      setActiveProposalId,
+      setFinalizedProposalId,
+      setStage,
+      setLeftDrawerTab,
+      setLeftPanelOpen,
+      showToast,
+      handleAiError,
+    ]
+  );
+
+  const handleDeleteDesignPlan = useCallback(
+    async (plan: DesignPlanAsset) => {
+      if (activeProjectId && plan.persisted) {
+        try {
+          const res = await fetch(
+            `/api/projects/${encodeURIComponent(activeProjectId)}/design-plans/${encodeURIComponent(plan.id)}`,
+            { method: 'DELETE' }
+          );
+          if (res.ok) {
+            const data = (await res.json()) as {
+              storageUsedBytes?: number;
+              storageQuotaBytes?: number;
+            };
+            if (typeof data.storageUsedBytes === 'number') {
+              setStorageUsedBytes(data.storageUsedBytes);
+            }
+            if (typeof data.storageQuotaBytes === 'number') {
+              setStorageQuotaBytes(data.storageQuotaBytes);
+            }
+          }
+        } catch {
+          showToast('删除云端彩平图失败，请稍后重试');
+          return;
+        }
+      }
+      setDesignPlanCandidates((prev) => prev.filter((item) => item.id !== plan.id));
+      setCanvasDesignPlanId((curr) => (curr === plan.id ? null : curr));
+      showToast(`已删除「${plan.planName}」`);
+    },
+    [activeProjectId, showToast]
+  );
+
   const navItems: { id: WorkflowStage; label: string }[] = [
     { id: 'base', label: '1. 户型底图' },
     { id: 'design', label: '2. AI 方案' },
@@ -3413,18 +4245,33 @@ export default function App() {
   };
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#F8F9FB] text-slate-900">
-      {/* Minimal 48px Top Bar: Workflow + View Mode + Export */}
-      <header className="h-12 shrink-0 bg-white border-b border-slate-200/80 px-4 flex items-center justify-between gap-4 z-30">
-        {/* Zone 1: Brand & Minimal Status */}
+    <div
+      className="h-screen w-screen overflow-hidden flex flex-col"
+      style={{ backgroundColor: 'var(--surface-paper)', color: 'var(--ink-primary)' }}
+    >
+      {/* Architectural Studio 48px Top Bar: Brand + Dual Mode Switch + Workflow + Export */}
+      <header
+        className="h-12 shrink-0 border-b px-4 flex items-center justify-between gap-4 z-30"
+        style={{
+          backgroundColor: 'var(--surface-card)',
+          borderColor: 'var(--border-hairline)',
+        }}
+      >
+        {/* Zone 1: Brand & Minimal Status + Dual Mode Toggle Pill */}
         <div className="flex items-center gap-2.5 min-w-0 shrink-0">
-          <div className="font-display text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap">
+          <div
+            className="font-display text-sm font-bold tracking-tight whitespace-nowrap"
+            style={{ color: 'var(--ink-primary)' }}
+          >
             图构 CAD
           </div>
           {doc.base_structure.walls.length > 0 && (
             <>
-              <span aria-hidden="true" className="h-3.5 w-px bg-slate-200" />
-              <span className="hidden sm:inline-flex items-center text-[11px] font-mono tabular-nums text-slate-500 whitespace-nowrap">
+              <span aria-hidden="true" className="h-3.5 w-px" style={{ backgroundColor: 'var(--border-hairline)' }} />
+              <span
+                className="hidden sm:inline-flex items-center text-[11px] font-mono tabular-nums whitespace-nowrap"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
                 {doc.meta.usable_area_m2 > 0
                   ? `${doc.meta.usable_area_m2.toFixed(1)} m²`
                   : `${doc.base_structure.walls.length} 墙`}
@@ -3433,32 +4280,79 @@ export default function App() {
           )}
         </div>
 
-        {/* Zone 2: Workflow Stage Switcher */}
-        <nav className="flex items-center gap-6 text-xs font-medium">
-          {navItems.map((item) => {
-            const active = stage === item.id;
-            const locked = isDownstreamStage(item.id) && !finalizedProposal;
-            return (
+        {/* Zone 2: 5-Stage Professional CAD Deepening Workflow Switcher */}
+        <nav className="flex items-center gap-5 text-xs font-medium">
+            {navItems.map((item) => {
+              const active = stage === item.id;
+              const locked = isDownstreamStage(item.id) && !finalizedProposal;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={locked}
+                  title={locked ? '请先在「2. AI 方案」中设为定案' : undefined}
+                  onClick={() => handleStageChange(item.id)}
+                  className={`h-12 border-b-2 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                    locked
+                      ? 'border-transparent text-slate-300 cursor-not-allowed'
+                      : active
+                        ? 'font-semibold cursor-pointer'
+                        : 'border-transparent hover:opacity-100 opacity-75 cursor-pointer'
+                  }`}
+                  style={{
+                    borderBottomColor: active && !locked ? 'var(--card-blue)' : 'transparent',
+                    color: locked
+                      ? undefined
+                      : active
+                        ? 'var(--card-blue)'
+                        : 'var(--ink-secondary)',
+                  }}
+                >
+                  {locked && <Lock className="w-3 h-3 shrink-0" />}
+                  {item.label}
+                </button>
+              );
+            })}
+            {(designPlanCandidates.length > 0 || Boolean(rectifiedOverlayUrl || cvResult?.base64Payload)) && (
               <button
-                key={item.id}
                 type="button"
-                disabled={locked}
-                title={locked ? '请先在「2. AI 方案」中设为定案' : undefined}
-                onClick={() => handleStageChange(item.id)}
-                className={`h-12 border-b-2 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 ${
-                  locked
-                    ? 'border-transparent text-slate-300 cursor-not-allowed'
-                    : active
-                      ? 'border-blue-600 text-blue-600 font-semibold cursor-pointer'
-                      : 'border-transparent text-slate-500 hover:text-slate-900 cursor-pointer'
-                }`}
+                disabled={isGeneratingDesignPlans}
+                onClick={() => {
+                  if (designPlanCandidates.length > 0) {
+                    openDesignPlanStudio();
+                  } else {
+                    void handleGenerateDesignPlans(2);
+                  }
+                }}
+                title={
+                  designPlanCandidates.length > 0
+                    ? '打开 2D 平面设计彩平图库与高清对比台'
+                    : '基于原始户型图生成 2D 平面设计彩平图'
+                }
+                className="h-7 px-2.5 rounded-sm border text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                style={{
+                  backgroundColor:
+                    designPlanCandidates.length > 0 ? 'var(--card-blue-bg)' : 'var(--surface-card)',
+                  borderColor:
+                    designPlanCandidates.length > 0 ? 'var(--card-blue)' : 'var(--border-hairline)',
+                  color: 'var(--card-blue)',
+                }}
               >
-                {locked && <Lock className="w-3 h-3 shrink-0" />}
-                {item.label}
+                {isGeneratingDesignPlans ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : designPlanCandidates.length > 0 ? (
+                  <ImageIcon className="w-3.5 h-3.5" />
+                ) : (
+                  <Wand2 className="w-3.5 h-3.5" />
+                )}
+                {isGeneratingDesignPlans
+                  ? designPlanProgress || '彩平出图中...'
+                  : designPlanCandidates.length > 0
+                    ? `2D 彩平图 (${designPlanCandidates.length})`
+                    : '生成 2D 彩平图'}
               </button>
-            );
-          })}
-        </nav>
+            )}
+          </nav>
 
         {/* Zone 3: Cloud Account + Model Config + Theme Toggle + Export Split Action */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -3880,6 +4774,7 @@ export default function App() {
               onDeleteRender={handleDeleteRender}
               onOpenProjectsModal={() => setProjectsModalOpen(true)}
               onGoToDesignStage={() => handleStageChange('design')}
+              onGoToModel3dStage={() => handleStageChange('model3d')}
               onRegisterExporters={handleRegisterRenderExporters}
               onNotify={showToast}
               runRenderJob={async (payload, onProgress) => {
@@ -3936,6 +4831,7 @@ export default function App() {
               onUpdateMepPoint={handleUpdateMepPoint}
               onGoToBaseStage={() => handleStageChange('base')}
               onGoToDesignStage={() => handleStageChange('design')}
+              onGoToRenderStage={() => handleStageChange('render')}
               onLoadSample88={DEV_FIXTURES_ENABLED ? () => handleLoadSample88(true) : undefined}
               onRegisterExporters={handleRegisterModel3dExporters}
               onNotify={showToast}
@@ -3983,6 +4879,10 @@ export default function App() {
                 setFocusPoint(pt);
                 setStage('design');
               }}
+              onFocusIssue={handleFocusAuditIssue}
+              onExecuteQuickFix={handleExecuteAuditQuickFix}
+              onVerifyMeasurement={handleVerifyAuditMeasurement}
+              onToggleChecklistItem={handleToggleSiteChecklistItem}
               showRenovationOverlay={showRenovationOverlay}
               onToggleRenovationOverlay={setShowRenovationOverlay}
               showMepOverlay={showMepOverlay}
@@ -4008,6 +4908,8 @@ export default function App() {
               onGoToBaselineStage={() => handleStageChange('base')}
               newDoorType={newDoorType}
               onNewDoorTypeChange={setNewDoorType}
+              pendingOpeningType={pendingOpeningType}
+              onPendingOpeningTypeChange={setPendingOpeningType}
               canUndo={canUndo}
               canRedo={canRedo}
               canResetProposal={canResetProposal}
@@ -4067,11 +4969,22 @@ export default function App() {
               pendingMepKind={pendingMepKind}
               pendingHvacKind={pendingHvacKind}
               pendingLuminaireKind={pendingLuminaireKind}
+              pendingOpeningType={pendingOpeningType}
               newDoorType={newDoorType}
               onToggleWallLoadBearing={handleToggleWallLoadBearing}
               onUpdateWallEndpoint={handleUpdateWallEndpoint}
+              onTranslateWall={handleTranslateWall}
               onAddWall={handleAddWall}
+              onAddBaseOpening={handleAddBaseOpening}
+              onUpdateOpeningDrag={handleUpdateOpeningDrag}
+              onAddBeam={handleAddBeam}
+              onUpdateBeamEndpoint={handleUpdateBeamEndpoint}
               onAddMepNode={handleAddMepNode}
+              onMoveMepNode={handleMoveMepNode}
+              onAddRoom={handleAddRoom}
+              onUpdateRoomPolygon={handleUpdateRoomPolygon}
+              onApplyScaleCalibration={handleApplyScaleCalibration}
+              onSelectTool={setActiveTool}
               onMoveFurniture={handleMoveFurniture}
               onToggleDemolishWall={handleToggleDemolishWall}
               onAddNewWall={handleAddNewWall}
@@ -4094,11 +5007,25 @@ export default function App() {
               onDuplicateSelectedFurniture={handleDuplicateSelectedFurniture}
               onFlipSelectedOpening={handleFlipSelectedOpening}
               onDeleteSelectedEntity={handleDeleteSelectedEntity}
+              canCopySelected={canCopySelected}
+              clipboardSummary={clipboardSummary}
+              onCopySelectedEntity={handleCopySelectedEntity}
+              onPasteEntity={handlePasteEntity}
+              onCloneSelectedEntity={handleCloneSelectedEntity}
               canUndo={canUndo}
               canRedo={canRedo}
               onUndo={handleUndo}
               onRedo={handleRedo}
-              overlayBitmapUrl={cvResult?.previewDataUrl || null}
+              overlayBitmapUrl={rectifiedOverlayUrl || cvResult?.previewDataUrl || null}
+              designPlanUnderlayUrl={
+                designPlanCandidates.find((p) => p.id === canvasDesignPlanId)?.imageDataUrl ||
+                activeProposal?.design_plan_image_url ||
+                null
+              }
+              designPlanUnderlayLabel={
+                designPlanCandidates.find((p) => p.id === canvasDesignPlanId)?.planName ||
+                (activeProposal?.design_plan_image_url ? activeProposal.proposal_name : null)
+              }
               focusPoint={focusPoint}
               leftPanelOpen={leftPanelOpen}
               rightPanelOpen={rightPanelOpen}
@@ -4109,6 +5036,7 @@ export default function App() {
               onSyncConstructionPlans={(preserve) => handleSyncConstructionPlans(preserve, 'all')}
               clashCountBySheet={clashCountBySheet}
               onGoToBaselineStage={() => handleStageChange('base')}
+              ruleIssues={complianceReport?.issues}
             />
 
             <LeftSidebar
@@ -4151,6 +5079,10 @@ export default function App() {
                 setFocusPoint(pt);
                 setStage('design');
               }}
+              onFocusIssue={handleFocusAuditIssue}
+              onExecuteQuickFix={handleExecuteAuditQuickFix}
+              onVerifyMeasurement={handleVerifyAuditMeasurement}
+              onToggleChecklistItem={handleToggleSiteChecklistItem}
               showRenovationOverlay={showRenovationOverlay}
               onToggleRenovationOverlay={setShowRenovationOverlay}
               showMepOverlay={showMepOverlay}
@@ -4176,6 +5108,8 @@ export default function App() {
               onGoToBaselineStage={() => handleStageChange('base')}
               newDoorType={newDoorType}
               onNewDoorTypeChange={setNewDoorType}
+              pendingOpeningType={pendingOpeningType}
+              onPendingOpeningTypeChange={setPendingOpeningType}
               canUndo={canUndo}
               canRedo={canRedo}
               canResetProposal={canResetProposal}
@@ -4199,6 +5133,7 @@ export default function App() {
             <RightInspector
               isOpen={rightPanelOpen}
               onClose={() => setRightPanelOpen(false)}
+              darkCanvas={appTheme === 'dark'}
               document={doc}
               activeProposal={activeProposal}
               selectedEntity={selectedEntity}
@@ -4210,9 +5145,13 @@ export default function App() {
               onUpdateNewOpening={handleUpdateNewOpening}
               onDeleteNewOpening={handleDeleteNewOpening}
               onUpdateOpening={handleUpdateOpening}
+              onDeleteOpening={handleDeleteOpening}
               onUpdateBeam={handleUpdateBeam}
+              onDeleteBeam={handleDeleteBeam}
               onUpdateMep={handleUpdateMep}
               onDeleteMep={handleDeleteMep}
+              onUpdateRoom={handleUpdateRoom}
+              onDeleteRoom={handleDeleteRoom}
               onUpdateFurniture={handleUpdateFurniture}
               onDeleteFurniture={handleDeleteFurniture}
               onUpdateMepPoint={handleUpdateMepPoint}
@@ -4243,6 +5182,35 @@ export default function App() {
           {toastMessage}
         </div>
       )}
+
+      {/* 2D Colored Design Plan Architectural Studio Modal */}
+      <DesignPlanStudioModal
+        open={designPlanStudioOpen}
+        plans={designPlanCandidates}
+        initialPlanId={designPlanStudioInitialId}
+        originalFloorplanUrl={rectifiedOverlayUrl || cvResult?.previewDataUrl || null}
+        activeCanvasPlanId={canvasDesignPlanId}
+        jointParsingPlanId={jointParsingPlanId}
+        isGenerating={isGeneratingDesignPlans}
+        generateProgress={designPlanProgress}
+        canGenerate={Boolean(rectifiedOverlayUrl || cvResult?.base64Payload)}
+        onClose={() => setDesignPlanStudioOpen(false)}
+        onJointParse={(plan) => void handleJointParseDesignPlan(plan)}
+        onDeletePlan={(plan) => void handleDeleteDesignPlan(plan)}
+        onToggleCanvasUnderlay={(plan) => {
+          setCanvasDesignPlanId(plan ? plan.id : null);
+          showToast(
+            plan
+              ? `已将「${plan.planName}」叠放到 2D CAD 画布底图，可在底部工具栏切换原图/彩平与透明度`
+              : '已取消 2D 彩平图画布叠放'
+          );
+        }}
+        onLocateProposal={(pid) => {
+          setActiveProposalId(pid);
+          setStage('design');
+        }}
+        onRegenerate={(count) => void handleGenerateDesignPlans(count)}
+      />
 
       {/* BIM JSON & Milestone 1 Python Starter Modal */}
       <CodeExportModal open={codeModalOpen} onClose={() => setCodeModalOpen(false)} document={doc} />

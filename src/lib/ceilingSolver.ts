@@ -1,4 +1,6 @@
 import {
+  DEFAULT_FLOOR_BUILDUP_MM,
+  DEFAULT_SLAB_HEIGHT_MM,
   type BaseStructure,
   type Beam,
   type BimMeta,
@@ -17,6 +19,7 @@ import {
   wallLengthMm,
 } from '../shared/bimSchema';
 import { pointInPolygon2D, reconstructPostRenovationRooms } from './roomTopology';
+import { isOpeningDemolished } from './wallGeometry';
 
 function bboxOfPolygon(poly: Point2D[]): { minX: number; maxX: number; minY: number; maxY: number } {
   let minX = Infinity;
@@ -138,12 +141,13 @@ export function generateCeilingAndLightingPlan(
   proposal: DesignProposal,
   providedPostRooms?: PostRenovationRoom[]
 ): CeilingPlanData {
-  const slabHeight = meta.slab_height_mm && meta.slab_height_mm >= 2400 ? meta.slab_height_mm : 2850;
-  const floorBuildup = meta.floor_buildup_mm && meta.floor_buildup_mm >= 20 ? meta.floor_buildup_mm : 50;
+  const slabHeight =
+    meta.slab_height_mm && meta.slab_height_mm >= 2400 ? meta.slab_height_mm : DEFAULT_SLAB_HEIGHT_MM;
+  const floorBuildup =
+    meta.floor_buildup_mm && meta.floor_buildup_mm >= 20 ? meta.floor_buildup_mm : DEFAULT_FLOOR_BUILDUP_MM;
   const netRawHeight = slabHeight - floorBuildup;
 
   const postRooms = providedPostRooms || reconstructPostRenovationRooms(base, proposal);
-  const demolished = new Set(proposal.demolished_walls.map((d) => d.wall_id));
   const wallMap = new Map<string, Wall>();
   for (const w of base.walls) wallMap.set(w.id, w);
 
@@ -166,7 +170,9 @@ export function generateCeilingAndLightingPlan(
   // 1. Curtain Pelmets (窗帘盒) derived from all active exterior windows & bay windows
   let cbSeq = 1;
   const activeWindows = base.openings.filter(
-    (o) => !demolished.has(o.wall_id) && (o.type === 'window' || o.type === 'bay_window')
+    (o) =>
+      !isOpeningDemolished(o, wallMap.get(o.wall_id), proposal) &&
+      (o.type === 'window' || o.type === 'bay_window')
   );
   for (const win of activeWindows) {
     const wall = wallMap.get(win.wall_id);

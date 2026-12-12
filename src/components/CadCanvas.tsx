@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
+  ClipboardPaste,
   Copy,
+  CopyPlus,
   Eye,
   FlipHorizontal2,
   Grid3X3,
@@ -14,6 +17,7 @@ import {
   Redo2,
   RefreshCw,
   RotateCw,
+  Ruler,
   Trash2,
   Undo2,
   X,
@@ -33,6 +37,7 @@ import {
   type HvacVentKind,
   type LuminaireKind,
   type Opening,
+  type OpeningType,
   type Point2D,
   type ProposalMepPoint,
   type ProposalMepPointKind,
@@ -44,20 +49,27 @@ import {
 } from '../shared/bimSchema';
 import { getBlockDefinition } from '../shared/cadBlocks';
 import { evaluateClearanceZones } from '../lib/ergonomicSolver';
+import {
+  DEFAULT_OPENING_SPECS,
+  insertRoomVertex,
+  moveOpeningOnWall,
+  projectPointAlongWall,
+  removeRoomVertex,
+  resizeOpeningOnWall,
+  translateWallSegment,
+} from '../lib/baseEditorHelpers';
 import { snapPointToNearestWall } from '../lib/mepAutoGenerator';
+import type { ClipboardSummary } from '../lib/entityClipboard';
+import { type BimIssue, evaluateProposalRules } from '../lib/rules';
+import {
+  getActiveWallSegments,
+  getDemolishedWallSegments,
+  isOpeningDemolished,
+} from '../lib/wallGeometry';
+import type { ProofingTool } from '../store/useViewportStore';
+import { ScaleCalibrationHud, ScaleCalibrationOverlay } from './canvas/ScaleCalibrationTool';
 
-export type ProofingTool =
-  | 'select'
-  | 'toggle_load'
-  | 'draw_wall'
-  | 'add_mep'
-  | 'toggle_demolish'
-  | 'draw_new_wall'
-  | 'place_furniture'
-  | 'add_door'
-  | 'place_mep_point'
-  | 'place_hvac_vent'
-  | 'place_luminaire';
+export type { ProofingTool };
 
 interface CadCanvasProps {
   document: BimDocument;
@@ -78,11 +90,22 @@ interface CadCanvasProps {
   pendingMepKind: ProposalMepPointKind;
   pendingHvacKind?: HvacVentKind;
   pendingLuminaireKind?: LuminaireKind;
+  pendingOpeningType?: OpeningType;
   newDoorType: 'door' | 'sliding_door';
   onToggleWallLoadBearing: (wallId: string) => void;
   onUpdateWallEndpoint: (wallId: string, which: 'start' | 'end', nextPt: Point2D) => void;
+  onTranslateWall?: (wallId: string, start: Point2D, end: Point2D) => void;
   onAddWall: (start: Point2D, end: Point2D) => void;
+  onAddBaseOpening?: (wallId: string, clickWorldPt: Point2D) => void;
+  onUpdateOpeningDrag?: (openingId: string, patch: { offset_from_start?: number; width?: number }) => void;
+  onAddBeam?: (start: Point2D, end: Point2D) => void;
+  onUpdateBeamEndpoint?: (beamId: string, which: 'start' | 'end', nextPt: Point2D) => void;
   onAddMepNode: (center: Point2D) => void;
+  onMoveMepNode?: (mepId: string, center: Point2D) => void;
+  onAddRoom?: (center: Point2D) => void;
+  onUpdateRoomPolygon?: (roomId: string, polygon: Point2D[], isDrag?: boolean) => void;
+  onApplyScaleCalibration?: (ratio: number, measuredMm: number, targetMm: number) => void;
+  onSelectTool?: (tool: ProofingTool) => void;
   onMoveFurniture: (index: number, nextCenter: Point2D) => void;
   onToggleDemolishWall: (wallId: string) => void;
   onAddNewWall: (start: Point2D, end: Point2D) => void;
@@ -111,11 +134,18 @@ interface CadCanvasProps {
   onDuplicateSelectedFurniture: () => void;
   onFlipSelectedOpening: () => void;
   onDeleteSelectedEntity: () => void;
+  canCopySelected?: boolean;
+  clipboardSummary?: ClipboardSummary | null;
+  onCopySelectedEntity?: () => boolean;
+  onPasteEntity?: (targetWorldPt?: Point2D) => boolean;
+  onCloneSelectedEntity?: () => boolean;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
   overlayBitmapUrl: string | null;
+  designPlanUnderlayUrl?: string | null;
+  designPlanUnderlayLabel?: string | null;
   focusPoint: Point2D | null;
   leftPanelOpen?: boolean;
   rightPanelOpen?: boolean;
@@ -126,6 +156,7 @@ interface CadCanvasProps {
   onSyncConstructionPlans?: (preserveManual: boolean) => void;
   clashCountBySheet?: Partial<Record<ExportSheetId, number>>;
   onGoToBaselineStage?: () => void;
+  ruleIssues?: BimIssue[];
 }
 
 function getWallPolygonPoints(start: Point2D, end: Point2D, thickness: number): string {
@@ -162,11 +193,22 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
   pendingMepKind,
   pendingHvacKind = 'supply_return',
   pendingLuminaireKind = 'downlight',
+  pendingOpeningType = 'window',
   newDoorType,
   onToggleWallLoadBearing,
   onUpdateWallEndpoint,
+  onTranslateWall,
   onAddWall,
+  onAddBaseOpening,
+  onUpdateOpeningDrag,
+  onAddBeam,
+  onUpdateBeamEndpoint,
   onAddMepNode,
+  onMoveMepNode,
+  onAddRoom,
+  onUpdateRoomPolygon,
+  onApplyScaleCalibration,
+  onSelectTool,
   onMoveFurniture,
   onToggleDemolishWall,
   onAddNewWall,
@@ -189,11 +231,18 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
   onDuplicateSelectedFurniture,
   onFlipSelectedOpening,
   onDeleteSelectedEntity,
+  canCopySelected = false,
+  clipboardSummary = null,
+  onCopySelectedEntity,
+  onPasteEntity,
+  onCloneSelectedEntity,
   canUndo,
   canRedo,
   onUndo,
   onRedo,
   overlayBitmapUrl,
+  designPlanUnderlayUrl = null,
+  designPlanUnderlayLabel = null,
   focusPoint,
   leftPanelOpen = true,
   rightPanelOpen = true,
@@ -204,12 +253,59 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
   onSyncConstructionPlans,
   clashCountBySheet,
   onGoToBaselineStage,
+  ruleIssues,
 }) => {
   const isReadOnlyDesignOriginal = designSheet === 'original';
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    worldPt: Point2D;
+  } | null>(null);
+  const [justCopied, setJustCopied] = useState(false);
+  const copyFeedbackTimerRef = useRef<number | null>(null);
+
+  const triggerCopyWithFeedback = () => {
+    if (!onCopySelectedEntity) return;
+    const ok = onCopySelectedEntity();
+    if (ok) {
+      setJustCopied(true);
+      if (copyFeedbackTimerRef.current) {
+        window.clearTimeout(copyFeedbackTimerRef.current);
+      }
+      copyFeedbackTimerRef.current = window.setTimeout(() => {
+        setJustCopied(false);
+      }, 900);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (copyFeedbackTimerRef.current) {
+        window.clearTimeout(copyFeedbackTimerRef.current);
+      }
+    };
+  }, []);
   const [showGrid, setShowGrid] = useState(true);
   const [showOverlay, setShowOverlay] = useState(false);
+  const [overlaySource, setOverlaySource] = useState<'original' | 'designPlan'>('original');
   const [overlayOpacity, setOverlayOpacity] = useState(0.32);
+
+  useEffect(() => {
+    if (designPlanUnderlayUrl) {
+      setOverlaySource('designPlan');
+      setShowOverlay(true);
+    } else if (overlaySource === 'designPlan') {
+      setOverlaySource('original');
+    }
+  }, [designPlanUnderlayUrl]);
+
+  const effectiveOverlayUrl =
+    overlaySource === 'designPlan' && designPlanUnderlayUrl
+      ? designPlanUnderlayUrl
+      : overlayBitmapUrl || designPlanUnderlayUrl;
   const [showShortcuts, setShowShortcuts] = useState(false);
   const shortcutsRef = useRef<HTMLDivElement | null>(null);
 
@@ -231,6 +327,12 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
   // Dragging handles (wall endpoints, furniture blocks, MEP points, ceiling/lighting/paving handles)
   const [dragState, setDragState] = useState<
     | { kind: 'wall_end'; wallId: string; which: 'start' | 'end' }
+    | { kind: 'wall_body'; wallId: string; originWorld: Point2D; origStart: Point2D; origEnd: Point2D }
+    | { kind: 'opening_move'; openingId: string; wallId: string; grabOffsetOnWall: number }
+    | { kind: 'opening_resize'; openingId: string; wallId: string; side: 'start' | 'end' }
+    | { kind: 'beam_end'; beamId: string; which: 'start' | 'end' }
+    | { kind: 'mep_node'; mepId: string; offsetX: number; offsetY: number }
+    | { kind: 'room_vertex'; roomId: string; vertexIndex: number }
     | { kind: 'new_wall_end'; index: number; which: 'start' | 'end' }
     | { kind: 'furniture'; index: number; offsetX: number; offsetY: number }
     | { kind: 'mep_point'; index: number }
@@ -242,8 +344,10 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
     | null
   >(null);
 
-  // Drawing a wall (base or proposal new wall) & snapping guides
+  // Drawing a wall/beam & snapping guides & 2-point scale calibration
   const [draftWallStart, setDraftWallStart] = useState<Point2D | null>(null);
+  const [scaleCalibA, setScaleCalibA] = useState<Point2D | null>(null);
+  const [scaleCalibB, setScaleCalibB] = useState<Point2D | null>(null);
   const [cursorWorld, setCursorWorld] = useState<Point2D>([0, 0]);
   const [cursorInCanvas, setCursorInCanvas] = useState(false);
   const [snapGuides, setSnapGuides] = useState<{ axis: 'x' | 'y'; pos: number }[]>([]);
@@ -251,6 +355,10 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
   useEffect(() => {
     setDraftWallStart(null);
     setSnapGuides([]);
+    if (activeTool !== 'calibrate_scale') {
+      setScaleCalibA(null);
+      setScaleCalibB(null);
+    }
   }, [activeTool, sheetMode]);
 
   const base = document.base_structure;
@@ -278,15 +386,28 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
     return map;
   }, [base.walls]);
 
-  const demolishedWallIds = useMemo(
-    () => new Set((activeProposal?.demolished_walls || []).map((d) => d.wall_id)),
-    [activeProposal]
+  const activeBaseWallSegments = useMemo(
+    () => getActiveWallSegments(base, activeProposal, { includeNewWalls: false }),
+    [base, activeProposal]
+  );
+
+  const demolishedWallSpans = useMemo(
+    () => getDemolishedWallSegments(base, activeProposal),
+    [base, activeProposal]
   );
 
   const clearanceZones = useMemo(
-    () => (activeProposal ? evaluateClearanceZones(base, activeProposal) : []),
-    [base, activeProposal]
+    () => (activeProposal ? evaluateClearanceZones(base, activeProposal, document.meta) : []),
+    [base, activeProposal, document.meta]
   );
+
+  const activeDimensionIssues = useMemo(() => {
+    if (!activeProposal) return [];
+    const list =
+      ruleIssues ??
+      evaluateProposalRules(document, activeProposal, { includeBlueChecklist: false }).issues;
+    return list.filter((i) => i.dimensionLine && i.severity !== 'blue');
+  }, [ruleIssues, document, activeProposal]);
 
   // Compute SVG viewBox
   const marginX = 2000;
@@ -313,6 +434,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
   useEffect(() => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
+    setContextMenu(null);
   }, [sheetMode, exportSheetKey]);
 
   const clientToWorld = (clientX: number, clientY: number): Point2D => {
@@ -334,6 +456,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
     if (!el) return;
     const onNativeWheel = (e: WheelEvent) => {
       e.preventDefault();
+      setContextMenu(null);
       const factor = e.deltaY < 0 ? 1.12 : 0.89;
       setZoom((z) => Math.max(0.35, Math.min(5, Number((z * factor).toFixed(3)))));
     };
@@ -410,18 +533,33 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
     };
   }, [showShortcuts]);
 
-  // Active solid walls for magnetic furniture-to-wall snapping
+  // Close canvas right-click context menu on outside interaction or Escape
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onPointerDownOutside = (e: PointerEvent) => {
+      if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
+        setContextMenu(null);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('pointerdown', onPointerDownOutside);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDownOutside);
+      window.removeEventListener('keydown', onEsc);
+    };
+  }, [contextMenu]);
+
+  // Active solid walls for magnetic furniture-to-wall snapping (partial-wall demolition aware)
   const activeSolidWalls = useMemo(() => {
-    const retained = base.walls
-      .filter((w) => !demolishedWallIds.has(w.id))
-      .map((w) => ({ start: w.start, end: w.end, thickness: w.thickness }));
-    const newlyBuilt = (activeProposal?.new_walls || []).map((nw) => ({
-      start: nw.start,
-      end: nw.end,
-      thickness: nw.thickness,
+    return getActiveWallSegments(base, activeProposal, { includeNewWalls: true }).map((seg) => ({
+      start: seg.start,
+      end: seg.end,
+      thickness: seg.thickness,
     }));
-    return [...retained, ...newlyBuilt];
-  }, [base.walls, demolishedWallIds, activeProposal?.new_walls]);
+  }, [base, activeProposal]);
 
   const snapFurnitureCenter = (
     rawCenter: Point2D,
@@ -561,13 +699,49 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
   };
 
   const handlePointerDownCapture = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.button === 2) {
+      // Prevent right-button pointerdown from triggering entity drag or background deselect;
+      // onContextMenu handles right-click hit selection and menu presentation.
+      e.stopPropagation();
+      return;
+    }
     // Space + Left Mouse, Middle Mouse, or Alt + Left always grabs and pans the canvas above all entities
     if ((isSpacePressedRef.current && e.button === 0) || e.button === 1 || (e.altKey && e.button === 0)) {
       e.stopPropagation();
       e.preventDefault();
+      setContextMenu(null);
       suppressNextClickRef.current = true;
       startPan(e);
     }
+  };
+
+  const handleSvgContextMenu = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (isQuad) return;
+    e.preventDefault();
+    const worldPt = clientToWorld(e.clientX, e.clientY);
+    const hitEl = (e.target as Element | null)?.closest?.('[data-select-entity]');
+    if (hitEl) {
+      const raw = hitEl.getAttribute('data-select-entity');
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw) as Exclude<SelectedEntity, null>;
+          if (parsed && typeof parsed === 'object' && 'kind' in parsed) {
+            onSelectEntity(parsed);
+          }
+        } catch {
+          // Ignore malformed attribute
+        }
+      }
+    }
+
+    const rect = containerRef.current?.getBoundingClientRect();
+    const menuW = 220;
+    const menuH = 224;
+    const rawX = rect ? e.clientX - rect.left : e.clientX;
+    const rawY = rect ? e.clientY - rect.top : e.clientY;
+    const x = rect ? Math.max(8, Math.min(rawX, rect.width - menuW - 8)) : rawX;
+    const y = rect ? Math.max(8, Math.min(rawY, rect.height - menuH - 8)) : rawY;
+    setContextMenu({ x, y, worldPt });
   };
 
   const handleClickCapture = (e: React.MouseEvent<SVGSVGElement>) => {
@@ -618,18 +792,33 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
       return;
     }
 
+    if (activeTool === 'calibrate_scale' && !isQuad && e.button === 0) {
+      const snapped: Point2D = [Math.round(worldPt[0] / 10) * 10, Math.round(worldPt[1] / 10) * 10];
+      if (!scaleCalibA) {
+        setScaleCalibA(snapped);
+      } else if (!scaleCalibB) {
+        setScaleCalibB(snapped);
+      } else {
+        setScaleCalibA(snapped);
+        setScaleCalibB(null);
+      }
+      return;
+    }
+
     if (
       ((activeTool === 'draw_wall' && !isBaselineLocked && !isReadOnlyDesignOriginal) ||
+        (activeTool === 'draw_beam' && Boolean(onAddBeam)) ||
         (activeTool === 'draw_new_wall' &&
           activeProposal &&
           (sheetMode === 'construction' || sheetMode === 'layout'))) &&
-      !isQuad
+      !isQuad &&
+      e.button === 0
     ) {
       const snapped: Point2D = [Math.round(worldPt[0] / 100) * 100, Math.round(worldPt[1] / 100) * 100];
       if (!draftWallStart) {
         setDraftWallStart(snapped);
       } else {
-        // Force orthogonal draft wall
+        // Force orthogonal draft wall / beam
         const dx = Math.abs(snapped[0] - draftWallStart[0]);
         const dy = Math.abs(snapped[1] - draftWallStart[1]);
         const endPt: Point2D =
@@ -637,6 +826,8 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
         if (wallLengthMm(draftWallStart, endPt) >= 300) {
           if (activeTool === 'draw_new_wall') {
             onAddNewWall(draftWallStart, endPt);
+          } else if (activeTool === 'draw_beam') {
+            onAddBeam?.(draftWallStart, endPt);
           } else {
             onAddWall(draftWallStart, endPt);
           }
@@ -646,9 +837,22 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
       return;
     }
 
-    if (activeTool === 'add_mep' && !isBaselineLocked && !isQuad) {
+    if (activeTool === 'add_mep' && !isQuad && e.button === 0) {
       const snapped: Point2D = [Math.round(worldPt[0] / 50) * 50, Math.round(worldPt[1] / 50) * 50];
       onAddMepNode(snapped);
+      return;
+    }
+
+    if (
+      activeTool === 'add_room' &&
+      !isQuad &&
+      !isBaselineLocked &&
+      !isReadOnlyDesignOriginal &&
+      e.button === 0 &&
+      onAddRoom
+    ) {
+      const snapped: Point2D = [Math.round(worldPt[0] / 50) * 50, Math.round(worldPt[1] / 50) * 50];
+      onAddRoom(snapped);
       return;
     }
 
@@ -689,6 +893,44 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
       if (dragState.kind === 'wall_end' && !isBaselineLocked) {
         const snapped: Point2D = [Math.round(worldPt[0] / 50) * 50, Math.round(worldPt[1] / 50) * 50];
         onUpdateWallEndpoint(dragState.wallId, dragState.which, snapped);
+      } else if (dragState.kind === 'wall_body' && !isBaselineLocked && onTranslateWall) {
+        const { start, end } = translateWallSegment(
+          dragState.origStart,
+          dragState.origEnd,
+          worldPt[0] - dragState.originWorld[0],
+          worldPt[1] - dragState.originWorld[1]
+        );
+        onTranslateWall(dragState.wallId, start, end);
+      } else if (dragState.kind === 'opening_move' && !isBaselineLocked && onUpdateOpeningDrag) {
+        const hostWall = wallMap.get(dragState.wallId);
+        const op = base.openings.find((o) => o.id === dragState.openingId);
+        if (hostWall && op) {
+          const nextOffset = moveOpeningOnWall(hostWall, op, worldPt, dragState.grabOffsetOnWall);
+          onUpdateOpeningDrag(op.id, { offset_from_start: nextOffset });
+        }
+      } else if (dragState.kind === 'opening_resize' && !isBaselineLocked && onUpdateOpeningDrag) {
+        const hostWall = wallMap.get(dragState.wallId);
+        const op = base.openings.find((o) => o.id === dragState.openingId);
+        if (hostWall && op) {
+          const next = resizeOpeningOnWall(hostWall, op, dragState.side, worldPt);
+          onUpdateOpeningDrag(op.id, next);
+        }
+      } else if (dragState.kind === 'beam_end' && onUpdateBeamEndpoint) {
+        const snapped: Point2D = [Math.round(worldPt[0] / 50) * 50, Math.round(worldPt[1] / 50) * 50];
+        onUpdateBeamEndpoint(dragState.beamId, dragState.which, snapped);
+      } else if (dragState.kind === 'mep_node' && onMoveMepNode) {
+        const snapped: Point2D = [
+          Math.round((worldPt[0] - dragState.offsetX) / 50) * 50,
+          Math.round((worldPt[1] - dragState.offsetY) / 50) * 50,
+        ];
+        onMoveMepNode(dragState.mepId, snapped);
+      } else if (dragState.kind === 'room_vertex' && !isBaselineLocked && onUpdateRoomPolygon) {
+        const room = base.rooms.find((r) => r.id === dragState.roomId);
+        if (room && dragState.vertexIndex >= 0 && dragState.vertexIndex < room.polygon.length) {
+          const snapped: Point2D = [Math.round(worldPt[0] / 50) * 50, Math.round(worldPt[1] / 50) * 50];
+          const nextPoly = room.polygon.map((pt, idx) => (idx === dragState.vertexIndex ? snapped : pt));
+          onUpdateRoomPolygon(room.id, nextPoly, true);
+        }
       } else if (dragState.kind === 'new_wall_end') {
         const snapped: Point2D = [Math.round(worldPt[0] / 50) * 50, Math.round(worldPt[1] / 50) * 50];
         onUpdateNewWallEndpoint(dragState.index, dragState.which, snapped);
@@ -822,13 +1064,52 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
     const bgFill = darkCanvas ? '#10151C' : '#FFFFFF';
     const thick = wall.thickness + 16;
 
+    const canDirectDragOpening =
+      interactive &&
+      !isNew &&
+      !isBaselineLocked &&
+      !isReadOnlyDesignOriginal &&
+      activeTool === 'select' &&
+      Boolean(onUpdateOpeningDrag);
+    const isDraggingThisOpening =
+      !isNew &&
+      (dragState?.kind === 'opening_move' || dragState?.kind === 'opening_resize') &&
+      dragState.openingId === op.id;
+
     return (
       <g
         key={isNew ? `new_${op.id}_${newOpeningIndex}` : op.id}
+        data-select-entity={
+          interactive
+            ? JSON.stringify(
+                isNew ? { kind: 'new_opening', index: newOpeningIndex } : { kind: 'opening', id: op.id }
+              )
+            : undefined
+        }
         transform={`translate(${sx}, ${sy}) rotate(${angleDeg})`}
-        className={interactive ? 'cursor-pointer' : undefined}
+        className={
+          interactive
+            ? canDirectDragOpening
+              ? 'cursor-grab'
+              : 'cursor-pointer'
+            : undefined
+        }
+        onPointerDown={(e) => {
+          if (!canDirectDragOpening || e.button !== 0) return;
+          e.stopPropagation();
+          onSelectEntity({ kind: 'opening', id: op.id });
+          const pt = clientToWorld(e.clientX, e.clientY);
+          const proj = projectPointAlongWall(wall, pt);
+          onBeginDragHistory();
+          setDragState({
+            kind: 'opening_move',
+            openingId: op.id,
+            wallId: wall.id,
+            grabOffsetOnWall: proj - op.offset_from_start,
+          });
+        }}
         onClick={(e) => {
-          if (!interactive) return;
+          if (!interactive || activeTool !== 'select') return;
           e.stopPropagation();
           if (isNew) {
             onSelectEntity({ kind: 'new_opening', index: newOpeningIndex });
@@ -921,6 +1202,64 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
             );
           })()
         )}
+
+        {/* Opening Resize Diamond Grips & Live Drafting Callout */}
+        {isSelected && canDirectDragOpening && (
+          <>
+            {(['start', 'end'] as const).map((side) => {
+              const gx = side === 'start' ? 0 : op.width;
+              return (
+                <rect
+                  key={side}
+                  x={gx - 70}
+                  y={-70}
+                  width={140}
+                  height={140}
+                  transform={`rotate(45 ${gx} 0)`}
+                  fill="#10B981"
+                  stroke="#FFFFFF"
+                  strokeWidth={26}
+                  className="cursor-ew-resize"
+                  onPointerDown={(e) => {
+                    if (e.button !== 0) return;
+                    e.stopPropagation();
+                    onBeginDragHistory();
+                    setDragState({
+                      kind: 'opening_resize',
+                      openingId: op.id,
+                      wallId: wall.id,
+                      side,
+                    });
+                  }}
+                />
+              );
+            })}
+            {isDraggingThisOpening && (
+              <g pointerEvents="none" transform={`translate(${op.width / 2}, ${-wall.thickness / 2 - 210})`}>
+                <rect
+                  x={-540}
+                  y={-125}
+                  width={1080}
+                  height={210}
+                  rx={40}
+                  fill="#0F172A"
+                  opacity={0.92}
+                />
+                <text
+                  x={0}
+                  y={25}
+                  textAnchor="middle"
+                  fill="#F8FAFC"
+                  fontSize={120}
+                  fontWeight={600}
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  {`偏移 ${Math.round(op.offset_from_start)} · 宽 ${Math.round(op.width)}`}
+                </text>
+              </g>
+            )}
+          </>
+        )}
       </g>
     );
   };
@@ -940,10 +1279,11 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
     return (
       <g
         key={`${mp.id}_${index}`}
+        data-select-entity={interactive ? JSON.stringify({ kind: 'mep_point', index }) : undefined}
         transform={`translate(${mp.position[0]}, ${mp.position[1]})`}
         className={interactive ? 'cursor-move' : undefined}
         onPointerDown={(e) => {
-          if (!interactive) return;
+          if (!interactive || e.button !== 0) return;
           if (activeTool === 'toggle_demolish' || activeTool === 'draw_new_wall' || activeTool === 'add_door') {
             return;
           }
@@ -1144,18 +1484,25 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
           </g>
         )}
 
-        {/* Optional reference bitmap overlay for <= 2% visual alignment verification */}
-        {interactive && showOverlay && overlayBitmapUrl && (
-          <image
-            href={overlayBitmapUrl}
-            x={-200}
-            y={-200}
-            width={bounds.maxX + 400}
-            height={bounds.maxY + 400}
-            opacity={overlayOpacity}
-            preserveAspectRatio="none"
-          />
-        )}
+        {/* Proportional reference bitmap overlay driven by meta.registration (never stretched) */}
+        {interactive && showOverlay && effectiveOverlayUrl && (() => {
+          const reg = document.meta.registration;
+          const imgX = reg ? reg.offsetXMm : 0;
+          const imgY = reg ? reg.offsetYMm : 0;
+          const imgW = reg ? reg.imageWidthPx * reg.scaleMmPerPx : Math.max(1000, bounds.maxX);
+          const imgH = reg ? reg.imageHeightPx * reg.scaleMmPerPx : Math.max(1000, bounds.maxY);
+          return (
+            <image
+              href={effectiveOverlayUrl}
+              x={imgX}
+              y={imgY}
+              width={imgW}
+              height={imgH}
+              opacity={overlayOpacity}
+              preserveAspectRatio="xMidYMid meet"
+            />
+          );
+        })()}
 
         {/* Subtle room polygon shading & room labels (hidden on A-06 ceiling & A-08 paving which render their own detailed zones) */}
         {mode !== 'ceiling' &&
@@ -1184,6 +1531,9 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                 <g key={room.id}>
                   <polygon
                     points={pts}
+                    data-select-entity={
+                      interactive ? JSON.stringify({ kind: 'room', id: room.id }) : undefined
+                    }
                     fill={
                       isSelected
                         ? 'rgba(37, 99, 235, 0.14)'
@@ -1301,6 +1651,9 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                         strokeWidth={isSelected ? 34 : 14}
                         opacity={0.95}
                         className={canEditPaving ? 'cursor-pointer' : undefined}
+                        data-select-entity={
+                          canEditPaving ? JSON.stringify({ kind: 'paving_zone', index: zIdx }) : undefined
+                        }
                         onClick={(e) => {
                           if (!canEditPaving) return;
                           e.stopPropagation();
@@ -1466,6 +1819,9 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                   return (
                     <g
                       key={th.id}
+                      data-select-entity={
+                        canEditPaving ? JSON.stringify({ kind: 'threshold', index: thIdx }) : undefined
+                      }
                       className={canEditPaving ? 'cursor-pointer' : undefined}
                       onClick={(e) => {
                         if (!canEditPaving) return;
@@ -1544,6 +1900,9 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                   return (
                     <g
                       key={zone.id}
+                      data-select-entity={
+                        canEditCeiling ? JSON.stringify({ kind: 'ceiling_zone', index: zIdx }) : undefined
+                      }
                       className={canEditCeiling ? 'cursor-pointer' : undefined}
                       onClick={(e) => {
                         if (!canEditCeiling) return;
@@ -1603,6 +1962,9 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                   return (
                     <g
                       key={cb.id}
+                      data-select-entity={
+                        canEditCeiling ? JSON.stringify({ kind: 'curtain_box', index: cbIdx }) : undefined
+                      }
                       className={canEditCeiling ? 'cursor-pointer' : undefined}
                       onClick={(e) => {
                         if (!canEditCeiling) return;
@@ -1651,6 +2013,9 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                   return (
                     <g
                       key={hv.id}
+                      data-select-entity={
+                        canEditCeiling ? JSON.stringify({ kind: 'hvac_vent', index: hvIdx }) : undefined
+                      }
                       transform={`translate(${hv.center[0]}, ${hv.center[1]}) rotate(${hv.rotation_deg})`}
                       className={canEditCeiling ? 'cursor-move' : undefined}
                       onPointerDown={(e) => {
@@ -1741,16 +2106,18 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
             return (
               <g
                 key={beam.id}
+                data-select-entity={interactive ? JSON.stringify({ kind: 'beam', id: beam.id }) : undefined}
                 className={interactive ? 'cursor-pointer' : undefined}
                 onClick={(e) => {
-                  if (!interactive) return;
+                  if (!interactive || activeTool !== 'select') return;
                   e.stopPropagation();
                   onSelectEntity({ kind: 'beam', id: beam.id });
                 }}
               >
                 <polygon
                   points={getWallPolygonPoints(beam.start, beam.end, beam.width_lk)}
-                  fill="none"
+                  fill={isSelected ? 'rgba(59, 130, 246, 0.14)' : 'transparent'}
+                  pointerEvents="all"
                   stroke={col}
                   strokeWidth={18}
                   strokeDasharray="110 70"
@@ -1770,35 +2137,87 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
             );
           })}
 
-        {/* Structural & Partition Walls */}
-        {base.walls.map((wall) => {
-          const isDemo = demolishedWallIds.has(wall.id);
-          const isSelected = interactive && selectedEntity?.kind === 'wall' && selectedEntity.id === wall.id;
-          const pts = getWallPolygonPoints(wall.start, wall.end, wall.thickness);
+        {/* Structural & Partition Walls (partial-wall demolition aware via wallGeometry SSOT) */}
+        {(mode === 'original'
+          ? base.walls.map((wall) => ({
+              id: wall.id,
+              sourceWallId: wall.id,
+              start: wall.start,
+              end: wall.end,
+              thickness: wall.thickness,
+              is_load_bearing: wall.is_load_bearing,
+            }))
+          : activeBaseWallSegments
+        ).map((seg) => {
+          const isSelected = interactive && selectedEntity?.kind === 'wall' && selectedEntity.id === seg.sourceWallId;
+          const pts = getWallPolygonPoints(seg.start, seg.end, seg.thickness);
 
-          if (wall.is_load_bearing) {
+          const canTranslateWall =
+            interactive &&
+            isSelected &&
+            activeTool === 'select' &&
+            !isBaselineLocked &&
+            !isReadOnlyDesignOriginal &&
+            Boolean(onTranslateWall);
+
+          if (seg.is_load_bearing) {
             if (!visibleLayers['01_WALL_LOAD']) return null;
             return (
               <g
-                key={wall.id}
-                className={interactive ? 'cursor-pointer' : undefined}
+                key={seg.id}
+                data-select-entity={
+                  interactive ? JSON.stringify({ kind: 'wall', id: seg.sourceWallId }) : undefined
+                }
+                className={
+                  interactive
+                    ? canTranslateWall
+                      ? 'cursor-move'
+                      : 'cursor-pointer'
+                    : undefined
+                }
+                onPointerDown={(e) => {
+                  if (!canTranslateWall || e.button !== 0) return;
+                  const origWall = wallMap.get(seg.sourceWallId);
+                  if (!origWall) return;
+                  e.stopPropagation();
+                  onBeginDragHistory();
+                  setDragState({
+                    kind: 'wall_body',
+                    wallId: origWall.id,
+                    originWorld: clientToWorld(e.clientX, e.clientY),
+                    origStart: origWall.start,
+                    origEnd: origWall.end,
+                  });
+                }}
                 onClick={(e) => {
                   if (!interactive) return;
-                  e.stopPropagation();
-                  if (activeTool === 'add_door' && (mode === 'layout' || mode === 'construction')) {
+                  if (
+                    activeTool === 'add_opening' &&
+                    !isBaselineLocked &&
+                    !isReadOnlyDesignOriginal &&
+                    onAddBaseOpening
+                  ) {
+                    e.stopPropagation();
+                    onAddBaseOpening(seg.sourceWallId, clientToWorld(e.clientX, e.clientY));
+                  } else if (activeTool === 'add_door' && (mode === 'layout' || mode === 'construction')) {
+                    e.stopPropagation();
+                    const origWall = wallMap.get(seg.sourceWallId);
                     onAddDoorOnWall(
-                      wall.id,
-                      wall.start,
-                      wall.end,
+                      seg.sourceWallId,
+                      origWall?.start || seg.start,
+                      origWall?.end || seg.end,
                       true,
                       clientToWorld(e.clientX, e.clientY)
                     );
                   } else if (activeTool === 'toggle_demolish' && (mode === 'layout' || mode === 'demolition')) {
-                    onToggleDemolishWall(wall.id);
+                    e.stopPropagation();
+                    onToggleDemolishWall(seg.sourceWallId);
                   } else if (activeTool === 'toggle_load' && !isBaselineLocked && !isReadOnlyDesignOriginal) {
-                    onToggleWallLoadBearing(wall.id);
-                  } else {
-                    onSelectEntity({ kind: 'wall', id: wall.id });
+                    e.stopPropagation();
+                    onToggleWallLoadBearing(seg.sourceWallId);
+                  } else if (activeTool === 'select') {
+                    e.stopPropagation();
+                    onSelectEntity({ kind: 'wall', id: seg.sourceWallId });
                   }
                 }}
               >
@@ -1812,27 +2231,99 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
             );
           }
 
-          // Non-load-bearing demolished wall: shown on A-02 Demolition sheet, and optionally overlaid on interactive Layout sheet
-          const showDemolishedOverlay =
-            isDemo &&
-            (mode === 'demolition' ||
-              (mode === 'layout' && interactive && (showRenovationOverlay || activeTool === 'toggle_demolish')));
+          if (!visibleLayers['02_WALL_ORIG']) return null;
+          return (
+            <g
+              key={seg.id}
+              data-select-entity={
+                interactive ? JSON.stringify({ kind: 'wall', id: seg.sourceWallId }) : undefined
+              }
+              className={
+                interactive
+                  ? canTranslateWall
+                    ? 'cursor-move'
+                    : 'cursor-pointer'
+                  : undefined
+              }
+              onPointerDown={(e) => {
+                if (!canTranslateWall || e.button !== 0) return;
+                const origWall = wallMap.get(seg.sourceWallId);
+                if (!origWall) return;
+                e.stopPropagation();
+                onBeginDragHistory();
+                setDragState({
+                  kind: 'wall_body',
+                  wallId: origWall.id,
+                  originWorld: clientToWorld(e.clientX, e.clientY),
+                  origStart: origWall.start,
+                  origEnd: origWall.end,
+                });
+              }}
+              onClick={(e) => {
+                if (!interactive) return;
+                if (
+                  activeTool === 'add_opening' &&
+                  !isBaselineLocked &&
+                  !isReadOnlyDesignOriginal &&
+                  onAddBaseOpening
+                ) {
+                  e.stopPropagation();
+                  onAddBaseOpening(seg.sourceWallId, clientToWorld(e.clientX, e.clientY));
+                } else if (activeTool === 'add_door' && (mode === 'layout' || mode === 'construction')) {
+                  e.stopPropagation();
+                  const origWall = wallMap.get(seg.sourceWallId);
+                  onAddDoorOnWall(
+                    seg.sourceWallId,
+                    origWall?.start || seg.start,
+                    origWall?.end || seg.end,
+                    false,
+                    clientToWorld(e.clientX, e.clientY)
+                  );
+                } else if (activeTool === 'toggle_demolish' && (mode === 'layout' || mode === 'demolition')) {
+                  e.stopPropagation();
+                  onToggleDemolishWall(seg.sourceWallId);
+                } else if (activeTool === 'toggle_load' && !isBaselineLocked && !isReadOnlyDesignOriginal) {
+                  e.stopPropagation();
+                  onToggleWallLoadBearing(seg.sourceWallId);
+                } else if (activeTool === 'select') {
+                  e.stopPropagation();
+                  onSelectEntity({ kind: 'wall', id: seg.sourceWallId });
+                }
+              }}
+            >
+              <polygon
+                points={pts}
+                fill={darkCanvas ? '#10151C' : '#FFFFFF'}
+                stroke={isSelected ? '#3B82F6' : layerColorMap['02_WALL_ORIG']}
+                strokeWidth={isSelected ? 32 : 22}
+              />
+            </g>
+          );
+        })}
 
-          if (showDemolishedOverlay) {
-            if (!visibleLayers['03_WALL_DEMO']) return null;
-            const mx = (wall.start[0] + wall.end[0]) / 2;
-            const my = (wall.start[1] + wall.end[1]) / 2;
+        {/* Demolished Wall Spans (exact partial or full segments on A-02 or interactive Layout overlay) */}
+        {(mode === 'demolition' ||
+          (mode === 'layout' && interactive && (showRenovationOverlay || activeTool === 'toggle_demolish'))) &&
+          visibleLayers['03_WALL_DEMO'] &&
+          demolishedWallSpans.map((span) => {
+            const pts = getWallPolygonPoints(span.start, span.end, span.thickness);
+            const mx = (span.start[0] + span.end[0]) / 2;
+            const my = (span.start[1] + span.end[1]) / 2;
             return (
               <g
-                key={wall.id}
+                key={span.id}
+                data-select-entity={
+                  interactive ? JSON.stringify({ kind: 'wall', id: span.sourceWallId }) : undefined
+                }
                 className={interactive ? 'cursor-pointer' : undefined}
                 onClick={(e) => {
                   if (!interactive) return;
-                  e.stopPropagation();
                   if (activeTool === 'toggle_demolish' && (mode === 'layout' || mode === 'demolition')) {
-                    onToggleDemolishWall(wall.id);
-                  } else {
-                    onSelectEntity({ kind: 'wall', id: wall.id });
+                    e.stopPropagation();
+                    onToggleDemolishWall(span.sourceWallId);
+                  } else if (activeTool === 'select') {
+                    e.stopPropagation();
+                    onSelectEntity({ kind: 'wall', id: span.sourceWallId });
                   }
                 }}
               >
@@ -1853,58 +2344,11 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                   fontFamily="JetBrains Mono, monospace"
                   pointerEvents="none"
                 >
-                  {`拆 L=${Math.round(wallLengthMm(wall.start, wall.end))}`}
+                  {`拆 L=${Math.round(span.lengthMm)}`}
                 </text>
               </g>
             );
-          }
-
-          if (
-            (mode === 'construction' ||
-              mode === 'layout' ||
-              mode === 'mep' ||
-              mode === 'ceiling' ||
-              mode === 'lighting' ||
-              mode === 'paving') &&
-            isDemo
-          ) {
-            return null;
-          }
-
-          if (!visibleLayers['02_WALL_ORIG']) return null;
-          return (
-            <g
-              key={wall.id}
-              className={interactive ? 'cursor-pointer' : undefined}
-              onClick={(e) => {
-                if (!interactive) return;
-                e.stopPropagation();
-                if (activeTool === 'add_door' && (mode === 'layout' || mode === 'construction')) {
-                  onAddDoorOnWall(
-                    wall.id,
-                    wall.start,
-                    wall.end,
-                    false,
-                    clientToWorld(e.clientX, e.clientY)
-                  );
-                } else if (activeTool === 'toggle_demolish' && (mode === 'layout' || mode === 'demolition')) {
-                  onToggleDemolishWall(wall.id);
-                } else if (activeTool === 'toggle_load' && !isBaselineLocked && !isReadOnlyDesignOriginal) {
-                  onToggleWallLoadBearing(wall.id);
-                } else {
-                  onSelectEntity({ kind: 'wall', id: wall.id });
-                }
-              }}
-            >
-              <polygon
-                points={pts}
-                fill={darkCanvas ? '#10151C' : '#FFFFFF'}
-                stroke={isSelected ? '#3B82F6' : layerColorMap['02_WALL_ORIG']}
-                strokeWidth={isSelected ? 32 : 22}
-              />
-            </g>
-          );
-        })}
+          })}
 
         {/* New Walls (04_WALL_NEW with ANSI31 diagonal hatch) */}
         {(mode === 'construction' ||
@@ -1920,6 +2364,11 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
             return (
               <polygon
                 key={nw.id || `nw_${idx}`}
+                data-select-entity={
+                  interactive && (mode === 'layout' || mode === 'construction')
+                    ? JSON.stringify({ kind: 'new_wall', index: idx })
+                    : undefined
+                }
                 points={getWallPolygonPoints(nw.start, nw.end, nw.thickness)}
                 fill={useHatch ? 'url(#ansi31Hatch)' : 'rgba(248, 113, 113, 0.25)'}
                 stroke={isSelected ? '#3B82F6' : layerColorMap['04_WALL_NEW']}
@@ -1946,11 +2395,11 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
             );
           })}
 
-        {/* Openings (Base Doors & Windows) */}
+        {/* Openings (Base Doors & Windows, partial-wall demolition aware) */}
         {base.openings.map((op) => {
-          if (mode !== 'original' && demolishedWallIds.has(op.wall_id)) return null;
           const wall = wallMap.get(op.wall_id);
           if (!wall) return null;
+          if (mode !== 'original' && isOpeningDemolished(op, wall, activeProposal)) return null;
           return renderOpening(op, wall, interactive);
         })}
 
@@ -1962,8 +2411,8 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
           mode === 'lighting' ||
           mode === 'paving') &&
           activeProposal?.new_openings.map((op, idx) => {
-            if (demolishedWallIds.has(op.wall_id)) return null;
             let hostWall = wallMap.get(op.wall_id);
+            if (hostWall && isOpeningDemolished(op, hostWall, activeProposal)) return null;
             if (!hostWall) {
               const nw = activeProposal.new_walls.find(
                 (w, wIdx) => (w.id || `nw_${String(wIdx + 1).padStart(2, '0')}`) === op.wall_id
@@ -1993,13 +2442,32 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
           base.mep_nodes.map((node) => {
             const isSelected = interactive && selectedEntity?.kind === 'mep' && selectedEntity.id === node.id;
             const col = isSelected ? '#3B82F6' : beamColor;
+            const canDragMep =
+              interactive &&
+              activeTool === 'select' &&
+              !isReadOnlyDesignOriginal &&
+              Boolean(onMoveMepNode);
             return (
               <g
                 key={node.id}
+                data-select-entity={interactive ? JSON.stringify({ kind: 'mep', id: node.id }) : undefined}
                 transform={`translate(${node.center[0]}, ${node.center[1]})`}
-                className={interactive ? 'cursor-pointer' : undefined}
+                className={interactive ? (canDragMep ? 'cursor-grab' : 'cursor-pointer') : undefined}
+                onPointerDown={(e) => {
+                  if (!canDragMep || e.button !== 0) return;
+                  e.stopPropagation();
+                  onSelectEntity({ kind: 'mep', id: node.id });
+                  const pt = clientToWorld(e.clientX, e.clientY);
+                  onBeginDragHistory();
+                  setDragState({
+                    kind: 'mep_node',
+                    mepId: node.id,
+                    offsetX: pt[0] - node.center[0],
+                    offsetY: pt[1] - node.center[1],
+                  });
+                }}
                 onClick={(e) => {
-                  if (!interactive) return;
+                  if (!interactive || activeTool !== 'select') return;
                   e.stopPropagation();
                   onSelectEntity({ kind: 'mep', id: node.id });
                 }}
@@ -2031,11 +2499,21 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                     />
                     <line x1={-70} y1={0} x2={70} y2={0} stroke={col} strokeWidth={14} />
                     <line x1={0} y1={-70} x2={0} y2={70} stroke={col} strokeWidth={14} />
-                    {node.type === 'sewage_stack' && (
-                      <text y={185} textAnchor="middle" fill={col} fontSize={115}>
-                        立管
-                      </text>
-                    )}
+                    <text y={185} textAnchor="middle" fill={col} fontSize={115}>
+                      {node.type === 'sewage_stack'
+                        ? '立管'
+                        : node.type === 'water_riser'
+                          ? '给水'
+                          : node.type === 'floor_drain'
+                            ? '地漏'
+                            : node.type === 'ac_hole'
+                              ? '空调孔'
+                              : node.type === 'gas_meter'
+                                ? '燃气表'
+                                : node.type === 'main_water_valve'
+                                  ? '总水阀'
+                                  : node.id}
+                    </text>
                   </>
                 )}
               </g>
@@ -2063,12 +2541,15 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
             return (
               <g
                 key={`${furn.block_name}_${index}`}
+                data-select-entity={
+                  interactive && !isRefSheet ? JSON.stringify({ kind: 'furniture', index }) : undefined
+                }
                 transform={`translate(${furn.insert_point[0]}, ${furn.insert_point[1]}) rotate(${furn.rotation_deg})`}
                 pointerEvents={furnPassThrough ? 'none' : undefined}
                 opacity={mode === 'lighting' ? 0.24 : mode === 'mep' ? 0.34 : furnPassThrough ? 0.48 : 1}
                 className={interactive && !furnPassThrough ? 'cursor-move' : undefined}
                 onPointerDown={(e) => {
-                  if (!interactive || isRefSheet || activeTool !== 'select') return;
+                  if (!interactive || isRefSheet || activeTool !== 'select' || e.button !== 0) return;
                   e.stopPropagation();
                   onSelectEntity({ kind: 'furniture', index });
                   onBeginDragHistory();
@@ -2173,6 +2654,215 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
             );
           })}
 
+        {/* Terracotta Red / Amber Real Clearance Dimension Lines (ERG-04 / CLR-05 / AC-01 / MEP-01) */}
+        {mode === 'layout' &&
+          interactive &&
+          activeDimensionIssues.length > 0 &&
+          (() => {
+            const isIssueFocused = (issue: BimIssue): boolean => {
+              if (
+                focusPoint &&
+                issue.focusPoint &&
+                Math.hypot(focusPoint[0] - issue.focusPoint[0], focusPoint[1] - issue.focusPoint[1]) < 120
+              ) {
+                return true;
+              }
+              if (selectedEntity && issue.entity && selectedEntity.kind === issue.entity.kind) {
+                if ('id' in selectedEntity && 'id' in issue.entity) {
+                  return selectedEntity.id === issue.entity.id;
+                }
+                if ('index' in selectedEntity && 'index' in issue.entity) {
+                  return selectedEntity.index === issue.entity.index;
+                }
+              }
+              return false;
+            };
+
+            const anyFocused = activeDimensionIssues.some(isIssueFocused);
+            // Render focused issues last so they sit on top of staggered neighbors
+            const ordered = [...activeDimensionIssues].sort((a, b) => {
+              const fa = isIssueFocused(a) ? 1 : 0;
+              const fb = isIssueFocused(b) ? 1 : 0;
+              if (fa !== fb) return fa - fb;
+              return a.severity === 'red' && b.severity !== 'red' ? 1 : -1;
+            });
+
+            const placedPills: Array<{ cx: number; cy: number; hw: number; hh: number }> = [];
+            const pillH = 156;
+            const hh = pillH / 2 + 24;
+            const overlapArea = (
+              ax: number,
+              ay: number,
+              ahw: number,
+              ahh: number,
+              b: { cx: number; cy: number; hw: number; hh: number }
+            ) => {
+              const ox = Math.max(0, Math.min(ax + ahw, b.cx + b.hw) - Math.max(ax - ahw, b.cx - b.hw));
+              const oy = Math.max(0, Math.min(ay + ahh, b.cy + b.hh) - Math.max(ay - ahh, b.cy - b.hh));
+              return ox * oy;
+            };
+
+            return ordered.map((issue) => {
+              const dim = issue.dimensionLine;
+              if (!dim) return null;
+              const dx = dim.p2[0] - dim.p1[0];
+              const dy = dim.p2[1] - dim.p1[1];
+              const len = Math.hypot(dx, dy);
+              if (len < 15) return null;
+              const ux = dx / len;
+              const uy = dy / len;
+              const nx = -uy;
+              const ny = ux;
+              const arrowLen = Math.min(75, len * 0.25);
+              const arrowHalf = Math.min(34, arrowLen * 0.45);
+              const tickHalf = 55;
+              const strokeCol = issue.severity === 'red' ? '#C84B31' : '#C57B27';
+              const badgeBg = issue.severity === 'red' ? '#FCF0ED' : '#FDF6EB';
+              const mx = (dim.p1[0] + dim.p2[0]) / 2;
+              const my = (dim.p1[1] + dim.p2[1]) / 2;
+              const a1L: Point2D = [
+                dim.p1[0] + ux * arrowLen + nx * arrowHalf,
+                dim.p1[1] + uy * arrowLen + ny * arrowHalf,
+              ];
+              const a1R: Point2D = [
+                dim.p1[0] + ux * arrowLen - nx * arrowHalf,
+                dim.p1[1] + uy * arrowLen - ny * arrowHalf,
+              ];
+              const a2L: Point2D = [
+                dim.p2[0] - ux * arrowLen + nx * arrowHalf,
+                dim.p2[1] - uy * arrowLen + ny * arrowHalf,
+              ];
+              const a2R: Point2D = [
+                dim.p2[0] - ux * arrowLen - nx * arrowHalf,
+                dim.p2[1] - uy * arrowLen - ny * arrowHalf,
+              ];
+              const opSymbol = dim.actualMm > dim.requiredMm ? '≤' : '≥';
+              const labelText = dim.label
+                ? `${dim.label} (需${opSymbol}${dim.requiredMm})`
+                : `${dim.actualMm}mm (需${opSymbol}${dim.requiredMm})`;
+              // CJK glyphs are ~1.6x wider than JetBrains Mono ASCII digits at fontSize=100
+              let approxTextW = 84;
+              for (const ch of labelText) {
+                approxTextW += ch.charCodeAt(0) > 0x2e7f ? 104 : 64;
+              }
+              const pillW = Math.max(440, approxTextW);
+              const hw = pillW / 2 + 24;
+
+              // Lightweight collision-avoidance stagger along normal & vertical offsets
+              const candidates: Array<[number, number]> = [
+                [mx, my],
+                [mx + nx * 210, my + ny * 210],
+                [mx - nx * 210, my - ny * 210],
+                [mx, my - 210],
+                [mx, my + 210],
+                [mx + nx * 410, my + ny * 410],
+                [mx - nx * 410, my - ny * 410],
+                [mx + 260, my - 240],
+                [mx - 260, my + 240],
+              ];
+              let bestX = mx;
+              let bestY = my;
+              let bestScore = Infinity;
+              for (const [cx, cy] of candidates) {
+                let totalOverlap = 0;
+                for (const prev of placedPills) {
+                  totalOverlap += overlapArea(cx, cy, hw, hh, prev);
+                }
+                if (totalOverlap === 0) {
+                  bestX = cx;
+                  bestY = cy;
+                  bestScore = 0;
+                  break;
+                }
+                if (totalOverlap < bestScore) {
+                  bestScore = totalOverlap;
+                  bestX = cx;
+                  bestY = cy;
+                }
+              }
+              placedPills.push({ cx: bestX, cy: bestY, hw, hh });
+
+              const staggered = Math.hypot(bestX - mx, bestY - my) > 45;
+              const focused = isIssueFocused(issue);
+              const groupOpacity = anyFocused && !focused ? 0.55 : 0.98;
+
+              return (
+                <g key={`dim_${issue.id}`} pointerEvents="none" opacity={groupOpacity}>
+                  {/* Extension end ticks */}
+                  <line
+                    x1={dim.p1[0] - nx * tickHalf}
+                    y1={dim.p1[1] - ny * tickHalf}
+                    x2={dim.p1[0] + nx * tickHalf}
+                    y2={dim.p1[1] + ny * tickHalf}
+                    stroke={strokeCol}
+                    strokeWidth={focused ? 24 : 18}
+                  />
+                  <line
+                    x1={dim.p2[0] - nx * tickHalf}
+                    y1={dim.p2[1] - ny * tickHalf}
+                    x2={dim.p2[0] + nx * tickHalf}
+                    y2={dim.p2[1] + ny * tickHalf}
+                    stroke={strokeCol}
+                    strokeWidth={focused ? 24 : 18}
+                  />
+                  {/* Main dimension line */}
+                  <line
+                    x1={dim.p1[0]}
+                    y1={dim.p1[1]}
+                    x2={dim.p2[0]}
+                    y2={dim.p2[1]}
+                    stroke={strokeCol}
+                    strokeWidth={focused ? 28 : 22}
+                  />
+                  {/* Double arrowheads */}
+                  <polygon
+                    points={`${dim.p1[0]},${dim.p1[1]} ${a1L[0]},${a1L[1]} ${a1R[0]},${a1R[1]}`}
+                    fill={strokeCol}
+                  />
+                  <polygon
+                    points={`${dim.p2[0]},${dim.p2[1]} ${a2L[0]},${a2L[1]} ${a2R[0]},${a2R[1]}`}
+                    fill={strokeCol}
+                  />
+                  {/* Subtle leader line when staggered away from cramped zone */}
+                  {staggered && (
+                    <line
+                      x1={mx}
+                      y1={my}
+                      x2={bestX}
+                      y2={bestY}
+                      stroke={strokeCol}
+                      strokeWidth={12}
+                      strokeDasharray="36 24"
+                      strokeOpacity={0.75}
+                    />
+                  )}
+                  {/* Tabular-nums dimension badge */}
+                  <rect
+                    x={bestX - pillW / 2}
+                    y={bestY - pillH / 2}
+                    width={pillW}
+                    height={pillH}
+                    rx={30}
+                    fill={darkCanvas ? '#1C1B18' : badgeBg}
+                    stroke={strokeCol}
+                    strokeWidth={focused ? 22 : 15}
+                  />
+                  <text
+                    x={bestX}
+                    y={bestY + 34}
+                    textAnchor="middle"
+                    fill={darkCanvas ? '#FCA5A5' : strokeCol}
+                    fontSize={100}
+                    fontWeight={700}
+                    fontFamily="JetBrains Mono, monospace"
+                  >
+                    {labelText}
+                  </text>
+                </g>
+              );
+            });
+          })()}
+
         {/* Residential MEP Points (10_MEP_ELEC & 11_MEP_PLUMB) */}
         {(mode === 'mep' || (mode === 'layout' && (showMepOverlay || activeTool === 'place_mep_point'))) &&
           (activeProposal?.mep_points || []).map((mp, idx) =>
@@ -2250,6 +2940,9 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                     <g key={lt.id}>
                       {lt.kind === 'linear_strip' && lt.end_position ? (
                         <g
+                          data-select-entity={
+                            canEditLighting ? JSON.stringify({ kind: 'luminaire', index: lIdx }) : undefined
+                          }
                           className={canEditLighting ? 'cursor-move' : undefined}
                           onPointerDown={(e) => {
                             if (!canEditLighting || e.button !== 0) return;
@@ -2344,6 +3037,9 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                         </g>
                       ) : (
                         <g
+                          data-select-entity={
+                            canEditLighting ? JSON.stringify({ kind: 'luminaire', index: lIdx }) : undefined
+                          }
                           transform={`translate(${lt.position[0]}, ${lt.position[1]})`}
                           className={canEditLighting ? 'cursor-move' : undefined}
                           onPointerDown={(e) => {
@@ -2543,6 +3239,140 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                       e.stopPropagation();
                       onBeginDragHistory();
                       setDragState({ kind: 'wall_end', wallId: w.id, which });
+                    }}
+                  />
+                ))}
+              </g>
+            );
+          })()}
+
+        {/* Interactive Beam Endpoint Grip Handles when beam is selected */}
+        {interactive &&
+          !isReadOnlyDesignOriginal &&
+          selectedEntity?.kind === 'beam' &&
+          onUpdateBeamEndpoint &&
+          (() => {
+            const b = base.beams.find((item) => item.id === selectedEntity.id);
+            if (!b || (!b.is_custom && isBaselineLocked)) return null;
+            const beamLen = Math.round(wallLengthMm(b.start, b.end));
+            const mx = (b.start[0] + b.end[0]) / 2;
+            const my = (b.start[1] + b.end[1]) / 2;
+            return (
+              <g>
+                {(['start', 'end'] as const).map((which) => (
+                  <circle
+                    key={which}
+                    cx={b[which][0]}
+                    cy={b[which][1]}
+                    r={115}
+                    fill="#C026D3"
+                    stroke="#FFFFFF"
+                    strokeWidth={32}
+                    className="cursor-grab"
+                    onPointerDown={(e) => {
+                      if (e.button !== 0) return;
+                      e.stopPropagation();
+                      onBeginDragHistory();
+                      setDragState({ kind: 'beam_end', beamId: b.id, which });
+                    }}
+                  />
+                ))}
+                {dragState?.kind === 'beam_end' && dragState.beamId === b.id && (
+                  <g pointerEvents="none" transform={`translate(${mx}, ${my - b.width_lk / 2 - 220})`}>
+                    <rect x={-360} y={-120} width={720} height={200} rx={36} fill="#0F172A" opacity={0.92} />
+                    <text
+                      x={0}
+                      y={24}
+                      textAnchor="middle"
+                      fill="#F8FAFC"
+                      fontSize={120}
+                      fontWeight={600}
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      {`净长 ${beamLen} mm`}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          })()}
+
+        {/* Interactive Room Polygon Vertex & Edge Midpoint Handles */}
+        {interactive &&
+          mode === 'original' &&
+          !isBaselineLocked &&
+          !isReadOnlyDesignOriginal &&
+          selectedEntity?.kind === 'room' &&
+          onUpdateRoomPolygon &&
+          (() => {
+            const room = base.rooms.find((r) => r.id === selectedEntity.id);
+            if (!room || room.polygon.length < 3) return null;
+            return (
+              <g>
+                <polygon
+                  points={room.polygon.map((p) => `${p[0]},${p[1]}`).join(' ')}
+                  fill="none"
+                  stroke="#0284C7"
+                  strokeWidth={28}
+                  strokeDasharray="110 70"
+                  pointerEvents="none"
+                />
+                {/* Edge midpoint '+' handles to insert vertex */}
+                {room.polygon.map((pt, idx) => {
+                  const nextPt = room.polygon[(idx + 1) % room.polygon.length];
+                  const mx = (pt[0] + nextPt[0]) / 2;
+                  const my = (pt[1] + nextPt[1]) / 2;
+                  return (
+                    <g
+                      key={`rm_mid_${idx}`}
+                      transform={`translate(${mx}, ${my})`}
+                      className="cursor-copy"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onUpdateRoomPolygon(room.id, insertRoomVertex(room.polygon, idx), false);
+                      }}
+                    >
+                      <circle
+                        r={82}
+                        fill="#FFFFFF"
+                        stroke="#0284C7"
+                        strokeWidth={24}
+                        opacity={0.9}
+                      />
+                      <line x1={-36} y1={0} x2={36} y2={0} stroke="#0284C7" strokeWidth={22} />
+                      <line x1={0} y1={-36} x2={0} y2={36} stroke="#0284C7" strokeWidth={22} />
+                    </g>
+                  );
+                })}
+                {/* Polygon vertex handles: drag to move, double-click/right-click to delete */}
+                {room.polygon.map((pt, idx) => (
+                  <circle
+                    key={`rm_v_${idx}`}
+                    cx={pt[0]}
+                    cy={pt[1]}
+                    r={108}
+                    fill="#0284C7"
+                    stroke="#FFFFFF"
+                    strokeWidth={30}
+                    className="cursor-grab"
+                    onPointerDown={(e) => {
+                      if (e.button !== 0) return;
+                      e.stopPropagation();
+                      onBeginDragHistory();
+                      setDragState({ kind: 'room_vertex', roomId: room.id, vertexIndex: idx });
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      if (room.polygon.length > 3) {
+                        onUpdateRoomPolygon(room.id, removeRoomVertex(room.polygon, idx), false);
+                      }
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (room.polygon.length > 3) {
+                        onUpdateRoomPolygon(room.id, removeRoomVertex(room.polygon, idx), false);
+                      }
                     }}
                   />
                 ))}
@@ -2798,7 +3628,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
             );
           })()}
 
-        {/* Active Draft Wall Preview */}
+        {/* Active Draft Wall / Beam Preview */}
         {interactive && draftWallStart && (
           <g pointerEvents="none">
             <line
@@ -2816,11 +3646,27 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                   ? draftWallStart[1]
                   : Math.round(cursorWorld[1] / 100) * 100
               }
-              stroke={activeTool === 'draw_new_wall' ? '#EF4444' : '#3B82F6'}
-              strokeWidth={120}
-              opacity={0.45}
+              stroke={
+                activeTool === 'draw_beam'
+                  ? '#A21CAF'
+                  : activeTool === 'draw_new_wall'
+                    ? '#EF4444'
+                    : '#3B82F6'
+              }
+              strokeWidth={activeTool === 'draw_beam' ? 240 : 120}
+              strokeDasharray={activeTool === 'draw_beam' ? '120 70' : undefined}
+              opacity={0.48}
             />
           </g>
+        )}
+
+        {/* 2-Point Scale Calibration Ruler Overlay */}
+        {interactive && activeTool === 'calibrate_scale' && (
+          <ScaleCalibrationOverlay
+            pointA={scaleCalibA}
+            pointB={scaleCalibB}
+            cursorWorld={cursorWorld}
+          />
         )}
 
         {/* Compliance Focus Locator Ring */}
@@ -2911,11 +3757,48 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
         canDelete: true,
       };
     }
-    if (selectedEntity.kind === 'mep' && !isBaselineLocked && !isReadOnlyDesignOriginal) {
+    if (selectedEntity.kind === 'opening') {
+      const op = base.openings.find((item) => item.id === selectedEntity.id);
+      if (!op) return null;
+      const specLabel = DEFAULT_OPENING_SPECS[op.type]?.label || '门窗';
+      return {
+        label: `${specLabel} ${op.width}×${op.height}`,
+        canRotate: false,
+        canDuplicate: false,
+        canFlip: op.type === 'door' || op.type === 'entry_door',
+        canDelete: !isBaselineLocked && !isReadOnlyDesignOriginal,
+      };
+    }
+    if (selectedEntity.kind === 'room') {
+      const baseRoom = base.rooms.find((r) => r.id === selectedEntity.id);
+      const postRoom = activeProposal?.post_rooms?.find((r) => r.id === selectedEntity.id);
+      const label = baseRoom?.original_label || postRoom?.label;
+      if (!label) return null;
+      const area = postRoom ? postRoom.area_m2 : baseRoom ? polygonAreaM2(baseRoom.polygon) : 0;
+      return {
+        label: `${label} · ${area.toFixed(1)} m²`,
+        canRotate: false,
+        canDuplicate: false,
+        canFlip: false,
+        canDelete: Boolean(baseRoom) && !isBaselineLocked && !isReadOnlyDesignOriginal,
+      };
+    }
+    if (selectedEntity.kind === 'beam') {
+      const b = base.beams.find((item) => item.id === selectedEntity.id);
+      if (!b) return null;
+      return {
+        label: `结构梁 ${b.id} (LK${b.width_lk}×LG${b.height_lg})`,
+        canRotate: false,
+        canDuplicate: false,
+        canFlip: false,
+        canDelete: Boolean(b.is_custom) || !isBaselineLocked,
+      };
+    }
+    if (selectedEntity.kind === 'mep') {
       const m = base.mep_nodes.find((n) => n.id === selectedEntity.id);
       if (!m) return null;
       return {
-        label: `管井节点 ${m.id}`,
+        label: `管井设施 ${m.id}`,
         canRotate: false,
         canDuplicate: false,
         canFlip: false,
@@ -2989,10 +3872,11 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
       };
     }
     return null;
-  }, [isQuad, selectedEntity, activeProposal, isBaselineLocked, isReadOnlyDesignOriginal, wallMap, base.mep_nodes]);
+  }, [isQuad, selectedEntity, activeProposal, isBaselineLocked, isReadOnlyDesignOriginal, wallMap, base.openings, base.rooms, base.mep_nodes, base.beams]);
 
   return (
     <div
+      ref={containerRef}
       data-cad-canvas="true"
       className={`relative flex-1 flex flex-col overflow-hidden select-none ${
         darkCanvas ? 'bg-[#111317]' : 'bg-[#F8F9FB]'
@@ -3057,25 +3941,58 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                 旋转
               </button>
             )}
-            {floatingActionContext.canDuplicate && (
+            {canCopySelected && onCopySelectedEntity ? (
               <button
                 type="button"
-                onClick={
-                  selectedEntity?.kind === 'mep_point'
-                    ? onDuplicateSelectedMepPoint
-                    : selectedEntity?.kind === 'hvac_vent'
-                      ? onDuplicateSelectedHvacVent
-                      : selectedEntity?.kind === 'luminaire'
-                        ? onDuplicateSelectedLuminaire
-                        : onDuplicateSelectedFurniture
-                }
-                title="复制"
+                onClick={triggerCopyWithFeedback}
+                title="复制 (Ctrl+C / ⌘C)"
+                className={`h-6 px-1.5 rounded flex items-center gap-1 text-[11px] whitespace-nowrap cursor-pointer transition-colors ${
+                  justCopied
+                    ? darkCanvas
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'bg-emerald-50 text-emerald-700'
+                    : darkCanvas
+                      ? 'hover:bg-white/10 text-slate-200'
+                      : 'hover:bg-slate-100 text-slate-700'
+                }`}
+              >
+                {justCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {justCopied ? '已复制' : '复制'}
+              </button>
+            ) : (
+              floatingActionContext.canDuplicate && (
+                <button
+                  type="button"
+                  onClick={
+                    selectedEntity?.kind === 'mep_point'
+                      ? onDuplicateSelectedMepPoint
+                      : selectedEntity?.kind === 'hvac_vent'
+                        ? onDuplicateSelectedHvacVent
+                        : selectedEntity?.kind === 'luminaire'
+                          ? onDuplicateSelectedLuminaire
+                          : onDuplicateSelectedFurniture
+                  }
+                  title="复制"
+                  className={`h-6 px-1.5 rounded flex items-center gap-1 text-[11px] whitespace-nowrap cursor-pointer transition-colors ${
+                    darkCanvas ? 'hover:bg-white/10 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  复制
+                </button>
+              )
+            )}
+            {clipboardSummary && onPasteEntity && (
+              <button
+                type="button"
+                onClick={() => onPasteEntity()}
+                title={`黏贴「${clipboardSummary.label}」(Ctrl+V / ⌘V)`}
                 className={`h-6 px-1.5 rounded flex items-center gap-1 text-[11px] whitespace-nowrap cursor-pointer transition-colors ${
                   darkCanvas ? 'hover:bg-white/10 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
                 }`}
               >
-                <Copy className="w-3.5 h-3.5" />
-                复制
+                <ClipboardPaste className="w-3.5 h-3.5" />
+                黏贴
               </button>
             )}
             {floatingActionContext.canFlip && (
@@ -3159,17 +4076,55 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
               >
                 <Redo2 className="w-3.5 h-3.5" />
               </button>
+              {clipboardSummary && onPasteEntity && (
+                <button
+                  type="button"
+                  onClick={() => onPasteEntity()}
+                  title={`黏贴「${clipboardSummary.label}」(Ctrl+V / ⌘V)`}
+                  className={`h-7 px-2 text-[11px] font-medium rounded-md flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+                    darkCanvas
+                      ? 'bg-white/8 hover:bg-white/15 text-slate-200'
+                      : 'bg-slate-100/90 hover:bg-slate-200/80 text-slate-800'
+                  }`}
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5" />
+                  黏贴
+                </button>
+              )}
               <span
                 aria-hidden="true"
                 className={`h-4 w-px mx-0.5 ${darkCanvas ? 'bg-white/10' : 'bg-slate-200'}`}
               />
             </>
           )}
-          {overlayBitmapUrl && (
+          {onApplyScaleCalibration && onSelectTool && !isQuad && (
+            <button
+              type="button"
+              onClick={() =>
+                onSelectTool(activeTool === 'calibrate_scale' ? 'select' : 'calibrate_scale')
+              }
+              title="两点拉尺比例微调"
+              className={`h-7 px-2 text-[11px] font-medium rounded-md flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+                activeTool === 'calibrate_scale'
+                  ? 'bg-[#C84B31] text-white'
+                  : darkCanvas
+                    ? 'hover:bg-white/10 hover:text-white'
+                    : 'hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <Ruler className="w-3.5 h-3.5" />
+              拉尺
+            </button>
+          )}
+          {effectiveOverlayUrl && (
             <button
               type="button"
               onClick={() => setShowOverlay((v) => !v)}
-              title="叠图核对原图"
+              title={
+                overlaySource === 'designPlan' && designPlanUnderlayUrl
+                  ? `叠放 2D 彩平图${designPlanUnderlayLabel ? `（${designPlanUnderlayLabel}）` : ''}`
+                  : '叠图核对原图'
+              }
               className={`h-7 px-2 text-[11px] font-medium rounded-md flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
                 showOverlay
                   ? 'bg-blue-600 text-white'
@@ -3179,18 +4134,34 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
               }`}
             >
               <Eye className="w-3.5 h-3.5" />
-              叠核
+              {overlaySource === 'designPlan' && designPlanUnderlayUrl ? '彩平底图' : '叠核'}
             </button>
           )}
-          {overlayBitmapUrl && showOverlay && (
+          {showOverlay && overlayBitmapUrl && designPlanUnderlayUrl && (
+            <button
+              type="button"
+              onClick={() =>
+                setOverlaySource((s) => (s === 'designPlan' ? 'original' : 'designPlan'))
+              }
+              title="在原始户型图与 2D 彩平图之间切换底图"
+              className={`h-7 px-1.5 text-[10px] font-mono rounded-md whitespace-nowrap cursor-pointer transition-colors ${
+                darkCanvas
+                  ? 'bg-white/10 text-slate-200 hover:bg-white/15'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              {overlaySource === 'designPlan' ? '切原图' : '切彩平'}
+            </button>
+          )}
+          {effectiveOverlayUrl && showOverlay && (
             <input
               type="range"
               min={0.1}
-              max={0.8}
+              max={0.85}
               step={0.05}
               value={overlayOpacity}
               onChange={(e) => setOverlayOpacity(Number(e.target.value))}
-              aria-label="原图透明度"
+              aria-label="底图透明度"
               className="w-14 mx-1 accent-blue-600"
             />
           )}
@@ -3275,6 +4246,30 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
         </div>
       </div>
 
+      {/* Non-blocking 2-Point Scale Calibration Floating HUD */}
+      {!isQuad && activeTool === 'calibrate_scale' && onApplyScaleCalibration && onSelectTool && (
+        <ScaleCalibrationHud
+          pointA={scaleCalibA}
+          pointB={scaleCalibB}
+          darkCanvas={darkCanvas}
+          onResetPoints={() => {
+            setScaleCalibA(null);
+            setScaleCalibB(null);
+          }}
+          onCancel={() => {
+            setScaleCalibA(null);
+            setScaleCalibB(null);
+            onSelectTool('select');
+          }}
+          onApplyScaleRatio={(ratio, measuredMm, targetMm) => {
+            onApplyScaleCalibration(ratio, measuredMm, targetMm);
+            setScaleCalibA(null);
+            setScaleCalibB(null);
+            onSelectTool('select');
+          }}
+        />
+      )}
+
       {/* Main Precision SVG CAD Drafting Viewport */}
       <svg
         ref={svgRef}
@@ -3284,8 +4279,12 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
             : isSpacePressed
               ? 'cursor-grab'
               : activeTool === 'draw_wall' ||
+                  activeTool === 'add_opening' ||
+                  activeTool === 'draw_beam' ||
                   activeTool === 'draw_new_wall' ||
                   activeTool === 'add_mep' ||
+                  activeTool === 'add_room' ||
+                  activeTool === 'calibrate_scale' ||
                   activeTool === 'place_furniture' ||
                   activeTool === 'add_door' ||
                   activeTool === 'place_mep_point' ||
@@ -3297,6 +4296,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
         viewBox={`${viewX} ${viewY} ${viewW} ${viewH}`}
         onPointerDownCapture={handlePointerDownCapture}
         onClickCapture={handleClickCapture}
+        onContextMenu={handleSvgContextMenu}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -3361,6 +4361,176 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
           )}
         </g>
       </svg>
+
+      {/* Precision Canvas Right-Click Context Menu */}
+      {contextMenu && !isQuad && (
+        <div
+          ref={contextMenuRef}
+          role="menu"
+          aria-label="画布快捷操作菜单"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          className={`absolute z-30 w-[216px] rounded-xl border p-1 text-xs backdrop-blur-md shadow-xl ${
+            darkCanvas
+              ? 'bg-[#181B20]/96 border-white/12 text-slate-200'
+              : 'bg-white/98 border-slate-200/90 text-slate-700'
+          }`}
+        >
+          <div
+            className={`px-2.5 py-1.5 flex items-center justify-between gap-2 border-b mb-1 ${
+              darkCanvas ? 'border-white/10 text-slate-400' : 'border-slate-100 text-slate-500'
+            }`}
+          >
+            <span className="text-[11px] font-medium truncate">
+              {floatingActionContext ? floatingActionContext.label : '画布位置'}
+            </span>
+            <span className="text-[10px] font-mono tabular-nums shrink-0">
+              {contextMenu.worldPt[0]}, {contextMenu.worldPt[1]}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canCopySelected || !onCopySelectedEntity}
+            onClick={() => {
+              triggerCopyWithFeedback();
+              setContextMenu(null);
+            }}
+            className={`w-full h-7 px-2.5 rounded-lg flex items-center justify-between gap-2 text-[11px] transition-colors ${
+              canCopySelected && onCopySelectedEntity
+                ? darkCanvas
+                  ? 'hover:bg-white/10 text-slate-100 cursor-pointer'
+                  : 'hover:bg-slate-100 text-slate-800 cursor-pointer'
+                : 'opacity-40 cursor-not-allowed'
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              <Copy className="w-3.5 h-3.5 shrink-0" />
+              <span>复制</span>
+            </span>
+            <kbd className="font-mono text-[10px] opacity-60">Ctrl+C</kbd>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!clipboardSummary || !onPasteEntity}
+            onClick={() => {
+              const target = contextMenu.worldPt;
+              setContextMenu(null);
+              onPasteEntity?.(target);
+            }}
+            className={`w-full min-h-7 py-1 px-2.5 rounded-lg flex items-center justify-between gap-2 text-[11px] transition-colors ${
+              clipboardSummary && onPasteEntity
+                ? darkCanvas
+                  ? 'hover:bg-white/10 text-slate-100 cursor-pointer'
+                  : 'hover:bg-slate-100 text-slate-800 cursor-pointer'
+                : 'opacity-40 cursor-not-allowed'
+            }`}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                {clipboardSummary ? `黏贴到此处 · ${clipboardSummary.label}` : '黏贴到此处'}
+              </span>
+            </span>
+            <kbd className="font-mono text-[10px] opacity-60 shrink-0">Ctrl+V</kbd>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canCopySelected || !onCloneSelectedEntity}
+            onClick={() => {
+              setContextMenu(null);
+              onCloneSelectedEntity?.();
+            }}
+            className={`w-full h-7 px-2.5 rounded-lg flex items-center justify-between gap-2 text-[11px] transition-colors ${
+              canCopySelected && onCloneSelectedEntity
+                ? darkCanvas
+                  ? 'hover:bg-white/10 text-slate-100 cursor-pointer'
+                  : 'hover:bg-slate-100 text-slate-800 cursor-pointer'
+                : 'opacity-40 cursor-not-allowed'
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              <CopyPlus className="w-3.5 h-3.5 shrink-0" />
+              <span>一键克隆</span>
+            </span>
+            <kbd className="font-mono text-[10px] opacity-60">Ctrl+D</kbd>
+          </button>
+
+          {floatingActionContext &&
+            (floatingActionContext.canRotate ||
+              floatingActionContext.canFlip ||
+              floatingActionContext.canDelete) && (
+              <>
+                <div
+                  aria-hidden="true"
+                  className={`h-px my-1 ${darkCanvas ? 'bg-white/10' : 'bg-slate-100'}`}
+                />
+                {floatingActionContext.canRotate && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onRotateSelectedFurniture();
+                    }}
+                    className={`w-full h-7 px-2.5 rounded-lg flex items-center justify-between gap-2 text-[11px] cursor-pointer transition-colors ${
+                      darkCanvas ? 'hover:bg-white/10 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <RotateCw className="w-3.5 h-3.5 shrink-0" />
+                      <span>旋转 90°</span>
+                    </span>
+                    <kbd className="font-mono text-[10px] opacity-60">R</kbd>
+                  </button>
+                )}
+                {floatingActionContext.canFlip && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onFlipSelectedOpening();
+                    }}
+                    className={`w-full h-7 px-2.5 rounded-lg flex items-center justify-between gap-2 text-[11px] cursor-pointer transition-colors ${
+                      darkCanvas ? 'hover:bg-white/10 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <FlipHorizontal2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>翻转开向</span>
+                    </span>
+                  </button>
+                )}
+                {floatingActionContext.canDelete && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onDeleteSelectedEntity();
+                    }}
+                    className={`w-full h-7 px-2.5 rounded-lg flex items-center justify-between gap-2 text-[11px] cursor-pointer transition-colors ${
+                      darkCanvas
+                        ? 'hover:bg-red-500/20 text-red-400'
+                        : 'hover:bg-red-50 text-red-600'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>删除</span>
+                    </span>
+                    <kbd className="font-mono text-[10px] opacity-60">Del</kbd>
+                  </button>
+                )}
+              </>
+            )}
+        </div>
+      )}
 
       {/* Minimal Empty Canvas Prompt */}
       {base.walls.length === 0 && (
@@ -3517,6 +4687,8 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                 [
                   ['平移画布', 'Space + 拖拽'],
                   ['缩放视图', '滚轮'],
+                  ['复制 / 黏贴', 'Ctrl+C / V'],
+                  ['一键克隆', 'Ctrl+D'],
                   ['旋转 90°', 'R'],
                   ['微调位置', '↑↓←→ / Shift'],
                   ['删除对象', 'Del'],
@@ -3554,8 +4726,18 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
                       ? draftWallStart
                         ? '点终点完成 · Esc'
                         : '点起点绘墙 · Esc'
-                      : activeTool === 'add_mep'
-                        ? '点击放立管 · Esc'
+                      : activeTool === 'add_opening'
+                        ? `${DEFAULT_OPENING_SPECS[pendingOpeningType].label} · 点墙放置 · Esc`
+                        : activeTool === 'add_room'
+                          ? '点击空白处放置矩形房间 · Esc'
+                          : activeTool === 'draw_beam'
+                        ? draftWallStart
+                          ? '点终点完成横梁 · Esc'
+                          : '点起点拉横梁 · Esc'
+                        : activeTool === 'calibrate_scale'
+                          ? '两点拉尺校准比例 · Esc'
+                          : activeTool === 'add_mep'
+                            ? '点击标管井/空调孔/水阀 · Esc'
                         : activeTool === 'toggle_demolish'
                           ? '点墙切拆改 · Esc'
                           : activeTool === 'draw_new_wall'

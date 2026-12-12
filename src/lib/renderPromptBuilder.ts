@@ -30,7 +30,7 @@ export interface GeneratedRenderItem {
   id: string;
   proposalId: string;
   proposalName: string;
-  slotId: FixedRenderSlotId;
+  slotId: FixedRenderSlotId | string;
   slotLabel: string;
   roomId: string;
   roomLabel: string;
@@ -52,6 +52,14 @@ export interface GeneratedRenderItem {
   editInstruction?: string;
   /** Marks whether this render is a localized inpaint revision. */
   isInpaintEdit?: boolean;
+  /** True when produced from a locked 3D free-camera perspective. */
+  isCustomCamera?: boolean;
+  /** Optional 3D free camera metadata for PDF / gallery annotation. */
+  cameraMeta?: {
+    positionMm: [number, number, number];
+    targetMm: [number, number, number];
+    fovDeg: number;
+  };
 }
 
 export interface InpaintQuickTag {
@@ -322,5 +330,41 @@ export function buildInpaintPrompt({
     '- 【严禁残留标记】：最终输出必须是一张完全干净、自然的室内实景照片，绝对不允许残留任何洋红色色块、涂抹边缘、虚线框、文字、水印或 UI 元素。',
   ];
 
+  return lines.join('\n');
+}
+
+export interface BuildCustomCameraRenderPromptParams {
+  roomLabel: string;
+  cameraLabel: string;
+  styleId: RenderStyleId;
+  fovDeg: number;
+  hasLivingStyleAnchor: boolean;
+  anchorSlotLabel?: string;
+}
+
+/**
+ * Prompt builder for 3D free-camera locked clay snapshots so AI renders strictly preserve
+ * the user's chosen 3D architectural perspective without geometry drift.
+ */
+export function buildCustomCameraRenderPrompt({
+  roomLabel,
+  cameraLabel,
+  styleId,
+  fovDeg,
+  hasLivingStyleAnchor,
+  anchorSlotLabel = '客厅',
+}: BuildCustomCameraRenderPromptParams): string {
+  const style = RENDER_STYLE_PRESETS.find((s) => s.id === styleId) || RENDER_STYLE_PRESETS[0];
+  const lines: string[] = [
+    `将此 3D 自由机位白模底图渲染为商业室内设计公司竣工级 16:9 写实精装效果图（Corona/V-Ray 与《安邸 AD》实拍水准）。`,
+    `【绝对不跑偏机位锁定】当前锁定视角：「${cameraLabel}」（所在空间：${roomLabel}，镜头广角 FOV ${Math.round(fovDeg)}°）。100% 严格保留白模中的相机透视角度、所有墙体转角、门窗洞口、结构梁位置、定制柜轮廓与主要家具占位，严禁擅自改动房间结构或位移大件体块。`,
+    `【商业级吊顶与真实照明】${style.ceilingPromptZh}，所有嵌入式射灯与 3000K 暗藏灯槽自然点亮，呈现细腻柔和的全局漫反射与真实 AO 接触阴影。`,
+    `【${style.label}精装主材与软装深化】${style.promptZh}；主材配置：${style.materialSpec}；在保持原始白模体块比例不变的前提下，赋予真实物理微纹理反射、精致软装织物与隐形踢脚线收口，8K 建筑摄影质感。`,
+  ];
+  if (hasLivingStyleAnchor) {
+    lines.push(
+      `【全屋风格串联锁】严格延续附带${anchorSlotLabel}主基准效果图的墙漆色调、木饰面纹理、地材反光与 3000K 暖光氛围，确保全屋多视角风格 100% 统一。`
+    );
+  }
   return lines.join('\n');
 }

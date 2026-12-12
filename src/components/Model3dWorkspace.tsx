@@ -7,6 +7,7 @@ import {
   Box,
   Camera,
   CheckCircle2,
+  ClipboardCheck,
   Compass,
   Eye,
   EyeOff,
@@ -21,8 +22,10 @@ import {
   Ruler,
   Scissors,
   Sliders,
+  Sparkles,
 } from 'lucide-react';
 import {
+  DEFAULT_SLAB_HEIGHT_MM,
   type Beam,
   type BimDocument,
   type BimMeta,
@@ -40,7 +43,9 @@ import {
   type MaterialPreset3D,
   buildBim3dScene,
 } from '../lib/bim3dBuilder';
-import { detectSpatialClashes3D } from '../lib/bim3dClashDetector';
+import { detectSpatialIssues3D } from '../lib/bim3dClashDetector';
+import { pointInPolygon2D } from '../lib/roomTopology';
+import { type CustomRenderCameraJob, useRenderStore } from '../store/useRenderStore';
 import {
   captureViewportPng,
   downloadSketchUpHelperRuby,
@@ -71,6 +76,7 @@ interface Model3dWorkspaceProps {
   onUpdateMepPoint: (index: number, updated: ProposalMepPoint) => void;
   onGoToBaseStage: () => void;
   onGoToDesignStage: () => void;
+  onGoToRenderStage?: () => void;
   onLoadSample88?: () => void;
   onRegisterExporters?: (actions: Model3dExportActions | null) => void;
   onNotify?: (msg: string) => void;
@@ -107,12 +113,13 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
   onUpdateMepPoint,
   onGoToBaseStage,
   onGoToDesignStage,
+  onGoToRenderStage,
   onLoadSample88,
   onRegisterExporters,
   onNotify,
 }) => {
   const hasFloorplan = document.base_structure.walls.length > 0;
-  const slabHeightMm = document.meta.slab_height_mm ?? 2850;
+  const slabHeightMm = document.meta.slab_height_mm ?? DEFAULT_SLAB_HEIGHT_MM;
   const floorBuildupMm = document.meta.floor_buildup_mm ?? 50;
   const netHeightMm = Math.max(2200, slabHeightMm - floorBuildupMm);
 
@@ -121,6 +128,7 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
   const [rightTab, setRightTab] = useState<'clashes' | 'params'>('clashes');
+  const [clashFilter, setClashFilter] = useState<'all' | 'red' | 'yellow' | 'blue'>('all');
 
   const [layerVisible, setLayerVisible] = useState<Record<LayerKey3D, boolean>>({
     walls: true,
@@ -162,17 +170,38 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
     }
   }, [slabHeightMm, sectionEnabled]);
 
-  const clashes = useMemo(
+  const spatialReport = useMemo(
     () =>
-      detectSpatialClashes3D(document, finalizedProposal, {
+      detectSpatialIssues3D(document, finalizedProposal, {
         mode: 'proposal',
         wardrobeHeightMm,
       }),
     [document, finalizedProposal, wardrobeHeightMm]
   );
 
-  const failCount = clashes.filter((c) => c.severity === 'fail').length;
-  const warnCount = clashes.filter((c) => c.severity === 'warn').length;
+  // Strictly pass ONLY Red & Yellow 3D clashes to the Three.js scene builder (never Blue checklist items)
+  const clashes = useMemo(
+    () => spatialReport.clashes.filter((c) => c.triColorSeverity !== 'blue'),
+    [spatialReport.clashes]
+  );
+
+  const blueIssues = useMemo(
+    () => spatialReport.issues.filter((i) => i.severity === 'blue'),
+    [spatialReport.issues]
+  );
+
+  const redClashes = useMemo(
+    () => clashes.filter((c) => (c.triColorSeverity ? c.triColorSeverity === 'red' : c.severity === 'fail')),
+    [clashes]
+  );
+  const yellowClashes = useMemo(
+    () => clashes.filter((c) => (c.triColorSeverity ? c.triColorSeverity === 'yellow' : c.severity === 'warn')),
+    [clashes]
+  );
+
+  const failCount = redClashes.length;
+  const warnCount = yellowClashes.length;
+  const blueCount = blueIssues.length;
 
   const roomsList = useMemo(() => {
     if (finalizedProposal?.post_rooms?.length) {
@@ -231,6 +260,7 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
   } | null>(null);
 
   const hasInitializedCameraRef = useRef(false);
+  const customCamSeqRef = useRef(0);
 
   const resetOrbitCamera = useCallback(() => {
     const build = buildRef.current;
@@ -725,6 +755,151 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
     },
     [cameraMode]
   );
+
+  const focusPoint3D = useCallback((pt: Point2D, zMm = 1200) => {
+    const perspCam = perspCamRef.current;
+    const controls = controlsRef.current;
+    if (!perspCam || !controls) return;
+
+    elevationClipRef.current.constant = 500;
+    setActiveElevation(null);
+    controls.object = perspCam;
+    controls.enableRotate = true;
+    controls.enabled = true;
+    setCameraMode('orbit');
+
+    const target = new THREE.Vector3(pt[0] * MM_TO_M, zMm * MM_TO_M, pt[1] * MM_TO_M);
+    camAnimRef.current = {
+      active: true,
+      endPos: new THREE.Vector3(target.x + 2.5, Math.max(1.9, target.y + 1.5), target.z + 2.7),
+      endTarget: target,
+    };
+  }, []);
+
+  const handleLockCameraToRender = useCallback(() => {
+    const renderer = rendererRef.current;
+    const scene = sceneRef.current;
+    const perspCam = perspCamRef.current;
+    const controls = controlsRef.current;
+    const build = buildRef.current;
+    if (!renderer || !scene || !perspCam || !controls || !build) {
+      onNotify?.('3D 视口尚未就绪，请稍后重试');
+      return;
+    }
+
+    const activeCam = cameraModeRef.current === 'elevation' ? orthoCamRef.current || perspCam : perspCam;
+    const camPos = activeCam.position.clone();
+    let camTarget = controls.target.clone();
+    if (cameraModeRef.current === 'walk') {
+      const ws = walkStateRef.current;
+      camTarget = new THREE.Vector3(
+        camPos.x - Math.sin(ws.yaw) * Math.cos(ws.pitch) * 3.0,
+        camPos.y + Math.sin(ws.pitch) * 3.0,
+        camPos.z - Math.cos(ws.yaw) * Math.cos(ws.pitch) * 3.0
+      );
+    }
+
+    // Temporarily render a clean clay white-model frame (without red clash boxes or MEP icons)
+    const prevClashesVisible = build.layerGroups.clashes.visible;
+    const prevMepVisible = build.layerGroups.mep.visible;
+    const prevCeilingVisible = build.layerGroups.ceiling.visible;
+    const prevPreset = preset;
+
+    let clayDataUrl = '';
+    try {
+      build.layerGroups.clashes.visible = false;
+      build.layerGroups.mep.visible = false;
+      // In 1.65m eye-level walk mode, ensure ceiling/soffits are visible so interior renders aren't roofless
+      if (cameraModeRef.current === 'walk') {
+        build.layerGroups.ceiling.visible = true;
+      }
+      if (prevPreset !== 'clay') {
+        build.applyPreset('clay');
+      }
+      renderer.render(scene, activeCam);
+
+      // Normalize to crisp 16:9 HD (1280x720) PNG with Architectural Studio backdrop
+      const srcCanvas = renderer.domElement;
+      const outW = 1280;
+      const outH = 720;
+      const off = window.document.createElement('canvas');
+      off.width = outW;
+      off.height = outH;
+      const ctx2d = off.getContext('2d');
+      if (ctx2d && srcCanvas.width > 0 && srcCanvas.height > 0) {
+        ctx2d.fillStyle = '#EAE6DF';
+        ctx2d.fillRect(0, 0, outW, outH);
+        const srcAspect = srcCanvas.width / srcCanvas.height;
+        const dstAspect = outW / outH;
+        let sx = 0;
+        let sy = 0;
+        let sw = srcCanvas.width;
+        let sh = srcCanvas.height;
+        if (srcAspect > dstAspect) {
+          sw = srcCanvas.height * dstAspect;
+          sx = (srcCanvas.width - sw) / 2;
+        } else {
+          sh = srcCanvas.width / dstAspect;
+          sy = (srcCanvas.height - sh) / 2;
+        }
+        ctx2d.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, outW, outH);
+        clayDataUrl = off.toDataURL('image/png');
+      } else {
+        clayDataUrl = srcCanvas.toDataURL('image/png');
+      }
+    } finally {
+      build.layerGroups.clashes.visible = prevClashesVisible;
+      build.layerGroups.mep.visible = prevMepVisible;
+      build.layerGroups.ceiling.visible = prevCeilingVisible;
+      if (prevPreset !== 'clay') {
+        build.applyPreset(prevPreset);
+      }
+      renderer.render(scene, activeCam);
+    }
+
+    const targetPt2d: Point2D = [Math.round(camTarget.x * 1000), Math.round(camTarget.z * 1000)];
+    const camPt2d: Point2D = [Math.round(camPos.x * 1000), Math.round(camPos.z * 1000)];
+    const matchedRoom =
+      roomsList.find((r) => pointInPolygon2D(targetPt2d, r.polygon)) ||
+      roomsList.find((r) => pointInPolygon2D(camPt2d, r.polygon)) ||
+      roomsList[0];
+    const roomLabel = activeElevation?.roomLabel || matchedRoom?.label || '全屋视角';
+    customCamSeqRef.current = Math.max(
+      customCamSeqRef.current + 1,
+      useRenderStore.getState().customCameraQueue.length + 1
+    );
+    const camSeq = customCamSeqRef.current;
+    const modeTag =
+      cameraModeRef.current === 'walk'
+        ? '漫游视角'
+        : cameraModeRef.current === 'elevation'
+          ? '正交立面'
+          : '自由机位';
+
+    const job: CustomRenderCameraJob = {
+      id: `custom_cam_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      proposalId: finalizedProposal?.proposal_id,
+      label: `${roomLabel} · ${modeTag} #${camSeq}`,
+      roomLabel,
+      clayDataUrl,
+      cameraPositionMm: [
+        Math.round(camPos.x * 1000),
+        Math.round(camPos.z * 1000),
+        Math.round(camPos.y * 1000),
+      ],
+      cameraTargetMm: [
+        Math.round(camTarget.x * 1000),
+        Math.round(camTarget.z * 1000),
+        Math.round(camTarget.y * 1000),
+      ],
+      fovDeg: Math.round(perspCam.fov),
+      createdAt: Date.now(),
+    };
+
+    useRenderStore.getState().enqueueCustomCamera(job);
+    onNotify?.(`已锁定 3D 机位「${job.label}」，正在进入效果图工作台...`);
+    onGoToRenderStage?.();
+  }, [preset, roomsList, activeElevation, finalizedProposal?.proposal_id, onNotify, onGoToRenderStage]);
 
   const focusClash = useCallback((clash: SpatialClash3D) => {
     setHighlightedClashId(clash.id);
@@ -1242,11 +1417,24 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
           <button
             type="button"
             onClick={exportActions.capturePng}
-            title="保存当前视角白模 PNG（用于 AI 渲染控图）"
-            className="h-7 px-2.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+            title="保存当前视角白模 PNG（用于外部 AI 渲染控图）"
+            className="h-7 px-2 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
           >
             <Camera className="w-3.5 h-3.5" />
-            白模垫图 PNG
+            存 PNG
+          </button>
+
+          <button
+            type="button"
+            onClick={handleLockCameraToRender}
+            title="锁定当前 3D 自由相机位姿与高清白模，直连渲染不跑偏效果图"
+            className="h-7 px-3 rounded-md text-white text-[11px] font-semibold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer whitespace-nowrap"
+            style={{
+              backgroundColor: 'var(--card-blue, #1E4D5C)',
+            }}
+          >
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            锁定当前机位 → 生成不跑偏效果图
           </button>
         </div>
 
@@ -1319,61 +1507,185 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
 
         <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
           {rightTab === 'clashes' ? (
-            <>
-              {clashes.length === 0 ? (
-                <div className="p-4 rounded-lg border border-emerald-200 bg-emerald-50/70 text-emerald-800 space-y-1.5 text-center">
-                  <CheckCircle2 className="w-6 h-6 mx-auto text-emerald-600" />
-                  <div className="font-semibold">3D 立体净空校验全部通过</div>
-                  <p className="text-[11px] text-emerald-700 leading-relaxed">
-                    未发现梁底过低撞头、通顶柜挡窗、卫浴镜柜龙头打架或洞口撞吊顶冲突。
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {clashes.map((clash) => {
-                    const active = highlightedClashId === clash.id;
-                    const isFail = clash.severity === 'fail';
+            <div className="space-y-3">
+              {/* Tri-Color Filter Strip */}
+              <div className="grid grid-cols-4 gap-1 p-0.5 rounded-md bg-slate-100 border border-slate-200/80 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => setClashFilter('all')}
+                  className={`h-6 rounded font-medium cursor-pointer transition-colors ${
+                    clashFilter === 'all'
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  全部 {failCount + warnCount + blueCount}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClashFilter('red')}
+                  className={`h-6 rounded font-medium cursor-pointer transition-colors ${
+                    clashFilter === 'red'
+                      ? 'bg-[#FCF0ED] text-[#C84B31] font-semibold shadow-2xs'
+                      : 'text-[#C84B31]/80 hover:text-[#C84B31]'
+                  }`}
+                >
+                  红 {failCount}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClashFilter('yellow')}
+                  className={`h-6 rounded font-medium cursor-pointer transition-colors ${
+                    clashFilter === 'yellow'
+                      ? 'bg-[#FDF6EB] text-[#C57B27] font-semibold shadow-2xs'
+                      : 'text-[#C57B27]/80 hover:text-[#C57B27]'
+                  }`}
+                >
+                  黄 {warnCount}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClashFilter('blue')}
+                  className={`h-6 rounded font-medium cursor-pointer transition-colors ${
+                    clashFilter === 'blue'
+                      ? 'bg-[#EDF3F5] text-[#1E4D5C] font-semibold shadow-2xs'
+                      : 'text-[#1E4D5C]/80 hover:text-[#1E4D5C]'
+                  }`}
+                >
+                  蓝 {blueCount}
+                </button>
+              </div>
+
+              <div className="px-2 py-1.5 rounded border border-slate-200/80 bg-slate-50/70 text-[10px] text-slate-500 leading-relaxed">
+                3D 视口仅高亮<span className="font-semibold text-[#C84B31]">红牌</span>与
+                <span className="font-semibold text-[#C57B27]">黄牌</span>三维碰撞盒；
+                <span className="font-semibold text-[#1E4D5C]">蓝牌</span>仅作清单展示与点击聚焦，保持白模清爽。
+              </div>
+
+              {/* Red & Yellow 3D Bounded Clashes */}
+              {(clashFilter === 'all' || clashFilter === 'red' || clashFilter === 'yellow') && (
+                <>
+                  {(() => {
+                    const visibleClashes =
+                      clashFilter === 'red'
+                        ? redClashes
+                        : clashFilter === 'yellow'
+                          ? yellowClashes
+                          : clashes;
+                    if (visibleClashes.length === 0) {
+                      return (
+                        <div className="p-4 rounded-lg border border-emerald-200 bg-emerald-50/70 text-emerald-800 space-y-1.5 text-center">
+                          <CheckCircle2 className="w-6 h-6 mx-auto text-emerald-600" />
+                          <div className="font-semibold">
+                            {clashFilter === 'red'
+                              ? '红牌确定性硬冲突已清零'
+                              : clashFilter === 'yellow'
+                                ? '暂无黄牌默认值预警'
+                                : '3D 立体净空校验全部通过'}
+                          </div>
+                          <p className="text-[11px] text-emerald-700 leading-relaxed">
+                            未发现梁底撞头、通顶柜撞梁/挡窗、卫浴龙头打架或洞口撞吊顶冲突。
+                          </p>
+                        </div>
+                      );
+                    }
                     return (
-                      <button
-                        key={clash.id}
-                        type="button"
-                        onClick={() => focusClash(clash)}
-                        className={`w-full text-left p-2.5 rounded-lg border transition-all cursor-pointer space-y-1.5 ${
-                          active
-                            ? isFail
-                              ? 'bg-red-50 border-red-400 ring-1 ring-red-300'
-                              : 'bg-amber-50 border-amber-400 ring-1 ring-amber-300'
-                            : 'bg-white border-slate-200/90 hover:border-slate-300'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="font-semibold text-slate-900 leading-snug">
-                            {clash.title}
-                          </span>
-                          <span
-                            className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
-                              isFail
-                                ? 'bg-red-100 text-red-700'
-                                : 'bg-amber-100 text-amber-700'
-                            }`}
-                          >
-                            {isFail ? '冲突' : '预警'}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-600 leading-relaxed">{clash.detail}</p>
-                        <div className="flex items-center justify-between pt-1 border-t border-slate-100 font-mono text-[10px] text-slate-500">
-                          <span>实测 {clash.measuredMm}mm</span>
-                          <span>基准 {clash.requiredMm}mm</span>
-                        </div>
-                        <div className="text-[11px] text-blue-700 bg-blue-50/70 rounded px-2 py-1 leading-relaxed">
-                          建议：{clash.suggestion}
-                        </div>
-                      </button>
+                      <div className="space-y-2">
+                        {visibleClashes.map((clash) => {
+                          const active = highlightedClashId === clash.id;
+                          const isRed = clash.triColorSeverity
+                            ? clash.triColorSeverity === 'red'
+                            : clash.severity === 'fail';
+                          return (
+                            <button
+                              key={clash.id}
+                              type="button"
+                              onClick={() => focusClash(clash)}
+                              className={`w-full text-left p-2.5 rounded-lg border transition-all cursor-pointer space-y-1.5 ${
+                                active
+                                  ? isRed
+                                    ? 'bg-[#FCF0ED] border-[#C84B31] ring-1 ring-[#C84B31]/30'
+                                    : 'bg-[#FDF6EB] border-[#C57B27] ring-1 ring-[#C57B27]/30'
+                                  : 'bg-white border-slate-200/90 hover:border-slate-300'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="font-semibold text-slate-900 leading-snug">
+                                  {clash.title}
+                                </span>
+                                <span
+                                  className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                                    isRed
+                                      ? 'bg-[#FCF0ED] text-[#C84B31] border border-[#C84B31]/30'
+                                      : 'bg-[#FDF6EB] text-[#C57B27] border border-[#C57B27]/30'
+                                  }`}
+                                >
+                                  {isRed ? '红牌' : '黄牌'}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-600 leading-relaxed">{clash.detail}</p>
+                              <div className="flex items-center justify-between pt-1 border-t border-slate-100 font-mono text-[10px] text-slate-500">
+                                <span>实测 {clash.measuredMm}mm</span>
+                                <span>基准 {clash.requiredMm}mm</span>
+                              </div>
+                              <div className="text-[11px] text-[#1E4D5C] bg-[#EDF3F5]/80 rounded px-2 py-1 leading-relaxed">
+                                建议：{clash.suggestion}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
                     );
-                  })}
+                  })()}
+                </>
+              )}
+
+              {/* Blue Site-Checklist Items (List-only with 3D camera focus, zero 3D boxes) */}
+              {(clashFilter === 'all' || clashFilter === 'blue') && blueIssues.length > 0 && (
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-[#1E4D5C]">
+                    <span className="inline-flex items-center gap-1">
+                      <ClipboardCheck className="w-3.5 h-3.5" />
+                      蓝牌现场核对项（仅清单定位）
+                    </span>
+                    <span className="font-mono text-[10px]">{blueIssues.length} 项</span>
+                  </div>
+                  {blueIssues.map((issue) => (
+                    <button
+                      key={issue.id}
+                      type="button"
+                      onClick={() => {
+                        if (issue.focusPoint) {
+                          focusPoint3D(issue.focusPoint, 1100);
+                        } else if (roomsList[0]) {
+                          focusRoom(roomsList[0].id, roomsList[0].polygon);
+                        }
+                      }}
+                      className="w-full text-left p-2.5 rounded-lg border border-[#1E4D5C]/20 bg-[#EDF3F5]/55 hover:bg-[#EDF3F5] transition-colors cursor-pointer space-y-1"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="font-semibold text-slate-900 leading-snug">
+                          {issue.title}
+                        </span>
+                        <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-white text-[#1E4D5C] border border-[#1E4D5C]/25">
+                          {issue.ruleCode}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 leading-relaxed">{issue.detail}</p>
+                    </button>
+                  ))}
                 </div>
               )}
-            </>
+              {clashFilter === 'blue' && blueIssues.length === 0 && (
+                <div className="p-4 rounded-lg border border-emerald-200 bg-emerald-50/70 text-emerald-800 space-y-1.5 text-center">
+                  <CheckCircle2 className="w-6 h-6 mx-auto text-emerald-600" />
+                  <div className="font-semibold">当前暂无待核对的现场蓝牌项</div>
+                  <p className="text-[11px] text-emerald-700 leading-relaxed">
+                    所有隐蔽工程定位与标高均已核实完成。
+                  </p>
+                </div>
+              )}
+            </div>
           ) : (
             <div className="space-y-4">
               {/* Global Vertical Elevation Controls */}
@@ -1396,7 +1708,12 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
                     max={3600}
                     step={20}
                     value={slabHeightMm}
-                    onChange={(e) => onUpdateMeta({ slab_height_mm: Number(e.target.value) })}
+                    onChange={(e) =>
+                      onUpdateMeta({
+                        slab_height_mm: Number(e.target.value),
+                        slab_height_source: 'verified',
+                      })
+                    }
                     className="w-full accent-blue-600"
                   />
                 </label>
@@ -1414,7 +1731,12 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
                     max={150}
                     step={10}
                     value={floorBuildupMm}
-                    onChange={(e) => onUpdateMeta({ floor_buildup_mm: Number(e.target.value) })}
+                    onChange={(e) =>
+                      onUpdateMeta({
+                        floor_buildup_mm: Number(e.target.value),
+                        floor_buildup_source: 'verified',
+                      })
+                    }
                     className="w-full accent-blue-600"
                   />
                 </label>
@@ -1450,6 +1772,7 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
                           const next = {
                             ...selectedOpening.op,
                             sill_height_ld: Math.max(0, Number(e.target.value) || 0),
+                            source: 'verified' as const,
                           };
                           if (selectedOpening.isNew) {
                             onUpdateNewOpening(selectedOpening.index, next);
@@ -1472,6 +1795,7 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
                           const next = {
                             ...selectedOpening.op,
                             height: Math.max(400, Number(e.target.value) || 400),
+                            source: 'verified' as const,
                           };
                           if (selectedOpening.isNew) {
                             onUpdateNewOpening(selectedOpening.index, next);
@@ -1496,6 +1820,7 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
                         const next = {
                           ...selectedOpening.op,
                           width: Math.max(300, Number(e.target.value) || 300),
+                          source: 'verified' as const,
                         };
                         if (selectedOpening.isNew) {
                           onUpdateNewOpening(selectedOpening.index, next);
@@ -1528,6 +1853,7 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
                           onUpdateBeam({
                             ...selectedBeam,
                             height_lg: Math.max(150, Number(e.target.value) || 150),
+                            source: 'verified',
                           })
                         }
                         className="w-full h-7 px-2 rounded border border-slate-300 bg-white font-mono text-xs"
@@ -1545,6 +1871,7 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
                           onUpdateBeam({
                             ...selectedBeam,
                             width_lk: Math.max(100, Number(e.target.value) || 100),
+                            source: 'verified',
                           })
                         }
                         className="w-full h-7 px-2 rounded border border-slate-300 bg-white font-mono text-xs"

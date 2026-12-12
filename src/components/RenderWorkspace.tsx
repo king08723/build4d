@@ -38,9 +38,11 @@ import {
   type RenderAspectRatio,
   type RenderResolution,
   type RenderStyleId,
+  buildCustomCameraRenderPrompt,
   buildInpaintPrompt,
   buildSlotRenderPrompt,
 } from '../lib/renderPromptBuilder';
+import { type CustomRenderCameraJob, useRenderStore } from '../store/useRenderStore';
 import {
   compositeInpaintedImage,
   prepareInpaintPayloads,
@@ -61,7 +63,7 @@ export interface RenderSlotSyncState {
 export interface RenderPersistMeta {
   proposalId: string;
   proposalName?: string;
-  slotId: FixedRenderSlotId;
+  slotId: string;
   slotLabel: string;
   roomId: string;
   roomLabel: string;
@@ -82,7 +84,7 @@ interface RenderWorkspaceProps {
   onStyleIdChange: (styleId: RenderStyleId) => void;
   activeProjectName?: string;
   isCloudAuthenticated?: boolean;
-  renderSyncStates?: Partial<Record<FixedRenderSlotId, RenderSlotSyncState>>;
+  renderSyncStates?: Record<string, RenderSlotSyncState | undefined>;
   onAddRender: (
     item: GeneratedRenderItem,
     options?: {
@@ -92,10 +94,11 @@ interface RenderWorkspaceProps {
       storageQuotaBytes?: number;
     }
   ) => void;
-  onRetryRenderSync?: (slotId: FixedRenderSlotId) => void;
+  onRetryRenderSync?: (slotId: string) => void;
   onDeleteRender: (id: string) => void;
   onOpenProjectsModal?: () => void;
   onGoToDesignStage: () => void;
+  onGoToModel3dStage?: () => void;
   onRegisterExporters?: (actions: RenderExportActions | null) => void;
   onNotify?: (msg: string) => void;
   runRenderJob: (
@@ -240,6 +243,7 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
   onDeleteRender,
   onOpenProjectsModal,
   onGoToDesignStage,
+  onGoToModel3dStage,
   onRegisterExporters,
   onNotify,
   runRenderJob,
@@ -294,12 +298,24 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
 
   const anchorLabel = anchorSlot?.slotLabel || '客厅';
 
-  const [slotStates, setSlotStates] = useState<Partial<Record<FixedRenderSlotId, SlotRuntimeState>>>({});
+  const rawCustomCameraQueue = useRenderStore((s) => s.customCameraQueue);
+  const customCameraQueue = useMemo(
+    () =>
+      rawCustomCameraQueue.filter(
+        (c) => !c.proposalId || !finalizedProposal || c.proposalId === finalizedProposal.proposal_id
+      ),
+    [rawCustomCameraQueue, finalizedProposal]
+  );
+  const focusedCustomCameraId = useRenderStore((s) => s.focusedCustomCameraId);
+  const setFocusedCustomCameraId = useRenderStore((s) => s.setFocusedCustomCameraId);
+  const removeCustomCamera = useRenderStore((s) => s.removeCustomCamera);
+
+  const [slotStates, setSlotStates] = useState<Record<string, SlotRuntimeState | undefined>>({});
   const [batchPhase, setBatchPhase] = useState<'idle' | 'stage1_anchor' | 'stage2_parallel'>('idle');
   const [anchorUpdatedPromptSync, setAnchorUpdatedPromptSync] = useState(false);
 
   const [viewMode, setViewMode] = useState<StageViewMode>('gallery');
-  const [focusedSlotId, setFocusedSlotId] = useState<FixedRenderSlotId | null>(null);
+  const [focusedSlotId, setFocusedSlotId] = useState<string | null>(null);
   const [inpaintMode, setInpaintMode] = useState(false);
   const [inpaintSubmitting, setInpaintSubmitting] = useState(false);
   const [inpaintProgress, setInpaintProgress] = useState<string | null>(null);
@@ -307,9 +323,15 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxZoom, setLightboxZoom] = useState<number>(1);
 
-  // Fixed 5-slot model: at most 1 active render per slot in the project (decoupled from BIM edits)
+  useEffect(() => {
+    if (focusedCustomCameraId && customCameraQueue.some((c) => c.id === focusedCustomCameraId)) {
+      setFocusedSlotId(focusedCustomCameraId);
+      setViewMode('gallery');
+    }
+  }, [focusedCustomCameraId, customCameraQueue]);
+
   const latestBySlot = useMemo(() => {
-    const map = new Map<FixedRenderSlotId, GeneratedRenderItem>();
+    const map = new Map<string, GeneratedRenderItem>();
     for (const item of gallery) {
       const existing = map.get(item.slotId);
       if (!existing || item.createdAt >= existing.createdAt) {
@@ -319,28 +341,44 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
     return map;
   }, [gallery]);
 
-  // Completed renders in canonical slot order
   const orderedCompletedRenders = useMemo(() => {
     const list: GeneratedRenderItem[] = [];
+    const seenIds = new Set<string>();
     for (const slot of slots) {
       const item = latestBySlot.get(slot.slotId);
-      if (item) list.push(item);
+      if (item) {
+        list.push(item);
+        seenIds.add(item.slotId);
+      }
+    }
+    for (const cam of customCameraQueue) {
+      const item = latestBySlot.get(cam.id);
+      if (item && !seenIds.has(item.slotId)) {
+        list.push(item);
+        seenIds.add(item.slotId);
+      }
     }
     return list;
-  }, [slots, latestBySlot]);
+  }, [slots, customCameraQueue, latestBySlot]);
 
-  // Keep focusedSlotId valid
   useEffect(() => {
-    if (slots.length === 0) {
-      setFocusedSlotId(null);
+    const isPresetValid = focusedSlotId && slots.some((s) => s.slotId === focusedSlotId);
+    const isCustomValid = focusedSlotId && customCameraQueue.some((c) => c.id === focusedSlotId);
+    if (isPresetValid || isCustomValid) return;
+
+    if (focusedCustomCameraId && customCameraQueue.some((c) => c.id === focusedCustomCameraId)) {
+      setFocusedSlotId(focusedCustomCameraId);
       return;
     }
-    if (!focusedSlotId || !slots.some((s) => s.slotId === focusedSlotId)) {
+    if (slots.length > 0) {
       setFocusedSlotId((anchorSlot || slots[0]).slotId);
+    } else if (customCameraQueue.length > 0) {
+      setFocusedSlotId(customCameraQueue[0].id);
+    } else {
+      setFocusedSlotId(null);
     }
-  }, [slots, anchorSlot, focusedSlotId]);
+  }, [slots, customCameraQueue, anchorSlot, focusedSlotId, focusedCustomCameraId]);
 
-  // Reset runtime status when proposal changes
   useEffect(() => {
     setSlotStates({});
     setBatchPhase('idle');
@@ -350,29 +388,36 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
     setInpaintProgress(null);
   }, [finalizedProposal?.proposal_id]);
 
-  // Exit inpaint mode when switching slots
   useEffect(() => {
     setInpaintMode(false);
   }, [focusedSlotId]);
 
+  const focusedCustomJob = useMemo<CustomRenderCameraJob | null>(
+    () => (focusedSlotId ? customCameraQueue.find((c) => c.id === focusedSlotId) || null : null),
+    [customCameraQueue, focusedSlotId]
+  );
+
   const focusedSlot = useMemo(
-    () => slots.find((s) => s.slotId === focusedSlotId) || anchorSlot || null,
-    [slots, focusedSlotId, anchorSlot]
+    () =>
+      focusedCustomJob
+        ? null
+        : slots.find((s) => s.slotId === focusedSlotId) || anchorSlot || null,
+    [slots, focusedSlotId, anchorSlot, focusedCustomJob]
   );
 
-  const focusedRender = useMemo(
-    () => (focusedSlot ? latestBySlot.get(focusedSlot.slotId) || null : null),
-    [focusedSlot, latestBySlot]
-  );
+  const focusedRender = useMemo(() => {
+    if (focusedCustomJob) return latestBySlot.get(focusedCustomJob.id) || null;
+    return focusedSlot ? latestBySlot.get(focusedSlot.slotId) || null : null;
+  }, [focusedCustomJob, focusedSlot, latestBySlot]);
 
-  // Guard clay_compare when focused render has no clay base
   useEffect(() => {
-    if (viewMode === 'clay_compare' && !focusedRender?.clayDataUrl) {
+    const hasClay = Boolean(focusedRender?.clayDataUrl || focusedCustomJob?.clayDataUrl);
+    if (viewMode === 'clay_compare' && !hasClay) {
       setViewMode(focusedRender ? 'single' : 'gallery');
     } else if (viewMode === 'single' && !focusedRender) {
       setViewMode('gallery');
     }
-  }, [viewMode, focusedRender]);
+  }, [viewMode, focusedRender, focusedCustomJob]);
 
   const isAnyRendering = useMemo(() => {
     if (batchPhase !== 'idle' || inpaintSubmitting) return true;
@@ -382,7 +427,7 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
   }, [batchPhase, inpaintSubmitting, slotStates]);
 
   const updateSlotState = useCallback(
-    (slotId: FixedRenderSlotId, patch: Partial<SlotRuntimeState>) => {
+    (slotId: string, patch: Partial<SlotRuntimeState>) => {
       setSlotStates((prev) => ({
         ...prev,
         [slotId]: {
@@ -439,22 +484,24 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
   }, [orderedCompletedRenders, document.meta.project_name, onNotify]);
 
   const handleDownloadActiveClayPng = useCallback(() => {
-    if (!finalizedProposal || !focusedSlot) {
+    if (!finalizedProposal || (!focusedSlot && !focusedCustomJob)) {
       onNotify?.('请先选定定案方案');
       return;
     }
-    const existingClay = focusedRender?.clayDataUrl;
+    const existingClay = focusedRender?.clayDataUrl || focusedCustomJob?.clayDataUrl;
     const snapDataUrl =
-      existingClay || clayEngineRef.current?.captureSlotSnapshot(focusedSlot)?.dataUrl || null;
+      existingClay ||
+      (focusedSlot ? clayEngineRef.current?.captureSlotSnapshot(focusedSlot)?.dataUrl || null : null);
     if (!snapDataUrl) {
       onNotify?.('当前环境无法截取 3D 白模 PNG');
       return;
     }
     const safeProject = (document.meta.project_name || '户型').replace(/[\\/:*?"<>|]/g, '_');
-    const filename = `${safeProject}_${focusedSlot.slotLabel}_3D语义白模.png`;
+    const slotTitle = focusedCustomJob?.label || focusedSlot?.slotLabel || '视角';
+    const filename = `${safeProject}_${slotTitle}_3D语义白模.png`;
     triggerDataUrlDownload(snapDataUrl, filename);
     onNotify?.(`已保存 3D 白模底图：${filename}`);
-  }, [finalizedProposal, focusedSlot, focusedRender, document.meta.project_name, onNotify]);
+  }, [finalizedProposal, focusedSlot, focusedCustomJob, focusedRender, document.meta.project_name, onNotify]);
 
   // Register top bar export actions
   useEffect(() => {
@@ -628,28 +675,190 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
     [document, finalizedProposal, effectiveProposal, anchorLabel, onAddRender, runRenderJob, updateSlotState]
   );
 
+  // Core single custom 3D free-camera render executor (inherits Living Room style anchor lock)
+  const renderCustomCameraJob = useCallback(
+    async (job: CustomRenderCameraJob): Promise<GeneratedRenderItem> => {
+      if (!finalizedProposal) {
+        throw new Error('未锁定定案方案');
+      }
+      const styleObj =
+        RENDER_STYLE_PRESETS.find((s) => s.id === styleId) || RENDER_STYLE_PRESETS[0];
+
+      let anchorImage: { base64: string; mimeType: string } | null = null;
+      if (anchorSlot) {
+        const anchorRender = latestBySlot.get(anchorSlot.slotId);
+        if (anchorRender) {
+          anchorImage = await prepareStyleAnchorPayload(anchorRender.imageDataUrl);
+        }
+      }
+
+      updateSlotState(job.id, {
+        status: 'rendering',
+        progress: anchorImage
+          ? `正在携带${anchorLabel}风格锁渲染 3D 自由机位...`
+          : '正在基于锁定 3D 白模渲染不跑偏效果图...',
+        error: null,
+      });
+
+      const parsedClay = extractBase64AndMime(job.clayDataUrl);
+      const promptText = buildCustomCameraRenderPrompt({
+        roomLabel: job.roomLabel,
+        cameraLabel: job.label,
+        styleId,
+        fovDeg: job.fovDeg,
+        hasLivingStyleAnchor: Boolean(anchorImage),
+        anchorSlotLabel: anchorLabel,
+      });
+
+      const result = await runRenderJob(
+        {
+          promptText,
+          roomLabel: job.label,
+          styleLabel: styleObj.label,
+          lightingLabel: `3D 自由机位 · FOV ${job.fovDeg}°`,
+          aspectRatio: FIXED_ASPECT_RATIO,
+          imageSize: FIXED_RESOLUTION,
+          clayImageBase64: parsedClay?.base64,
+          clayMimeType: parsedClay?.mimeType || 'image/png',
+          referenceImageBase64: anchorImage?.base64,
+          referenceMimeType: anchorImage?.mimeType,
+          persistMeta: {
+            proposalId: finalizedProposal.proposal_id,
+            proposalName: finalizedProposal.proposal_name,
+            slotId: job.id,
+            slotLabel: job.label,
+            roomId: job.id,
+            roomLabel: job.roomLabel,
+            styleId: styleObj.id,
+            styleLabel: styleObj.label,
+            lightingLabel: `3D 自由机位 · FOV ${job.fovDeg}°`,
+            isStyleAnchor: false,
+            usedStyleAnchor: Boolean(anchorImage),
+            usedHiddenWall: false,
+          },
+        },
+        (msg) => {
+          updateSlotState(job.id, {
+            status: 'rendering',
+            progress: msg,
+            error: null,
+          });
+        }
+      );
+
+      const newItem: GeneratedRenderItem = result.savedRender
+        ? {
+            ...result.savedRender,
+            clayDataUrl: result.savedRender.clayDataUrl || job.clayDataUrl,
+            isCustomCamera: true,
+            cameraMeta: {
+              positionMm: job.cameraPositionMm,
+              targetMm: job.cameraTargetMm,
+              fovDeg: job.fovDeg,
+            },
+          }
+        : {
+            id: `render_${job.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            proposalId: finalizedProposal.proposal_id,
+            proposalName: finalizedProposal.proposal_name,
+            slotId: job.id,
+            slotLabel: job.label,
+            roomId: job.id,
+            roomLabel: job.roomLabel,
+            styleId: styleObj.id,
+            styleLabel: styleObj.label,
+            lightingLabel: `3D 自由机位 · FOV ${job.fovDeg}°`,
+            aspectRatio: FIXED_ASPECT_RATIO,
+            resolution: FIXED_RESOLUTION,
+            imageDataUrl: `data:${result.mimeType || 'image/png'};base64,${result.imageBase64}`,
+            clayDataUrl: job.clayDataUrl,
+            isStyleAnchor: false,
+            usedStyleAnchor: Boolean(anchorImage),
+            usedHiddenWall: false,
+            createdAt: Date.now(),
+            modelNotes: result.modelNotes,
+            isCustomCamera: true,
+            cameraMeta: {
+              positionMm: job.cameraPositionMm,
+              targetMm: job.cameraTargetMm,
+              fovDeg: job.fovDeg,
+            },
+          };
+
+      onAddRender(newItem, {
+        alreadyPersisted: Boolean(result.savedRender),
+        ...(result.persistError ? { persistError: result.persistError } : {}),
+        ...(typeof result.storageUsedBytes === 'number'
+          ? { storageUsedBytes: result.storageUsedBytes }
+          : {}),
+        ...(typeof result.storageQuotaBytes === 'number'
+          ? { storageQuotaBytes: result.storageQuotaBytes }
+          : {}),
+      });
+      updateSlotState(job.id, {
+        status: 'done',
+        progress: null,
+        error: null,
+      });
+      return newItem;
+    },
+    [finalizedProposal, styleId, anchorSlot, anchorLabel, latestBySlot, runRenderJob, onAddRender, updateSlotState]
+  );
+
+  const handleRenderCustomCamera = async (job: CustomRenderCameraJob) => {
+    if (!finalizedProposal || isAnyRendering) return;
+    setFocusedSlotId(job.id);
+    setFocusedCustomCameraId(job.id);
+    try {
+      await renderCustomCameraJob(job);
+      onNotify?.(`已生成 3D 自由机位「${job.label}」2K 不跑偏效果图`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '自由机位渲染失败，请重试';
+      updateSlotState(job.id, { status: 'error', progress: null, error: msg });
+      onNotify?.(`「${job.label}」生成失败：${msg}`);
+    }
+  };
+
   // =========================================================================
   // Single-Shot Generation Mode (generates 1 space at a time to save debugging cost)
   // ponytail: single-shot mode while tuning render quality; avoids 5x cost & concurrent 429s
   // =========================================================================
   const handleGenerateWholeSet = async () => {
+    if (!finalizedProposal || isAnyRendering) return;
+    if (focusedCustomJob) {
+      await handleRenderCustomCamera(focusedCustomJob);
+      return;
+    }
     const targetSlot = focusedSlot || anchorSlot;
-    if (!finalizedProposal || !targetSlot || isAnyRendering) return;
+    if (!targetSlot) return;
 
     const isAnchor = anchorSlot?.slotId === targetSlot.slotId;
     setAnchorUpdatedPromptSync(false);
     setViewMode('gallery');
     setFocusedSlotId(targetSlot.slotId);
-    setBatchPhase('stage1_anchor');
+    setBatchPhase(isAnchor ? 'stage1_anchor' : 'stage2_parallel');
+
+    let styleAnchorImage: { base64: string; mimeType: string } | null = null;
+    if (!isAnchor && anchorSlot) {
+      const anchorRender = latestBySlot.get(anchorSlot.slotId);
+      if (anchorRender) {
+        styleAnchorImage = await prepareStyleAnchorPayload(anchorRender.imageDataUrl);
+      }
+    }
 
     updateSlotState(targetSlot.slotId, {
       status: 'rendering',
-      progress: `正在渲染「${targetSlot.slotLabel}」高清效果图（单张模式）...`,
+      progress: styleAnchorImage
+        ? `正在携带${anchorLabel}风格锁渲染「${targetSlot.slotLabel}」...`
+        : `正在渲染「${targetSlot.slotLabel}」高清效果图（单张模式）...`,
       error: null,
     });
 
     try {
-      await renderSingleSlot(targetSlot, styleId, null, isAnchor);
+      await renderSingleSlot(targetSlot, styleId, styleAnchorImage, isAnchor);
+      if (isAnchor && secondarySlots.some((s) => latestBySlot.has(s.slotId))) {
+        setAnchorUpdatedPromptSync(true);
+      }
       onNotify?.(`已生成「${targetSlot.slotLabel}」效果图`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : `${targetSlot.slotLabel}效果图生成失败`;
@@ -727,7 +936,7 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
   // Localized Inpainting Pipeline (Brush Mask + Feathered 2K Composite)
   // =========================================================================
   const handleSubmitInpaint = async (
-    slot: FixedSpaceSlot,
+    slotMeta: { slotId: string; slotLabel: string; roomId: string; roomLabel: string },
     baseItem: GeneratedRenderItem,
     maskCanvas: HTMLCanvasElement,
     instruction: string
@@ -739,7 +948,7 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
     try {
       const payloads = await prepareInpaintPayloads(baseItem.imageDataUrl, maskCanvas);
       const promptText = buildInpaintPrompt({
-        roomLabel: slot.slotLabel,
+        roomLabel: slotMeta.slotLabel,
         styleId: baseItem.styleId,
         lightingLabel: baseItem.lightingLabel,
         instruction,
@@ -749,7 +958,7 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
         {
           editMode: 'inpaint',
           promptText,
-          roomLabel: slot.slotLabel,
+          roomLabel: slotMeta.slotLabel,
           styleLabel: baseItem.styleLabel,
           lightingLabel: baseItem.lightingLabel,
           aspectRatio: FIXED_ASPECT_RATIO,
@@ -771,13 +980,13 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
       );
 
       const newItem: GeneratedRenderItem = {
-        id: `inpaint_${slot.slotId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        id: `inpaint_${slotMeta.slotId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         proposalId: finalizedProposal.proposal_id,
         proposalName: finalizedProposal.proposal_name,
-        slotId: slot.slotId,
-        slotLabel: slot.slotLabel,
-        roomId: slot.roomId,
-        roomLabel: slot.roomLabel,
+        slotId: slotMeta.slotId,
+        slotLabel: slotMeta.slotLabel,
+        roomId: slotMeta.roomId,
+        roomLabel: slotMeta.roomLabel,
         styleId: baseItem.styleId,
         styleLabel: baseItem.styleLabel,
         lightingLabel: baseItem.lightingLabel,
@@ -793,14 +1002,16 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
         parentRenderId: baseItem.id,
         editInstruction: instruction,
         isInpaintEdit: true,
+        isCustomCamera: baseItem.isCustomCamera,
+        cameraMeta: baseItem.cameraMeta,
       };
 
       onAddRender(newItem);
       setInpaintMode(false);
-      onNotify?.(`「${slot.slotLabel}」局部重绘完成（已覆盖该空间效果图，未涂抹区已锁定）`);
+      onNotify?.(`「${slotMeta.slotLabel}」局部重绘完成（已覆盖该空间效果图，未涂抹区已锁定）`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '局部重绘失败，请重试';
-      onNotify?.(`「${slot.slotLabel}」局部重绘失败：${msg}`);
+      onNotify?.(`「${slotMeta.slotLabel}」局部重绘失败：${msg}`);
     } finally {
       setInpaintSubmitting(false);
       setInpaintProgress(null);
@@ -899,9 +1110,9 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
     RENDER_STYLE_PRESETS.find((s) => s.id === styleId) || RENDER_STYLE_PRESETS[0];
   const completedCount = orderedCompletedRenders.length;
 
-  // Per-slot cloud archive status badge (fixed 5-slot overwrite model, no version history)
+  // Per-slot cloud archive status badge
   const renderCloudArchiveBadge = (
-    slotId: FixedRenderSlotId,
+    slotId: string,
     activeItem: GeneratedRenderItem | null
   ) => {
     if (!activeItem) return null;
@@ -970,83 +1181,173 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
     );
   };
 
-  // Top thumbnail switcher strip (shown above the main image once renders exist)
+  // Top thumbnail switcher strip (shown whenever renders or locked 3D custom cameras exist)
   const renderThumbnailStrip = (disableUnrendered: boolean) => {
-    if (completedCount === 0 || slots.length === 0) return null;
+    if ((completedCount === 0 && customCameraQueue.length === 0) || (slots.length === 0 && customCameraQueue.length === 0)) {
+      return null;
+    }
 
     return (
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
-        {slots.map((slot) => {
-          const item = latestBySlot.get(slot.slotId);
-          const rt = slotStates[slot.slotId];
-          const isBusy = rt?.status === 'rendering' || rt?.status === 'queued';
-          const isError = rt?.status === 'error';
-          const active = (focusedSlot?.slotId ?? anchorSlot?.slotId) === slot.slotId;
+      <div className="space-y-3">
+        {slots.length > 0 && (
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
+            {slots.map((slot) => {
+              const item = latestBySlot.get(slot.slotId);
+              const rt = slotStates[slot.slotId];
+              const isBusy = rt?.status === 'rendering' || rt?.status === 'queued';
+              const isError = rt?.status === 'error';
+              const active = !focusedCustomJob && (focusedSlot?.slotId ?? anchorSlot?.slotId) === slot.slotId;
 
-          return (
-            <button
-              key={slot.slotId}
-              type="button"
-              disabled={disableUnrendered && !item}
-              onClick={() => setFocusedSlotId(slot.slotId)}
-              className="group relative aspect-video rounded-xs border overflow-hidden transition-all cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed text-left"
-              style={{
-                backgroundColor: 'var(--render-stage)',
-                borderColor: active ? 'var(--render-accent)' : 'var(--render-border-strong)',
-                boxShadow: active ? '0 0 0 1px var(--render-accent)' : 'none',
-              }}
-            >
-              {item ? (
-                <img
-                  src={item.imageDataUrl}
-                  alt={slot.slotLabel}
-                  className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                />
-              ) : (
-                <div
-                  className="w-full h-full flex flex-col items-center justify-center px-2 text-center"
-                  style={{ color: 'var(--render-muted)' }}
+              return (
+                <button
+                  key={slot.slotId}
+                  type="button"
+                  disabled={disableUnrendered && !item}
+                  onClick={() => {
+                    setFocusedCustomCameraId(null);
+                    setFocusedSlotId(slot.slotId);
+                  }}
+                  className="group relative aspect-video rounded-xs border overflow-hidden transition-all cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed text-left"
+                  style={{
+                    backgroundColor: 'var(--render-stage)',
+                    borderColor: active ? 'var(--render-accent)' : 'var(--render-border-strong)',
+                    boxShadow: active ? '0 0 0 1px var(--render-accent)' : 'none',
+                  }}
                 >
-                  <span className="font-mono text-[10px] tracking-wider">{slot.shortCode}</span>
-                  <span className="text-[11px] truncate max-w-full mt-0.5">
-                    {isError ? '渲染失败' : slot.slotLabel}
-                  </span>
-                </div>
-              )}
+                  {item ? (
+                    <img
+                      src={item.imageDataUrl}
+                      alt={slot.slotLabel}
+                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                    />
+                  ) : (
+                    <div
+                      className="w-full h-full flex flex-col items-center justify-center px-2 text-center"
+                      style={{ color: 'var(--render-muted)' }}
+                    >
+                      <span className="font-mono text-[10px] tracking-wider">{slot.shortCode}</span>
+                      <span className="text-[11px] truncate max-w-full mt-0.5">
+                        {isError ? '渲染失败' : slot.slotLabel}
+                      </span>
+                    </div>
+                  )}
 
-              {isBusy && (
-                <div
-                  className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-white"
-                  style={{ backgroundColor: 'rgba(15, 23, 42, 0.58)' }}
+                  {isBusy && (
+                    <div
+                      className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-white"
+                      style={{ backgroundColor: 'rgba(15, 23, 42, 0.58)' }}
+                    >
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span className="text-[10px] font-mono">
+                        {rt?.status === 'queued' ? '排队中' : '渲染中'}
+                      </span>
+                    </div>
+                  )}
+
+                  <div
+                    className="absolute inset-x-0 bottom-0 px-2 py-1 flex items-center justify-between gap-1 text-[10px] text-white"
+                    style={{
+                      background:
+                        'linear-gradient(180deg, rgba(15,23,42,0) 0%, rgba(15,23,42,0.82) 100%)',
+                    }}
+                  >
+                    <span className="truncate font-medium">
+                      <span className="font-mono opacity-80 mr-1">{slot.shortCode}</span>
+                      {slot.slotLabel}
+                    </span>
+                    {active && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: 'var(--render-accent-glow, #FFFFFF)' }}
+                      />
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {customCameraQueue.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider" style={{ color: 'var(--render-muted)' }}>
+              <span>3D 自由机位（锁定不跑偏 · {customCameraQueue.length}）</span>
+              {onGoToModel3dStage && (
+                <button
+                  type="button"
+                  onClick={onGoToModel3dStage}
+                  className="underline hover:opacity-80 cursor-pointer"
+                  style={{ color: 'var(--render-accent)' }}
                 >
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span className="text-[10px] font-mono">
-                    {rt?.status === 'queued' ? '排队中' : '渲染中'}
-                  </span>
-                </div>
+                  + 回 3D 新增机位
+                </button>
               )}
-
-              <div
-                className="absolute inset-x-0 bottom-0 px-2 py-1 flex items-center justify-between gap-1 text-[10px] text-white"
-                style={{
-                  background:
-                    'linear-gradient(180deg, rgba(15,23,42,0) 0%, rgba(15,23,42,0.82) 100%)',
-                }}
-              >
-                <span className="truncate font-medium">
-                  <span className="font-mono opacity-80 mr-1">{slot.shortCode}</span>
-                  {slot.slotLabel}
-                </span>
-                {active && (
-                  <span
-                    className="w-1.5 h-1.5 rounded-full shrink-0"
-                    style={{ backgroundColor: 'var(--render-accent-glow, #FFFFFF)' }}
-                  />
-                )}
-              </div>
-            </button>
-          );
-        })}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
+              {customCameraQueue.map((cam, idx) => {
+                const item = latestBySlot.get(cam.id);
+                const rt = slotStates[cam.id];
+                const isBusy = rt?.status === 'rendering' || rt?.status === 'queued';
+                const active = focusedCustomJob?.id === cam.id;
+                return (
+                  <button
+                    key={cam.id}
+                    type="button"
+                    disabled={disableUnrendered && !item}
+                    onClick={() => {
+                      setFocusedCustomCameraId(cam.id);
+                      setFocusedSlotId(cam.id);
+                    }}
+                    className="group relative aspect-video rounded-xs border overflow-hidden transition-all cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed text-left"
+                    style={{
+                      backgroundColor: 'var(--render-stage)',
+                      borderColor: active ? 'var(--render-accent)' : 'var(--render-border-strong)',
+                      boxShadow: active ? '0 0 0 1px var(--render-accent)' : 'none',
+                    }}
+                  >
+                    <img
+                      src={item ? item.imageDataUrl : cam.clayDataUrl}
+                      alt={cam.label}
+                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                    />
+                    {!item && !isBusy && (
+                      <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-xs text-[9px] font-mono bg-slate-900/75 text-white">
+                        白模待出图
+                      </span>
+                    )}
+                    {isBusy && (
+                      <div
+                        className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-white"
+                        style={{ backgroundColor: 'rgba(15, 23, 42, 0.58)' }}
+                      >
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span className="text-[10px] font-mono">渲染中</span>
+                      </div>
+                    )}
+                    <div
+                      className="absolute inset-x-0 bottom-0 px-2 py-1 flex items-center justify-between gap-1 text-[10px] text-white"
+                      style={{
+                        background:
+                          'linear-gradient(180deg, rgba(15,23,42,0) 0%, rgba(15,23,42,0.85) 100%)',
+                      }}
+                    >
+                      <span className="truncate font-medium">
+                        <span className="font-mono opacity-80 mr-1">C{idx + 1}</span>
+                        {cam.label}
+                      </span>
+                      {active && (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: 'var(--render-accent-glow, #FFFFFF)' }}
+                        />
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     );
   };
@@ -1371,6 +1672,293 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
     );
   };
 
+  // Architectural plate renderer for locked 3D free-camera slots
+  const renderCustomCameraPlate = (job: CustomRenderCameraJob) => {
+    const item = latestBySlot.get(job.id) || null;
+    const rt = slotStates[job.id];
+    const isBusy = rt?.status === 'rendering' || rt?.status === 'queued';
+    const isError = rt?.status === 'error';
+    const posStr = `${(job.cameraPositionMm[0] / 1000).toFixed(1)}, ${(job.cameraPositionMm[1] / 1000).toFixed(1)}, ${(job.cameraPositionMm[2] / 1000).toFixed(2)}m`;
+    const hasAnchor = Boolean(anchorSlot && latestBySlot.get(anchorSlot.slotId));
+
+    return (
+      <article
+        key={job.id}
+        className="group relative flex flex-col rounded-sm border overflow-hidden transition-all"
+        style={{
+          backgroundColor: 'var(--render-surface)',
+          borderColor: 'var(--render-accent)',
+          boxShadow: 'var(--render-shadow-mat)',
+        }}
+      >
+        <div
+          className="px-4 py-2.5 border-b flex items-center justify-between gap-3 flex-wrap"
+          style={{ borderColor: 'var(--render-border)' }}
+        >
+          <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
+            <span
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs font-mono text-[10px] tracking-wider uppercase shrink-0"
+              style={{
+                backgroundColor: 'var(--card-blue-bg, rgba(30,77,92,0.1))',
+                color: 'var(--card-blue, #1E4D5C)',
+              }}
+            >
+              3D 自由机位
+            </span>
+            <h3
+              className="font-editorial text-sm font-semibold truncate"
+              style={{ color: 'var(--render-ink)' }}
+            >
+              {job.label}
+            </h3>
+            <span
+              className="text-[11px] font-mono tabular-nums shrink-0"
+              style={{ color: 'var(--render-muted)' }}
+            >
+              FOV {job.fovDeg}° · 机位 ({posStr})
+            </span>
+            {hasAnchor && (
+              <span
+                className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs text-[10px] font-mono shrink-0"
+                style={{
+                  backgroundColor: 'var(--render-accent-soft)',
+                  color: 'var(--render-accent)',
+                }}
+              >
+                继承{anchorLabel}风格锁
+              </span>
+            )}
+            {renderCloudArchiveBadge(job.id, item)}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {item && !isBusy && (
+              <>
+                <button
+                  type="button"
+                  disabled={isAnyRendering}
+                  onClick={() => {
+                    setFocusedSlotId(job.id);
+                    setInpaintMode((prev) => !prev);
+                  }}
+                  title="在当前效果图上涂抹区域并局部修改"
+                  className="h-7 px-2.5 rounded-xs border text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-45"
+                  style={{
+                    borderColor: inpaintMode ? 'var(--render-accent)' : 'var(--render-border-strong)',
+                    backgroundColor: inpaintMode
+                      ? 'var(--render-accent-soft)'
+                      : 'var(--render-surface-elevated)',
+                    color: inpaintMode ? 'var(--render-accent)' : 'var(--render-ink)',
+                  }}
+                >
+                  <Paintbrush className="w-3 h-3" />
+                  {inpaintMode ? '退出局部重绘' : '局部重绘'}
+                </button>
+                {!inpaintMode && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFocusedSlotId(job.id);
+                        setViewMode('clay_compare');
+                      }}
+                      className="h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                      style={{
+                        borderColor: 'var(--render-border)',
+                        color: 'var(--render-ink-soft)',
+                      }}
+                    >
+                      <Columns2 className="w-3 h-3" />
+                      <span className="hidden md:inline">白模对比</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadRenderPng(item)}
+                      title="下载 2K PNG"
+                      className="h-7 px-2 rounded-xs border text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                      style={{
+                        borderColor: 'var(--render-border)',
+                        color: 'var(--render-ink-soft)',
+                      }}
+                    >
+                      <Download className="w-3 h-3" />
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+            {!inpaintMode && (
+              <>
+                <button
+                  type="button"
+                  disabled={isAnyRendering}
+                  onClick={() => void handleRenderCustomCamera(job)}
+                  className="h-7 px-2.5 rounded-xs text-[11px] font-semibold flex items-center gap-1 transition-opacity cursor-pointer disabled:opacity-45"
+                  style={{
+                    backgroundColor: 'var(--render-accent)',
+                    color: 'var(--render-accent-ink)',
+                  }}
+                >
+                  <Sparkles className="w-3 h-3" />
+                  {item ? '重新渲染' : '立即生成不跑偏效果图'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isAnyRendering}
+                  onClick={() => {
+                    for (const r of gallery) {
+                      if (r.slotId === job.id) onDeleteRender(r.id);
+                    }
+                    removeCustomCamera(job.id);
+                    onNotify?.(`已删除 3D 自由机位「${job.label}」`);
+                  }}
+                  title="删除此 3D 自由机位"
+                  className="h-7 px-2 rounded-xs border text-[11px] flex items-center gap-1 cursor-pointer hover:text-rose-600 disabled:opacity-45"
+                  style={{
+                    borderColor: 'var(--render-border)',
+                    color: 'var(--render-muted)',
+                  }}
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {inpaintMode && item && !isBusy ? (
+          <InpaintOverlayCanvas
+            imageDataUrl={item.imageDataUrl}
+            slotLabel={job.label}
+            isSubmitting={inpaintSubmitting}
+            progressText={inpaintProgress}
+            onCancel={() => setInpaintMode(false)}
+            onSubmit={(maskCanvas, instruction) =>
+              handleSubmitInpaint(
+                { slotId: job.id, slotLabel: job.label, roomId: job.id, roomLabel: job.roomLabel },
+                item,
+                maskCanvas,
+                instruction
+              )
+            }
+          />
+        ) : (
+          <div
+            className="relative w-full aspect-video overflow-hidden"
+            style={{ backgroundColor: 'var(--render-stage)' }}
+          >
+            {item ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setFocusedSlotId(job.id);
+                  setViewMode('single');
+                }}
+                className="block w-full h-full relative cursor-zoom-in text-left"
+                aria-label={`预览 ${job.label} 效果图`}
+              >
+                <img
+                  src={item.imageDataUrl}
+                  alt={job.label}
+                  className="w-full h-full object-cover"
+                />
+                <div
+                  className="absolute inset-x-0 bottom-0 px-4 py-2.5 flex items-center justify-between text-[11px] text-white/95"
+                  style={{
+                    background:
+                      'linear-gradient(180deg, rgba(15,23,42,0) 0%, rgba(15,23,42,0.75) 100%)',
+                  }}
+                >
+                  <span className="truncate font-medium">
+                    {item.styleLabel} · 3D 自由机位锁定 · FOV {job.fovDeg}°
+                  </span>
+                  <span className="font-mono text-[10px] tracking-wider opacity-85 shrink-0 ml-2">
+                    {item.aspectRatio} · {item.resolution}
+                  </span>
+                </div>
+              </button>
+            ) : (
+              <div className="relative w-full h-full">
+                <img
+                  src={job.clayDataUrl}
+                  alt={`${job.label} 3D 白模底图`}
+                  className="w-full h-full object-cover"
+                />
+                <div
+                  className="absolute inset-x-0 bottom-0 p-4 flex flex-wrap items-center justify-between gap-3 text-white"
+                  style={{
+                    background:
+                      'linear-gradient(180deg, rgba(15,23,42,0) 0%, rgba(15,23,42,0.82) 100%)',
+                  }}
+                >
+                  <div>
+                    <div className="text-xs font-semibold">已锁定 3D 高清白模底图 · 几何结构不跑偏</div>
+                    <div className="text-[11px] text-white/75 font-mono">
+                      空间：{job.roomLabel} · 机位 ({posStr}) · FOV {job.fovDeg}°
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isAnyRendering}
+                    onClick={() => void handleRenderCustomCamera(job)}
+                    className="h-8 px-3.5 rounded-xs text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--render-accent)',
+                      color: 'var(--render-accent-ink)',
+                    }}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    生成此机位 2K 效果图
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {isBusy && (
+              <div
+                className="absolute inset-0 z-20 flex flex-col items-center justify-center p-5 text-center backdrop-blur-[2px]"
+                style={{ backgroundColor: 'var(--render-overlay)', color: '#FFFFFF' }}
+              >
+                <Loader2 className="w-6 h-6 animate-spin mb-3" style={{ color: 'var(--render-accent-glow)' }} />
+                <div className="text-xs font-semibold tracking-wide mb-1">
+                  正在以 3D 锁定白模生成「{job.label}」
+                </div>
+                <div className="text-[11px] text-white/75 max-w-sm leading-relaxed">
+                  {rt?.progress || '保持 100% 几何透视不跑偏，赋予精装光影与材质...'}
+                </div>
+              </div>
+            )}
+
+            {isError && !isBusy && (
+              <div
+                className="absolute inset-0 z-20 flex flex-col items-center justify-center p-5 text-center"
+                style={{ backgroundColor: 'rgba(15, 23, 42, 0.84)', color: '#FFFFFF' }}
+              >
+                <div className="text-xs font-semibold text-rose-300 mb-1.5">{job.label} 渲染未能完成</div>
+                <div className="text-[11px] text-white/80 max-w-sm mb-3 line-clamp-2">
+                  {rt?.error || '请点击重试'}
+                </div>
+                <button
+                  type="button"
+                  disabled={isAnyRendering}
+                  onClick={() => void handleRenderCustomCamera(job)}
+                  className="h-8 px-3.5 rounded-xs text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--render-accent)',
+                    color: 'var(--render-accent-ink)',
+                  }}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  重新渲染
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </article>
+    );
+  };
+
   return (
     <div className="render-atelier-theme flex-1 flex min-h-0 overflow-hidden">
       {/* Offscreen Deterministic 3D BIM Clay Snapshot Engine */}
@@ -1514,6 +2102,110 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
               })}
             </div>
           </section>
+
+          {/* 02. Locked 3D Free-Camera Queue */}
+          <section className="space-y-2.5 pt-2 border-t" style={{ borderColor: 'var(--render-border)' }}>
+            <div className="flex items-baseline justify-between">
+              <div className="flex items-baseline gap-2">
+                <span className="font-mono text-[11px]" style={{ color: 'var(--render-accent)' }}>
+                  02
+                </span>
+                <h3
+                  className="text-xs font-semibold tracking-wide"
+                  style={{ color: 'var(--render-ink)' }}
+                >
+                  3D 自由锁定机位
+                </h3>
+              </div>
+              <span className="text-[10px] font-mono tabular-nums" style={{ color: 'var(--render-muted)' }}>
+                {customCameraQueue.length} 机位
+              </span>
+            </div>
+
+            {customCameraQueue.length === 0 ? (
+              <div
+                className="p-3 rounded-xs border border-dashed text-[11px] space-y-2"
+                style={{
+                  borderColor: 'var(--render-border-strong)',
+                  color: 'var(--render-muted)',
+                }}
+              >
+                <p className="leading-relaxed">
+                  除 5 个标准机位外，可在 3D 白模中漫游到任意角度，点击「锁定当前机位」直连渲染不跑偏效果图。
+                </p>
+                {onGoToModel3dStage && (
+                  <button
+                    type="button"
+                    onClick={onGoToModel3dStage}
+                    className="h-7 px-2.5 rounded-xs border text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    style={{
+                      borderColor: 'var(--render-border-strong)',
+                      color: 'var(--render-ink)',
+                      backgroundColor: 'var(--render-surface-elevated)',
+                    }}
+                  >
+                    <Camera className="w-3 h-3" />
+                    去 3D 白模锁定自由机位
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {customCameraQueue.map((cam) => {
+                  const active = focusedCustomJob?.id === cam.id;
+                  const done = Boolean(latestBySlot.get(cam.id));
+                  return (
+                    <div
+                      key={cam.id}
+                      className="p-2 rounded-xs border flex items-center gap-2 transition-colors"
+                      style={{
+                        borderColor: active ? 'var(--render-accent)' : 'var(--render-border)',
+                        backgroundColor: active ? 'var(--render-accent-soft)' : 'transparent',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFocusedCustomCameraId(cam.id);
+                          setFocusedSlotId(cam.id);
+                        }}
+                        className="flex items-center gap-2 flex-1 min-w-0 text-left cursor-pointer"
+                      >
+                        <img
+                          src={latestBySlot.get(cam.id)?.imageDataUrl || cam.clayDataUrl}
+                          alt={cam.label}
+                          className="w-12 h-8 object-cover rounded-xs shrink-0 border border-black/10"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[11px] font-semibold truncate" style={{ color: 'var(--render-ink)' }}>
+                            {cam.label}
+                          </div>
+                          <div className="text-[10px] font-mono tabular-nums" style={{ color: 'var(--render-muted)' }}>
+                            FOV {cam.fovDeg}° · {done ? '已出图' : '待渲染'}
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isAnyRendering}
+                        onClick={() => {
+                          for (const r of gallery) {
+                            if (r.slotId === cam.id) onDeleteRender(r.id);
+                          }
+                          removeCustomCamera(cam.id);
+                        }}
+                        title="删除机位"
+                        className="p-1 rounded hover:text-rose-600 cursor-pointer disabled:opacity-40"
+                        style={{ color: 'var(--render-muted)' }}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         </div>
 
         {/* Sticky Primary Action Footer */}
@@ -1526,7 +2218,7 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
         >
           <button
             type="button"
-            disabled={isAnyRendering || slots.length === 0}
+            disabled={isAnyRendering || (slots.length === 0 && customCameraQueue.length === 0)}
             onClick={() => void handleGenerateWholeSet()}
             className="w-full h-11 px-4 rounded-xs text-sm font-semibold flex items-center justify-center gap-2 transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             style={{
@@ -1537,14 +2229,14 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
             {isAnyRendering ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                {`正在渲染「${(focusedSlot || anchorSlot)?.slotLabel || '客厅'}」效果图...`}
+                {`正在渲染「${focusedCustomJob?.label || (focusedSlot || anchorSlot)?.slotLabel || '客厅'}」效果图...`}
               </>
             ) : (
               <>
                 <Sparkles className="w-4 h-4" />
                 {focusedRender
-                  ? `重新生成「${(focusedSlot || anchorSlot)?.slotLabel || '客厅'}」效果图`
-                  : `生成「${(focusedSlot || anchorSlot)?.slotLabel || '客厅'}」效果图（单张）`}
+                  ? `重新生成「${focusedCustomJob?.label || (focusedSlot || anchorSlot)?.slotLabel || '客厅'}」效果图`
+                  : `生成「${focusedCustomJob?.label || (focusedSlot || anchorSlot)?.slotLabel || '客厅'}」效果图（单张）`}
               </>
             )}
           </button>
@@ -1610,7 +2302,7 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
               </button>
               <button
                 type="button"
-                disabled={!focusedRender?.clayDataUrl}
+                disabled={!focusedRender || !(focusedRender.clayDataUrl || focusedCustomJob?.clayDataUrl)}
                 onClick={() => setViewMode('clay_compare')}
                 className="h-7 px-2.5 rounded-xs text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 style={{
@@ -1759,7 +2451,7 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
                 </div>
               </div>
 
-              {slots.length === 0 ? (
+              {slots.length === 0 && customCameraQueue.length === 0 ? (
                 <div
                   className="rounded-sm border p-10 text-center text-sm"
                   style={{
@@ -1772,17 +2464,19 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
                 </div>
               ) : (
                 <>
-                  {/* Top Thumbnail Switcher (shown after images are generated) */}
                   {renderThumbnailStrip(false)}
 
-                  {/* Active Space Main Frame */}
-                  {(focusedSlot || anchorSlot) && (
-                    <div className="w-full">
-                      {renderSlotPlate(
-                        (focusedSlot || anchorSlot)!,
-                        (focusedSlot || anchorSlot)!.slotId === anchorSlot?.slotId
-                      )}
-                    </div>
+                  {focusedCustomJob ? (
+                    <div className="w-full">{renderCustomCameraPlate(focusedCustomJob)}</div>
+                  ) : (
+                    (focusedSlot || anchorSlot) && (
+                      <div className="w-full">
+                        {renderSlotPlate(
+                          (focusedSlot || anchorSlot)!,
+                          (focusedSlot || anchorSlot)!.slotId === anchorSlot?.slotId
+                        )}
+                      </div>
+                    )
                   )}
                 </>
               )}
@@ -1795,7 +2489,14 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
               {/* Top Thumbnail Switcher */}
               {renderThumbnailStrip(true)}
 
-              {focusedSlot && focusedRender && (
+              {(focusedSlot || focusedCustomJob) && focusedRender && (() => {
+                const activeSlotCode = focusedCustomJob ? '3D CAM' : focusedSlot!.shortCode;
+                const activeSlotLabel = focusedCustomJob ? focusedCustomJob.label : focusedSlot!.slotLabel;
+                const activeSlotId = focusedCustomJob ? focusedCustomJob.id : focusedSlot!.slotId;
+                const activeRoomId = focusedCustomJob ? focusedCustomJob.id : focusedSlot!.roomId;
+                const activeRoomLabel = focusedCustomJob ? focusedCustomJob.roomLabel : focusedSlot!.roomLabel;
+                const activeClayUrl = focusedRender.clayDataUrl || focusedCustomJob?.clayDataUrl || null;
+                return (
                 <div
                   className="w-full rounded-sm border overflow-hidden"
                   style={{
@@ -1814,13 +2515,13 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
                         className="font-mono text-[10px] tracking-[0.14em] uppercase"
                         style={{ color: 'var(--render-accent)' }}
                       >
-                        {focusedSlot.shortCode}
+                        {activeSlotCode}
                       </span>
                       <span
                         className="font-editorial text-sm font-semibold"
                         style={{ color: 'var(--render-ink)' }}
                       >
-                        {focusedSlot.slotLabel}
+                        {activeSlotLabel}
                       </span>
                       <span
                         className="text-xs truncate"
@@ -1828,7 +2529,7 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
                       >
                         {focusedRender.styleLabel} · {focusedRender.lightingLabel}
                       </span>
-                      {renderCloudArchiveBadge(focusedSlot.slotId, focusedRender)}
+                      {renderCloudArchiveBadge(activeSlotId, focusedRender)}
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
@@ -1880,7 +2581,13 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
                         <button
                           type="button"
                           disabled={isAnyRendering}
-                          onClick={() => void handleRedrawSlot(focusedSlot)}
+                          onClick={() =>
+                            focusedCustomJob
+                              ? void handleRenderCustomCamera(focusedCustomJob)
+                              : focusedSlot
+                                ? void handleRedrawSlot(focusedSlot)
+                                : undefined
+                          }
                           className="h-7 px-2.5 rounded-xs border text-[11px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-45"
                           style={{
                             borderColor: 'var(--render-border-strong)',
@@ -1898,51 +2605,53 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
                   {inpaintMode && viewMode === 'single' ? (
                     <InpaintOverlayCanvas
                       imageDataUrl={focusedRender.imageDataUrl}
-                      slotLabel={focusedSlot.slotLabel}
+                      slotLabel={activeSlotLabel}
                       isSubmitting={inpaintSubmitting}
                       progressText={inpaintProgress}
                       onCancel={() => setInpaintMode(false)}
                       onSubmit={(maskCanvas, instruction) =>
-                        handleSubmitInpaint(focusedSlot, focusedRender, maskCanvas, instruction)
+                        handleSubmitInpaint(
+                          {
+                            slotId: activeSlotId,
+                            slotLabel: activeSlotLabel,
+                            roomId: activeRoomId,
+                            roomLabel: activeRoomLabel,
+                          },
+                          focusedRender,
+                          maskCanvas,
+                          instruction
+                        )
                       }
                     />
                   ) : (
                   <div className="relative w-full aspect-video select-none bg-slate-950">
-                    {viewMode === 'clay_compare' && focusedRender.clayDataUrl ? (
+                    {viewMode === 'clay_compare' && activeClayUrl ? (
                       <>
-                        {/* Base: Photorealistic Render */}
                         <img
                           src={focusedRender.imageDataUrl}
-                          alt={focusedSlot.slotLabel}
+                          alt={activeSlotLabel}
                           className="absolute inset-0 w-full h-full object-cover"
                         />
-                        {/* Clipped Overlay: 3D Semantic Clay Base */}
                         <div
                           className="absolute inset-0 overflow-hidden"
                           style={{ clipPath: `inset(0 ${100 - sliderPercent}% 0 0)` }}
                         >
                           <img
-                            src={focusedRender.clayDataUrl}
+                            src={activeClayUrl}
                             alt="3D 语义白模底图"
                             className="w-full h-full object-cover"
                           />
                         </div>
-
-                        {/* Divider Line */}
                         <div
                           className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-white shadow"
                           style={{ left: `${sliderPercent}%` }}
                         />
-
-                        {/* Corner Badges */}
                         <div className="pointer-events-none absolute top-3 left-3 px-2 py-0.5 rounded-xs text-[10px] font-mono bg-slate-900/75 text-white">
                           3D BIM 语义白模
                         </div>
                         <div className="pointer-events-none absolute top-3 right-3 px-2 py-0.5 rounded-xs text-[10px] font-mono bg-slate-900/75 text-white">
                           AI 写实效果图 · {focusedRender.resolution}
                         </div>
-
-                        {/* Accessible Range Slider */}
                         <input
                           type="range"
                           min={5}
@@ -1956,7 +2665,7 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
                     ) : (
                       <img
                         src={focusedRender.imageDataUrl}
-                        alt={`${focusedSlot.slotLabel} - ${focusedRender.styleLabel}`}
+                        alt={`${activeSlotLabel} - ${focusedRender.styleLabel}`}
                         onClick={() => {
                           setLightboxZoom(1);
                           setLightboxOpen(true);
@@ -1967,7 +2676,8 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
                   </div>
                   )}
                 </div>
-              )}
+                );
+              })()}
             </div>
           </div>
         )}

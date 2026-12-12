@@ -17,8 +17,25 @@ export interface ClaySnapshotResult {
   occludedFallback: boolean;
 }
 
+export interface ClayAuxiliaryPose {
+  position: [number, number, number];
+  target: [number, number, number];
+  fov?: number;
+}
+
+export interface ClayAuxiliaryMapResult {
+  dataUrl: string;
+  base64: string;
+  mimeType: string;
+  legend?: Record<string, string>;
+}
+
 export interface ClayViewfinderHandle {
   captureSlotSnapshot: (slot: FixedSpaceSlot) => ClaySnapshotResult | null;
+  /** Optional MeshDepthMaterial pass for future ComfyUI ControlNet Depth export (zero overhead unless called). */
+  captureDepthMap?: (pose: ClayAuxiliaryPose) => ClayAuxiliaryMapResult | null;
+  /** Optional flat-color semantic segmentation pass for future ComfyUI ControlNet Seg export (zero overhead unless called). */
+  captureSegmentationMap?: (pose: ClayAuxiliaryPose) => ClayAuxiliaryMapResult | null;
   isReady: () => boolean;
 }
 
@@ -360,6 +377,117 @@ export const ClayViewfinder = forwardRef<ClayViewfinderHandle, ClayViewfinderPro
             usedCandidateIndex: chosenIdx,
             hiddenWallCount,
             occludedFallback: bestBlockedScore > 0,
+          };
+        },
+        captureDepthMap: (pose: ClayAuxiliaryPose): ClayAuxiliaryMapResult | null => {
+          const renderer = rendererRef.current;
+          const scene = sceneRef.current;
+          const camera = cameraRef.current;
+          const build = buildRef.current;
+          if (!renderer || !scene || !camera || !build) return null;
+
+          const prevOverride = scene.overrideMaterial;
+          const prevBackground = scene.background;
+          const prevNear = camera.near;
+          const prevFar = camera.far;
+          const prevFov = camera.fov;
+
+          const depthMat = new THREE.MeshDepthMaterial();
+          let dataUrl = '';
+          try {
+            scene.overrideMaterial = depthMat;
+            scene.background = new THREE.Color(0x000000);
+            camera.fov = pose.fov ?? 50;
+            camera.near = 0.25;
+            camera.far = 18;
+            camera.aspect = CAPTURE_WIDTH / CAPTURE_HEIGHT;
+            camera.position.set(pose.position[0], pose.position[1], pose.position[2]);
+            camera.lookAt(pose.target[0], pose.target[1], pose.target[2]);
+            camera.updateProjectionMatrix();
+            renderer.render(scene, camera);
+            dataUrl = renderer.domElement.toDataURL('image/png');
+          } finally {
+            scene.overrideMaterial = prevOverride;
+            scene.background = prevBackground;
+            camera.near = prevNear;
+            camera.far = prevFar;
+            camera.fov = prevFov;
+            camera.updateProjectionMatrix();
+            depthMat.dispose();
+          }
+
+          const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+          if (!base64) return null;
+          return { dataUrl, base64, mimeType: 'image/png' };
+        },
+        captureSegmentationMap: (pose: ClayAuxiliaryPose): ClayAuxiliaryMapResult | null => {
+          const renderer = rendererRef.current;
+          const scene = sceneRef.current;
+          const camera = cameraRef.current;
+          const build = buildRef.current;
+          if (!renderer || !scene || !camera || !build) return null;
+
+          const SEG_PALETTE: Record<string, string> = {
+            walls: '#E63946',
+            openings: '#F4A261',
+            beams: '#6D597A',
+            floor: '#457B9D',
+            ceiling: '#A8DADC',
+            furniture: '#2A9D8F',
+          };
+
+          const savedMaterials = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
+          const tempMaterials: THREE.MeshBasicMaterial[] = [];
+          const prevBackground = scene.background;
+          const prevToneMapping = renderer.toneMapping;
+          const prevFov = camera.fov;
+
+          let dataUrl = '';
+          try {
+            (Object.keys(SEG_PALETTE) as Array<keyof typeof SEG_PALETTE>).forEach((layerKey) => {
+              const group = build.layerGroups[layerKey as keyof typeof build.layerGroups];
+              if (!group) return;
+              const flatMat = new THREE.MeshBasicMaterial({
+                color: new THREE.Color(SEG_PALETTE[layerKey]),
+              });
+              tempMaterials.push(flatMat);
+              group.traverse((obj) => {
+                if (obj instanceof THREE.Mesh) {
+                  savedMaterials.set(obj, obj.material);
+                  obj.material = flatMat;
+                }
+              });
+            });
+
+            scene.background = new THREE.Color(0x000000);
+            renderer.toneMapping = THREE.NoToneMapping;
+            camera.fov = pose.fov ?? 50;
+            camera.aspect = CAPTURE_WIDTH / CAPTURE_HEIGHT;
+            camera.position.set(pose.position[0], pose.position[1], pose.position[2]);
+            camera.lookAt(pose.target[0], pose.target[1], pose.target[2]);
+            camera.updateProjectionMatrix();
+            renderer.render(scene, camera);
+            dataUrl = renderer.domElement.toDataURL('image/png');
+          } finally {
+            for (const [mesh, origMat] of savedMaterials.entries()) {
+              mesh.material = origMat;
+            }
+            for (const mat of tempMaterials) {
+              mat.dispose();
+            }
+            scene.background = prevBackground;
+            renderer.toneMapping = prevToneMapping;
+            camera.fov = prevFov;
+            camera.updateProjectionMatrix();
+          }
+
+          const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+          if (!base64) return null;
+          return {
+            dataUrl,
+            base64,
+            mimeType: 'image/png',
+            legend: { ...SEG_PALETTE },
           };
         },
       }),

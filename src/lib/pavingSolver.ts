@@ -19,6 +19,7 @@ import {
   pointInPolygon2D,
   reconstructPostRenovationRooms,
 } from './roomTopology';
+import { isOpeningDemolished } from './wallGeometry';
 
 function bboxOfPolygon(poly: Point2D[]): { minX: number; maxX: number; minY: number; maxY: number } {
   let minX = Infinity;
@@ -243,7 +244,6 @@ export function generatePavingPlan(
   providedPostRooms?: PostRenovationRoom[]
 ): PavingPlanData {
   const postRooms = providedPostRooms || reconstructPostRenovationRooms(base, proposal);
-  const demolished = new Set(proposal.demolished_walls.map((d) => d.wall_id));
 
   const wallLookup = new Map<string, Wall>();
   for (const w of base.walls) wallLookup.set(w.id, w);
@@ -260,7 +260,7 @@ export function generatePavingPlan(
   });
 
   const activeDoors: Opening[] = [
-    ...base.openings.filter((o) => !demolished.has(o.wall_id)),
+    ...base.openings.filter((o) => !isOpeningDemolished(o, wallLookup.get(o.wall_id), proposal)),
     ...(proposal.new_openings || []),
   ].filter((o) => o.type === 'door' || o.type === 'entry_door' || o.type === 'sliding_door');
 
@@ -346,7 +346,9 @@ export function generatePavingPlan(
       grout_mm: spec.groutMm,
       grid_origin: finalOrigin,
       start_point: opt.startPoint,
-      elevation_offset_mm: spec.elevationOffsetMm,
+      elevation_offset_mm: Number.isFinite(room.elevation_mm)
+        ? room.elevation_mm
+        : spec.elevationOffsetMm,
       area_m2: room.area_m2,
       full_tile_count: opt.fullCount,
       cut_tile_count: opt.cutCount,

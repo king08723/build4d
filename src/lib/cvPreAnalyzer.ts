@@ -11,12 +11,34 @@ export interface CvPreAnalysisResult {
   previewDataUrl: string;
   base64Payload: string;
   mimeType: string;
+  sourceType?: 'cad' | 'photo' | 'sketch';
+}
+
+function computeLocalIntegral(gray: Uint8Array, w: number, h: number) {
+  const stride = w + 1;
+  const sum = new Float64Array((h + 1) * stride);
+  const sumSq = new Float64Array((h + 1) * stride);
+  for (let y = 0; y < h; y++) {
+    let rs = 0;
+    let rsq = 0;
+    const prev = y * stride;
+    const cur = (y + 1) * stride;
+    const rowOff = y * w;
+    for (let x = 0; x < w; x++) {
+      const v = gray[rowOff + x];
+      rs += v;
+      rsq += v * v;
+      sum[cur + x + 1] = sum[prev + x + 1] + rs;
+      sumSq[cur + x + 1] = sumSq[prev + x + 1] + rsq;
+    }
+  }
+  return { sum, sumSq, stride };
 }
 
 /**
- * Runs deterministic client-side computer vision pre-analysis on an uploaded CAD floorplan bitmap:
- * 1. Grayscale thresholding to separate solid black load-bearing wall pixels vs thin partition lines;
- * 2. Morphological 3x3 erosion approximation to isolate solid filled shear walls;
+ * Runs deterministic client-side computer vision pre-analysis on an uploaded floorplan bitmap:
+ * 1. Local adaptive illumination normalization & Sauvola-style thresholding (handles CAD, photos, sketches);
+ * 2. Morphological 5x5 erosion approximation to isolate solid filled shear walls;
  * 3. Horizontal & vertical ink projection histograms to detect dominant Manhattan grid axes.
  */
 export async function analyzeFloorplanBitmap(file: File): Promise<CvPreAnalysisResult> {
@@ -34,7 +56,7 @@ export async function analyzeFloorplanBitmap(file: File): Promise<CvPreAnalysisR
     image.src = dataUrl;
   });
 
-  // Downsample to working analysis resolution (max 960px) while keeping crisp detail for Gemini
+  // Downsample to working analysis resolution (max 1024px) while keeping crisp detail
   const maxDim = 1024;
   const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
   const w = Math.max(64, Math.round(img.width * scale));
@@ -53,7 +75,45 @@ export async function analyzeFloorplanBitmap(file: File): Promise<CvPreAnalysisR
   const imageData = ctx.getImageData(0, 0, w, h);
   const data = imageData.data;
 
-  // Binary ink mask (1 = dark line/fill, 0 = background)
+  // Compute grayscale & 4-quadrant illumination range for input type hint
+  const gray = new Uint8Array(w * h);
+  let whiteBgCount = 0;
+  let midToneCount = 0;
+  const quadSum = [0, 0, 0, 0];
+  const quadCnt = [0, 0, 0, 0];
+  const halfW = w >> 1;
+  const halfH = h >> 1;
+
+  for (let y = 0; y < h; y++) {
+    const qy = y < halfH ? 0 : 2;
+    for (let x = 0; x < w; x++) {
+      const idx = y * w + x;
+      const off = idx * 4;
+      const lum = Math.round(0.299 * data[off] + 0.587 * data[off + 1] + 0.114 * data[off + 2]);
+      gray[idx] = lum;
+      if (lum >= 235) whiteBgCount++;
+      else if (lum >= 90 && lum <= 215) midToneCount++;
+      const qi = qy + (x < halfW ? 0 : 1);
+      quadSum[qi] += lum;
+      quadCnt[qi]++;
+    }
+  }
+
+  const quadMeans = quadSum.map((s, i) => s / Math.max(1, quadCnt[i]));
+  const lightingRange = Math.max(...quadMeans) - Math.min(...quadMeans);
+  const totalPx = Math.max(1, w * h);
+  const whiteRatio = whiteBgCount / totalPx;
+  const midRatio = midToneCount / totalPx;
+  const sourceType: 'cad' | 'photo' | 'sketch' =
+    lightingRange > 16 || (whiteRatio < 0.52 && midRatio > 0.25)
+      ? 'photo'
+      : whiteRatio >= 0.76 && midRatio < 0.14 && lightingRange <= 10
+        ? 'cad'
+        : 'sketch';
+
+  // Local adaptive brightness normalization + Sauvola thresholding (replaces fixed lum < 145)
+  const { sum, sumSq, stride } = computeLocalIntegral(gray, w, h);
+  const winRadius = Math.max(10, Math.min(28, Math.round(Math.min(w, h) * 0.028)));
   const ink = new Uint8Array(w * h);
   let darkCount = 0;
   let minX = w;
@@ -62,11 +122,29 @@ export async function analyzeFloorplanBitmap(file: File): Promise<CvPreAnalysisR
   let maxY = 0;
 
   for (let y = 0; y < h; y++) {
+    const y0 = Math.max(0, y - winRadius);
+    const y1 = Math.min(h - 1, y + winRadius);
+    const r0 = y0 * stride;
+    const r1 = (y1 + 1) * stride;
     for (let x = 0; x < w; x++) {
-      const idx = (y * w + x) * 4;
-      const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
-      if (lum < 145) {
-        ink[y * w + x] = 1;
+      const x0 = Math.max(0, x - winRadius);
+      const x1 = Math.min(w - 1, x + winRadius);
+      const area = Math.max(1, (x1 - x0 + 1) * (y1 - y0 + 1));
+      const s = sum[r1 + x1 + 1] - sum[r0 + x1 + 1] - sum[r1 + x0] + sum[r0 + x0];
+      const sq = sumSq[r1 + x1 + 1] - sumSq[r0 + x1 + 1] - sumSq[r1 + x0] + sumSq[r0 + x0];
+      const mean = s / area;
+      const std = Math.sqrt(Math.max(0, sq / area - mean * mean));
+
+      const idx = y * w + x;
+      const lum = gray[idx];
+      // Normalize local brightness against local paper background before Sauvola decision
+      const localBg = Math.max(70, Math.min(255, mean + std * 0.4));
+      const normLum = Math.min(255, (lum * 250) / localBg);
+      const sauvolaT = mean * (1 + 0.22 * (std / 128 - 1));
+      const threshold = Math.max(75, Math.min(205, sauvolaT));
+
+      if ((lum < threshold && mean - lum > 12) || normLum < 125) {
+        ink[idx] = 1;
         darkCount++;
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
@@ -127,22 +205,26 @@ export async function analyzeFloorplanBitmap(file: File): Promise<CvPreAnalysisR
   const normalizedDataUrl = canvas.toDataURL('image/jpeg', 0.88);
   const base64Payload = normalizedDataUrl.split(',')[1] || '';
 
+  const hasInk = darkCount > 0 && minX < maxX && minY < maxY;
   return {
-    widthPx: img.width,
-    heightPx: img.height,
-    aspectRatio: Number((img.width / Math.max(1, img.height)).toFixed(3)),
+    widthPx: w,
+    heightPx: h,
+    aspectRatio: Number((w / Math.max(1, h)).toFixed(3)),
     solidBlackRatio: Number((solidInteriorCount / Math.max(1, w * h)).toFixed(4)),
     lineEdgeRatio: Number(((darkCount - solidInteriorCount) / Math.max(1, w * h)).toFixed(4)),
     detectedVerticalAxesNorm,
     detectedHorizontalAxesNorm,
-    boundingBoxNorm: {
-      minX: Number((Math.min(minX, w) / w).toFixed(3)),
-      minY: Number((Math.min(minY, h) / h).toFixed(3)),
-      maxX: Number((Math.max(maxX, 0) / w).toFixed(3)),
-      maxY: Number((Math.max(maxY, 0) / h).toFixed(3)),
-    },
+    boundingBoxNorm: hasInk
+      ? {
+          minX: Number((minX / w).toFixed(3)),
+          minY: Number((minY / h).toFixed(3)),
+          maxX: Number((maxX / w).toFixed(3)),
+          maxY: Number((maxY / h).toFixed(3)),
+        }
+      : { minX: 0, minY: 0, maxX: 1, maxY: 1 },
     previewDataUrl: normalizedDataUrl,
     base64Payload,
     mimeType: 'image/jpeg',
+    sourceType,
   };
 }

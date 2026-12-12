@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
-import type { BimDocument } from '../shared/bimSchema';
+import type { BimDocument, DesignPlanAsset } from '../shared/bimSchema';
 import {
   type AuthUser,
   type ModelProtocol,
@@ -62,6 +62,17 @@ export interface DecryptedUserModelConfig {
   >;
 }
 
+export interface SaveProjectDesignPlanInput {
+  id?: string;
+  planId: string;
+  planName: string;
+  directionFocus?: string;
+  imageDataUrl: string;
+  proposalId?: string | null;
+  batchId?: string | null;
+  createdAt?: number;
+}
+
 export interface SaveProjectRenderInput {
   id?: string;
   proposalId: string;
@@ -94,6 +105,7 @@ export interface ProjectDetailRecord {
     workspaceMeta: Record<string, unknown>;
   };
   renders: GeneratedRenderItem[];
+  designPlans: DesignPlanAsset[];
 }
 
 export class StorageError extends Error {
@@ -290,6 +302,7 @@ function loadOrCreateSecrets(dataDir: string): { encryptionKey: Buffer; sessionS
 export class AppDatabase {
   readonly dataDir: string;
   readonly rendersDir: string;
+  readonly designPlansDir: string;
   readonly db: DatabaseSync;
   private readonly encryptionKey: Buffer;
   private readonly sessionSecret: string;
@@ -299,7 +312,9 @@ export class AppDatabase {
       customDataDir || process.env.DATA_DIR || path.join(process.cwd(), 'data')
     );
     this.rendersDir = path.join(this.dataDir, 'renders');
+    this.designPlansDir = path.join(this.dataDir, 'design_plans');
     fs.mkdirSync(this.rendersDir, { recursive: true });
+    fs.mkdirSync(this.designPlansDir, { recursive: true });
 
     const secrets = loadOrCreateSecrets(this.dataDir);
     this.encryptionKey = secrets.encryptionKey;
@@ -377,6 +392,27 @@ export class AppDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_renders_user
         ON project_renders(user_id);
+
+      CREATE TABLE IF NOT EXISTS project_design_plans (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        plan_id TEXT NOT NULL,
+        plan_name TEXT NOT NULL,
+        direction_focus TEXT NOT NULL DEFAULT '',
+        proposal_id TEXT,
+        batch_id TEXT,
+        image_path TEXT NOT NULL,
+        image_mime TEXT NOT NULL,
+        image_bytes INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_design_plans_project_created
+        ON project_design_plans(project_id, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_design_plans_user
+        ON project_design_plans(user_id);
     `);
 
     this.deduplicateProjectRendersBySlot();
@@ -846,6 +882,7 @@ export class AppDatabase {
         workspaceMeta: input.workspaceMeta || {},
       },
       renders: [],
+      designPlans: [],
     };
   }
 
@@ -946,6 +983,8 @@ export class AppDatabase {
       };
     });
 
+    const designPlans = this.listProjectDesignPlans(userId, projectId);
+
     return {
       project: {
         id: row.id,
@@ -960,6 +999,7 @@ export class AppDatabase {
         workspaceMeta: JSON.parse(row.workspace_meta_json || '{}') as Record<string, unknown>,
       },
       renders,
+      designPlans,
     };
   }
 
@@ -1071,6 +1111,8 @@ export class AppDatabase {
 
     const projectDir = path.join(this.rendersDir, userId, projectId);
     fs.rmSync(projectDir, { recursive: true, force: true });
+    const designPlansProjectDir = path.join(this.designPlansDir, userId, projectId);
+    fs.rmSync(designPlansProjectDir, { recursive: true, force: true });
   }
 
   // ---- Renders & Quota ----
@@ -1082,12 +1124,17 @@ export class AppDatabase {
   }
 
   getUserStorageUsageBytes(userId: string): number {
-    const row = this.db
+    const renderRow = this.db
       .prepare(
         'SELECT COALESCE(SUM(image_bytes + clay_bytes), 0) AS total_bytes FROM project_renders WHERE user_id = ?'
       )
       .get(userId) as { total_bytes: number } | undefined;
-    return Number(row?.total_bytes) || 0;
+    const planRow = this.db
+      .prepare(
+        'SELECT COALESCE(SUM(image_bytes), 0) AS total_bytes FROM project_design_plans WHERE user_id = ?'
+      )
+      .get(userId) as { total_bytes: number } | undefined;
+    return (Number(renderRow?.total_bytes) || 0) + (Number(planRow?.total_bytes) || 0);
   }
 
   saveProjectRender(
@@ -1350,5 +1397,281 @@ export class AppDatabase {
       throw new StorageError(404, '磁盘图片文件已不存在');
     }
     return { filePath: absPath, mimeType };
+  }
+
+  // ---- 2D Colored Design Plans ----
+
+  listProjectDesignPlans(userId: string, projectId: string): DesignPlanAsset[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, plan_id, plan_name, direction_focus, proposal_id, batch_id, image_mime, created_at
+         FROM project_design_plans
+         WHERE project_id = ? AND user_id = ?
+         ORDER BY created_at DESC`
+      )
+      .all(projectId, userId) as Array<{
+      id: string;
+      plan_id: string;
+      plan_name: string;
+      direction_focus: string;
+      proposal_id: string | null;
+      batch_id: string | null;
+      image_mime: string;
+      created_at: number;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      planId: r.plan_id,
+      planName: r.plan_name,
+      directionFocus: r.direction_focus || '',
+      mimeType: r.image_mime || 'image/png',
+      imageDataUrl: `/api/projects/${encodeURIComponent(projectId)}/design-plans/${encodeURIComponent(r.id)}/file`,
+      proposalId: r.proposal_id || null,
+      batchId: r.batch_id || null,
+      createdAt: r.created_at,
+      persisted: true,
+    }));
+  }
+
+  saveProjectDesignPlansBatch(
+    userId: string,
+    projectId: string,
+    inputs: SaveProjectDesignPlanInput[],
+    options?: { replaceUnlinkedDrafts?: boolean }
+  ): DesignPlanAsset[] {
+    const proj = this.db
+      .prepare('SELECT id FROM projects WHERE id = ? AND user_id = ?')
+      .get(projectId, userId) as { id: string } | undefined;
+    if (!proj) {
+      throw new StorageError(404, '目标项目不存在或无访问权限');
+    }
+    if (!Array.isArray(inputs) || inputs.length === 0) {
+      throw new StorageError(400, '缺少需要保存的 2D 彩平图数据');
+    }
+
+    const replaceUnlinkedDrafts = options?.replaceUnlinkedDrafts !== false;
+    const staleDraftRows = replaceUnlinkedDrafts
+      ? (this.db
+          .prepare(
+            `SELECT id, image_path, image_bytes
+             FROM project_design_plans
+             WHERE project_id = ? AND user_id = ? AND (proposal_id IS NULL OR proposal_id = '')`
+          )
+          .all(projectId, userId) as Array<{
+          id: string;
+          image_path: string;
+          image_bytes: number;
+        }>)
+      : [];
+
+    const decodedItems = inputs.map((item, idx) => {
+      const decoded = decodeImageDataPayload(item.imageDataUrl, 'image/png');
+      const id =
+        item.id && /^[a-zA-Z0-9_-]{8,64}$/.test(item.id) ? item.id : crypto.randomUUID();
+      const createdAt = (item.createdAt || Date.now()) + idx;
+      return {
+        id,
+        planId: item.planId || `design_plan_${idx + 1}`,
+        planName: item.planName || `2D 彩平方案 ${idx + 1}`,
+        directionFocus: item.directionFocus || '',
+        proposalId: item.proposalId || null,
+        batchId: item.batchId || null,
+        createdAt,
+        decoded,
+      };
+    });
+
+    const replacedBytes = staleDraftRows.reduce((sum, r) => sum + (Number(r.image_bytes) || 0), 0);
+    const newBytes = decodedItems.reduce((sum, it) => sum + it.decoded.buffer.length, 0);
+    const currentBytes = this.getUserStorageUsageBytes(userId);
+    const quotaBytes = this.getStorageQuotaBytes();
+    if (currentBytes - replacedBytes + newBytes > quotaBytes) {
+      const quotaMb = Math.round(quotaBytes / MB);
+      throw new StorageError(
+        413,
+        `云端图片存储空间已超出配额（上限 ${quotaMb} MB），请先删除部分旧图片或旧项目后重试`,
+        'STORAGE_QUOTA_EXCEEDED'
+      );
+    }
+
+    const projectDir = path.join(this.designPlansDir, userId, projectId);
+    fs.mkdirSync(projectDir, { recursive: true });
+
+    const writtenRelPaths: string[] = [];
+    const preparedRows = decodedItems.map((it) => {
+      const relPath = path.join(userId, projectId, `${it.id}.${it.decoded.ext}`);
+      fs.writeFileSync(path.join(this.designPlansDir, relPath), it.decoded.buffer);
+      writtenRelPaths.push(relPath);
+      return { ...it, relPath };
+    });
+
+    const now = Date.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (replaceUnlinkedDrafts && staleDraftRows.length > 0) {
+        this.db
+          .prepare(
+            `DELETE FROM project_design_plans
+             WHERE project_id = ? AND user_id = ? AND (proposal_id IS NULL OR proposal_id = '')`
+          )
+          .run(projectId, userId);
+      }
+
+      const insertStmt = this.db.prepare(
+        `INSERT INTO project_design_plans (
+           id, project_id, user_id, plan_id, plan_name, direction_focus,
+           proposal_id, batch_id, image_path, image_mime, image_bytes, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const row of preparedRows) {
+        insertStmt.run(
+          row.id,
+          projectId,
+          userId,
+          row.planId,
+          row.planName,
+          row.directionFocus,
+          row.proposalId,
+          row.batchId,
+          row.relPath,
+          row.decoded.mimeType,
+          row.decoded.buffer.length,
+          row.createdAt
+        );
+      }
+
+      this.db
+        .prepare('UPDATE projects SET updated_at = ? WHERE id = ? AND user_id = ?')
+        .run(now, projectId, userId);
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      for (const rel of writtenRelPaths) {
+        const abs = path.resolve(this.designPlansDir, rel);
+        if (abs.startsWith(this.designPlansDir + path.sep)) {
+          fs.rmSync(abs, { force: true });
+        }
+      }
+      throw err;
+    }
+
+    // Remove replaced draft files from disk after transaction commit
+    for (const stale of staleDraftRows) {
+      if (!stale.image_path) continue;
+      const abs = path.resolve(this.designPlansDir, stale.image_path);
+      if (abs.startsWith(this.designPlansDir + path.sep)) {
+        fs.rmSync(abs, { force: true });
+      }
+    }
+
+    return this.listProjectDesignPlans(userId, projectId);
+  }
+
+  linkDesignPlanToProposal(
+    userId: string,
+    projectId: string,
+    designPlanId: string,
+    proposalId: string
+  ): DesignPlanAsset {
+    const existing = this.db
+      .prepare(
+        `SELECT id, plan_id, plan_name, direction_focus, batch_id, image_mime, created_at
+         FROM project_design_plans
+         WHERE id = ? AND project_id = ? AND user_id = ?`
+      )
+      .get(designPlanId, projectId, userId) as
+      | {
+          id: string;
+          plan_id: string;
+          plan_name: string;
+          direction_focus: string;
+          batch_id: string | null;
+          image_mime: string;
+          created_at: number;
+        }
+      | undefined;
+
+    if (!existing) {
+      throw new StorageError(404, '彩平图记录不存在或无访问权限');
+    }
+
+    this.db
+      .prepare(
+        `UPDATE project_design_plans
+         SET proposal_id = ?
+         WHERE id = ? AND project_id = ? AND user_id = ?`
+      )
+      .run(proposalId, designPlanId, projectId, userId);
+
+    this.db
+      .prepare('UPDATE projects SET updated_at = ? WHERE id = ? AND user_id = ?')
+      .run(Date.now(), projectId, userId);
+
+    return {
+      id: existing.id,
+      planId: existing.plan_id,
+      planName: existing.plan_name,
+      directionFocus: existing.direction_focus || '',
+      mimeType: existing.image_mime || 'image/png',
+      imageDataUrl: `/api/projects/${encodeURIComponent(projectId)}/design-plans/${encodeURIComponent(existing.id)}/file`,
+      proposalId,
+      batchId: existing.batch_id || null,
+      createdAt: existing.created_at,
+      persisted: true,
+    };
+  }
+
+  deleteProjectDesignPlan(userId: string, projectId: string, designPlanId: string): void {
+    const row = this.db
+      .prepare(
+        `SELECT image_path FROM project_design_plans
+         WHERE id = ? AND project_id = ? AND user_id = ?`
+      )
+      .get(designPlanId, projectId, userId) as { image_path: string } | undefined;
+
+    if (!row) {
+      throw new StorageError(404, '彩平图记录不存在或无权删除');
+    }
+
+    this.db
+      .prepare(
+        'DELETE FROM project_design_plans WHERE id = ? AND project_id = ? AND user_id = ?'
+      )
+      .run(designPlanId, projectId, userId);
+
+    if (row.image_path) {
+      const abs = path.resolve(this.designPlansDir, row.image_path);
+      if (abs.startsWith(this.designPlansDir + path.sep)) {
+        fs.rmSync(abs, { force: true });
+      }
+    }
+  }
+
+  getDesignPlanFilePath(
+    userId: string,
+    projectId: string,
+    designPlanId: string
+  ): { filePath: string; mimeType: string } {
+    const row = this.db
+      .prepare(
+        `SELECT image_path, image_mime
+         FROM project_design_plans
+         WHERE id = ? AND project_id = ? AND user_id = ?`
+      )
+      .get(designPlanId, projectId, userId) as
+      | { image_path: string; image_mime: string }
+      | undefined;
+
+    if (!row || !row.image_path) {
+      throw new StorageError(404, '彩平图文件不存在');
+    }
+
+    const absPath = path.resolve(this.designPlansDir, row.image_path);
+    if (!absPath.startsWith(this.designPlansDir + path.sep) || !fs.existsSync(absPath)) {
+      throw new StorageError(404, '磁盘彩平图文件已不存在');
+    }
+    return { filePath: absPath, mimeType: row.image_mime || 'image/png' };
   }
 }

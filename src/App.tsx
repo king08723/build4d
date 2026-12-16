@@ -27,7 +27,6 @@ import {
 import type {
   BimDocument,
   CadLayerId,
-  DesignPlanAsset,
   DesignProposal,
   DrawingSheetMode,
   SelectedEntity,
@@ -52,7 +51,6 @@ import { AuthModal } from './components/AuthModal';
 import { ModelSettingsModal } from './components/ModelSettingsModal';
 import { ProjectsModal } from './components/ProjectsModal';
 import { BoqWorkspace } from './components/BoqWorkspace';
-import { DesignPlanStudioModal } from './components/DesignPlanStudioModal';
 import { ExportPreflightDialog } from './components/ExportPreflightDialog';
 import { ViewportModeSwitcher } from './components/workspace/ViewportModeSwitcher';
 import { useBimStore } from './store/useBimStore';
@@ -221,10 +219,6 @@ export default function App() {
   const setRenderGallery = useRenderStore((s) => s.setRenderGallery);
   const setRenderStyleId = useRenderStore((s) => s.setRenderStyleId);
 
-  // Colored design-plan underlay shared between cloud & AI pipeline
-  const [designPlanCandidates, setDesignPlanCandidates] = useState<DesignPlanAsset[]>([]);
-  const [canvasDesignPlanId, setCanvasDesignPlanId] = useState<string | null>(null);
-
   // Split-screen container ref for smooth divider dragging
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const [isResizingSplit, setIsResizingSplit] = useState(false);
@@ -321,8 +315,6 @@ export default function App() {
     boqUnitPriceOverrides,
     setBoqUnitPriceOverrides,
     clientBrief,
-    setDesignPlanCandidates,
-    setCanvasDesignPlanId,
     showToast,
   });
 
@@ -350,20 +342,11 @@ export default function App() {
     boqUnitPriceOverrides,
   ]);
 
-  // Domain Hook 2: AI Pipeline (CV Parse, Proposal Generation, Colored Design Plans)
+  // Domain Hook 2: AI Pipeline (CV Parse & Proposal Generation)
   const ai = useAiPipeline({
     doc,
-    docRef: cloud.docRef,
     authUserRef: cloud.authUserRef,
-    activeProjectId: cloud.activeProjectId,
-    designPlanCandidates,
-    setDesignPlanCandidates,
-    canvasDesignPlanId,
-    setCanvasDesignPlanId,
     createCloudProjectFromCurrent: cloud.createCloudProjectFromCurrent,
-    ensureActiveProjectId: cloud.ensureActiveProjectId,
-    setStorageUsedBytes: cloud.setStorageUsedBytes,
-    setStorageQuotaBytes: cloud.setStorageQuotaBytes,
     setAuthReasonHint: cloud.setAuthReasonHint,
     setAuthModalOpen: cloud.setAuthModalOpen,
     setModelHighlightSlot: cloud.setModelHighlightSlot,
@@ -851,37 +834,6 @@ export default function App() {
               </button>
             );
           })}
-          {(designPlanCandidates.length > 0 ||
-            doc.base_structure.walls.length >= 3 ||
-            Boolean(rectifiedOverlayUrl || cvResult?.base64Payload)) && (
-            <button
-              type="button"
-              disabled={ai.isGeneratingDesignPlans}
-              onClick={() => ai.openDesignPlanStudio()}
-              title="打开方案 B 强约束 2D 彩平工作台"
-              className="h-7 px-2.5 rounded-sm border text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
-              style={{
-                backgroundColor:
-                  designPlanCandidates.length > 0 ? 'var(--card-blue-bg)' : 'var(--surface-card)',
-                borderColor:
-                  designPlanCandidates.length > 0 ? 'var(--card-blue)' : 'var(--border-hairline)',
-                color: 'var(--card-blue)',
-              }}
-            >
-              {ai.isGeneratingDesignPlans ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : designPlanCandidates.length > 0 ? (
-                <ImageIcon className="w-3.5 h-3.5" />
-              ) : (
-                <Wand2 className="w-3.5 h-3.5" />
-              )}
-              {ai.isGeneratingDesignPlans
-                ? ai.designPlanProgress || '彩平出图中...'
-                : designPlanCandidates.length > 0
-                  ? `2D 彩平图 (${designPlanCandidates.length})`
-                  : '2D 彩平工作台'}
-            </button>
-          )}
         </nav>
 
         {/* Zone 3: Cloud Account + Model Config + Theme Toggle + Export Split Action */}
@@ -1509,15 +1461,6 @@ export default function App() {
                   onRedo={mutations.handleRedo}
                   overlayBitmapUrl={rectifiedOverlayUrl || cvResult?.previewDataUrl || null}
                   semanticOverlayUrl={semanticOverlayUrl}
-                  designPlanUnderlayUrl={
-                    designPlanCandidates.find((p) => p.id === canvasDesignPlanId)?.imageDataUrl ||
-                    activeProposal?.design_plan_image_url ||
-                    null
-                  }
-                  designPlanUnderlayLabel={
-                    designPlanCandidates.find((p) => p.id === canvasDesignPlanId)?.planName ||
-                    (activeProposal?.design_plan_image_url ? activeProposal.proposal_name : null)
-                  }
                   workflowStage={stage}
                   isParsing={isParsing}
                   parseProgress={parseProgress}
@@ -1686,45 +1629,6 @@ export default function App() {
           {toastMessage}
         </div>
       )}
-
-      {/* 2D Colored Design Plan Architectural Studio Modal */}
-      <DesignPlanStudioModal
-        open={ai.designPlanStudioOpen}
-        plans={designPlanCandidates}
-        proposals={doc.design_proposals}
-        activeProposalId={activeProposal?.proposal_id || null}
-        defaultStyleId={renderStyleId}
-        initialPlanId={ai.designPlanStudioInitialId}
-        originalFloorplanUrl={rectifiedOverlayUrl || cvResult?.previewDataUrl || null}
-        activeCanvasPlanId={canvasDesignPlanId}
-        jointParsingPlanId={ai.jointParsingPlanId}
-        isGenerating={ai.isGeneratingDesignPlans}
-        generateProgress={ai.designPlanProgress}
-        generateStages={ai.designPlanStages}
-        qaHistory={ai.designPlanQaHistory}
-        canGenerate={
-          doc.base_structure.walls.length >= 3 ||
-          Boolean(rectifiedOverlayUrl || cvResult?.base64Payload)
-        }
-        onClose={() => ai.setDesignPlanStudioOpen(false)}
-        onJointParse={(plan) => void ai.handleJointParseDesignPlan(plan)}
-        onImportExternalPlan={(file) => void ai.handleImportExternalDesignPlan(file)}
-        onDeletePlan={(plan) => void ai.handleDeleteDesignPlan(plan)}
-        onToggleCanvasUnderlay={(plan) => {
-          setCanvasDesignPlanId(plan ? plan.id : null);
-          showToast(
-            plan
-              ? `已将「${plan.planName}」叠放到 2D CAD 画布底图，可在底部工具栏切换原图/彩平与透明度`
-              : '已取消 2D 彩平图画布叠放'
-          );
-        }}
-        onLocateProposal={(pid) => {
-          setActiveProposalId(pid);
-          setStage('design');
-        }}
-        onGenerateSchemeB={(params) => void ai.handleGenerateDesignPlans(params)}
-        onRegenerate={(count) => void ai.handleGenerateDesignPlans(count)}
-      />
 
       {/* Soft Export Gate Preflight Dialog (DXF & Vector PDF) */}
       <ExportPreflightDialog

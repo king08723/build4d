@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   BimDocument,
-  DesignPlanAsset,
   DesignProposal,
   WorkflowStage,
 } from '../shared/bimSchema';
@@ -76,8 +75,6 @@ export interface UseCloudProjectsParams {
   boqUnitPriceOverrides: Record<string, number>;
   setBoqUnitPriceOverrides: React.Dispatch<React.SetStateAction<Record<string, number>>>;
   clientBrief: string;
-  setDesignPlanCandidates: React.Dispatch<React.SetStateAction<DesignPlanAsset[]>>;
-  setCanvasDesignPlanId: React.Dispatch<React.SetStateAction<string | null>>;
   showToast: (msg: string) => void;
 }
 
@@ -91,8 +88,6 @@ export function useCloudProjects({
   boqUnitPriceOverrides,
   setBoqUnitPriceOverrides,
   clientBrief,
-  setDesignPlanCandidates,
-  setCanvasDesignPlanId,
   showToast,
 }: UseCloudProjectsParams) {
   const resetDocument = useBimStore((s) => s.resetDocument);
@@ -187,7 +182,6 @@ export function useCloudProjects({
             workspaceMeta?: Record<string, unknown>;
           };
           renders?: GeneratedRenderItem[];
-          designPlans?: DesignPlanAsset[];
           error?: string;
         };
         if (!res.ok || !data.project) {
@@ -239,8 +233,6 @@ export function useCloudProjects({
         }
         setRenderGallery(loadedRenders);
         setRenderSyncStates(syncMap);
-        setDesignPlanCandidates(Array.isArray(data.designPlans) ? data.designPlans : []);
-        setCanvasDesignPlanId(null);
         setSelectedEntity(null);
         setFocusPoint(null);
         setParseError(null);
@@ -265,8 +257,6 @@ export function useCloudProjects({
       setRenderStyleId,
       setRenderGallery,
       setRenderSyncStates,
-      setDesignPlanCandidates,
-      setCanvasDesignPlanId,
       setSelectedEntity,
       setFocusPoint,
       setParseError,
@@ -761,8 +751,6 @@ export function useCloudProjects({
     setRectifiedOverlayUrl(null);
     setRenderGallery([]);
     setRenderSyncStates({});
-    setDesignPlanCandidates([]);
-    setCanvasDesignPlanId(null);
     setSelectedEntity(null);
     setFocusPoint(null);
     setCvResult(null);
@@ -776,8 +764,6 @@ export function useCloudProjects({
     setRectifiedOverlayUrl,
     setRenderGallery,
     setRenderSyncStates,
-    setDesignPlanCandidates,
-    setCanvasDesignPlanId,
     setSelectedEntity,
     setFocusPoint,
     setCvResult,

@@ -1,13 +1,11 @@
 import type { ImageProviderCapabilities } from './providerCapabilities';
 
 export type CoreModelSlotId = 'vision' | 'planning' | 'render';
-export type AdvancedModelSlotId = 'purifier' | 'floorplan_render' | 'qa_vision' | 'vision_fast';
+export type AdvancedModelSlotId = 'purifier' | 'vision_fast';
 export type ModelSlotId = CoreModelSlotId | AdvancedModelSlotId;
 
 export const ADVANCED_SLOT_FALLBACK: Record<AdvancedModelSlotId, CoreModelSlotId> = {
   purifier: 'render',
-  floorplan_render: 'render',
-  qa_vision: 'vision',
   vision_fast: 'vision',
 };
 
@@ -116,8 +114,8 @@ export interface ModelSlotMeta {
 export const MODEL_SLOT_META: ModelSlotMeta[] = [
   {
     id: 'vision',
-    title: '1. 视觉理解与质检',
-    subtitle: '彩平图质检、色板提取与外部彩平解析',
+    title: '1. 视觉理解与分析',
+    subtitle: '户型图视觉识别与辅助分析',
   },
   {
     id: 'planning',
@@ -127,7 +125,7 @@ export const MODEL_SLOT_META: ModelSlotMeta[] = [
   {
     id: 'render',
     title: '3. 视觉生图与语义翻译',
-    subtitle: '户型 5 色语义底图、2D 彩平与 3D 效果图',
+    subtitle: '户型 5 色语义底图与 3D 效果图',
   },
 ];
 
@@ -144,20 +142,6 @@ export const ADVANCED_SLOT_META: Array<{
     title: '户型 5 色语义底图（阶段 1）',
     subtitle: '默认复用「3. 视觉生图与语义翻译」',
     isImageGen: true,
-  },
-  {
-    id: 'floorplan_render',
-    fallback: 'render',
-    title: '2D 彩平图渲染（阶段 2）',
-    subtitle: '默认复用「3. 视觉生图与语义翻译」',
-    isImageGen: true,
-  },
-  {
-    id: 'qa_vision',
-    fallback: 'vision',
-    title: '出图质检裁判（Vision QA）',
-    subtitle: '默认复用「1. 视觉理解与质检」',
-    isImageGen: false,
   },
 ];
 
@@ -289,12 +273,7 @@ export function defaultModelForSlot(protocol: ModelProtocol, slot: ModelSlotId):
   if (slot === 'vision_fast') {
     return protocol === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4o-mini';
   }
-  const effectiveSlot: CoreModelSlotId =
-    slot === 'purifier' || slot === 'floorplan_render'
-      ? 'render'
-      : slot === 'qa_vision'
-        ? 'vision'
-        : slot;
+  const effectiveSlot: CoreModelSlotId = slot === 'purifier' ? 'render' : slot;
   if (protocol === 'gemini') {
     return effectiveSlot === 'render' ? 'gemini-2.5-flash-image' : 'gemini-2.5-pro';
   }
@@ -351,8 +330,6 @@ export function createDefaultPublicUserModelConfig(): PublicUserModelConfig {
     },
     advancedSlots: {
       purifier: mkAdv('purifier', 'gemini'),
-      floorplan_render: mkAdv('floorplan_render', 'gemini'),
-      qa_vision: mkAdv('qa_vision', 'gemini'),
       vision_fast: mkAdv('vision_fast', 'gemini'),
     },
     hasAnyConfiguredKey: false,

@@ -1,11 +1,9 @@
-import { useCallback, useState } from 'react';
-import type { BimDocument, DesignPlanAsset, DesignProposal } from '../shared/bimSchema';
-import type { FloorplanQaReport, JobStageSnapshot } from '../shared/jobProgress';
+import { useCallback } from 'react';
+import type { BimDocument, DesignProposal } from '../shared/bimSchema';
+import type { JobStageSnapshot } from '../shared/jobProgress';
 import type { AuthUser, ModelSlotId } from '../shared/modelConfig';
 import { analyzeFloorplanBitmap } from '../lib/cvPreAnalyzer';
 import type { RectificationStats } from '../lib/floorplanRectifier';
-import { enrichProposalWithConstructionPlans } from '../lib/constructionSync';
-import type { RenderStyleId } from '../lib/renderPromptBuilder';
 import { useBimStore } from '../store/useBimStore';
 import { useViewportStore } from '../store/useViewportStore';
 import { useWorkflowStore } from '../store/useWorkflowStore';
@@ -31,7 +29,6 @@ export class ApiJobError extends Error {
 
 export interface JobProgressMeta {
   stages?: JobStageSnapshot[];
-  qaHistory?: FloorplanQaReport[];
   degradationNotices?: string[];
 }
 
@@ -39,7 +36,6 @@ interface JobStatusPayload<T> {
   status?: 'running' | 'completed' | 'failed';
   progress?: string;
   stages?: JobStageSnapshot[];
-  qaHistory?: FloorplanQaReport[];
   degradationNotices?: string[];
   result?: T;
   error?: string;
@@ -128,7 +124,6 @@ export async function runAsyncJob<T>(
           if (payload.progress || payload.stages) {
             onProgress?.(payload.progress || '', {
               stages: payload.stages,
-              qaHistory: payload.qaHistory,
               degradationNotices: payload.degradationNotices,
             });
           }
@@ -202,7 +197,6 @@ export async function runAsyncJob<T>(
     if (pollPayload.progress || pollPayload.stages) {
       onProgress?.(pollPayload.progress || '', {
         stages: pollPayload.stages,
-        qaHistory: pollPayload.qaHistory,
         degradationNotices: pollPayload.degradationNotices,
       });
     }
@@ -223,31 +217,13 @@ export async function runAsyncJob<T>(
   throw new Error('AI 深度推理耗时过长，请稍后重试');
 }
 
-export interface GenerateSchemeBDesignPlanParams {
-  proposalId?: string;
-  styleId?: RenderStyleId;
-  moodboardBase64?: string;
-  moodboardMimeType?: string;
-  maxQaRetries?: number;
-  enableVisionQa?: boolean;
-}
-
 export interface UseAiPipelineParams {
   doc: BimDocument;
-  docRef: React.MutableRefObject<BimDocument>;
   authUserRef: React.MutableRefObject<AuthUser | null>;
-  activeProjectId: string | null;
-  designPlanCandidates: DesignPlanAsset[];
-  setDesignPlanCandidates: React.Dispatch<React.SetStateAction<DesignPlanAsset[]>>;
-  canvasDesignPlanId: string | null;
-  setCanvasDesignPlanId: React.Dispatch<React.SetStateAction<string | null>>;
   createCloudProjectFromCurrent: (
     targetDoc: BimDocument,
     explicitName?: string
   ) => Promise<string | null>;
-  ensureActiveProjectId: (targetDoc?: BimDocument) => Promise<string | null>;
-  setStorageUsedBytes: React.Dispatch<React.SetStateAction<number>>;
-  setStorageQuotaBytes: React.Dispatch<React.SetStateAction<number>>;
   setAuthReasonHint: React.Dispatch<React.SetStateAction<string | null>>;
   setAuthModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setModelHighlightSlot: React.Dispatch<React.SetStateAction<ModelSlotId | null>>;
@@ -258,15 +234,8 @@ export interface UseAiPipelineParams {
 
 export function useAiPipeline({
   doc,
-  docRef,
   authUserRef,
-  activeProjectId,
-  setDesignPlanCandidates,
-  setCanvasDesignPlanId,
   createCloudProjectFromCurrent,
-  ensureActiveProjectId,
-  setStorageUsedBytes,
-  setStorageQuotaBytes,
   setAuthReasonHint,
   setAuthModalOpen,
   setModelHighlightSlot,
@@ -283,7 +252,6 @@ export function useAiPipeline({
   const setSelectedEntity = useViewportStore((s) => s.setSelectedEntity);
 
   const cvResult = useWorkflowStore((s) => s.cvResult);
-  const rectifiedOverlayUrl = useWorkflowStore((s) => s.rectifiedOverlayUrl);
   const clientBrief = useWorkflowStore((s) => s.clientBrief);
   const setCvResult = useWorkflowStore((s) => s.setCvResult);
   const setRectifiedOverlayUrl = useWorkflowStore((s) => s.setRectifiedOverlayUrl);
@@ -300,19 +268,9 @@ export function useAiPipeline({
   const setDesignProgress = useWorkflowStore((s) => s.setDesignProgress);
   const setDesignError = useWorkflowStore((s) => s.setDesignError);
   const setStage = useWorkflowStore((s) => s.setStage);
-  const setLeftDrawerTab = useWorkflowStore((s) => s.setLeftDrawerTab);
   const setLeftPanelOpen = useWorkflowStore((s) => s.setLeftPanelOpen);
 
   const setRenderGallery = useRenderStore((s) => s.setRenderGallery);
-  const renderStyleId = useRenderStore((s) => s.renderStyleId);
-
-  const [isGeneratingDesignPlans, setIsGeneratingDesignPlans] = useState(false);
-  const [designPlanProgress, setDesignPlanProgress] = useState<string | null>(null);
-  const [designPlanStages, setDesignPlanStages] = useState<JobStageSnapshot[]>([]);
-  const [designPlanQaHistory, setDesignPlanQaHistory] = useState<FloorplanQaReport[]>([]);
-  const [designPlanStudioOpen, setDesignPlanStudioOpen] = useState(false);
-  const [designPlanStudioInitialId, setDesignPlanStudioInitialId] = useState<string | null>(null);
-  const [jointParsingPlanId, setJointParsingPlanId] = useState<string | null>(null);
 
   const handleAiError = useCallback(
     (err: unknown) => {
@@ -550,451 +508,10 @@ export function useAiPipeline({
     handleAiError,
   ]);
 
-  const getOriginalFloorplanBase64 = useCallback((): { base64: string; mimeType: string } | null => {
-    if (rectifiedOverlayUrl) {
-      const m = /^data:([^;,]+);base64,(.*)$/i.exec(rectifiedOverlayUrl);
-      if (m && m[2]) return { mimeType: m[1], base64: m[2] };
-    }
-    if (cvResult?.base64Payload) {
-      return { base64: cvResult.base64Payload, mimeType: cvResult.mimeType || 'image/jpeg' };
-    }
-    return null;
-  }, [rectifiedOverlayUrl, cvResult]);
-
-  const resolveDesignPlanBase64 = useCallback(
-    async (plan: DesignPlanAsset): Promise<{ base64: string; mimeType: string }> => {
-      if (plan.imageBase64) {
-        return { base64: plan.imageBase64, mimeType: plan.mimeType || 'image/png' };
-      }
-      const dataMatch = /^data:([^;,]+);base64,(.*)$/i.exec(plan.imageDataUrl);
-      if (dataMatch && dataMatch[2]) {
-        return { mimeType: dataMatch[1], base64: dataMatch[2] };
-      }
-      const resp = await fetch(plan.imageDataUrl, { cache: 'no-store' });
-      if (!resp.ok) {
-        throw new Error(`读取已保存彩平图失败（HTTP ${resp.status}）`);
-      }
-      const blob = await resp.blob();
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = String(reader.result || '');
-          const idx = result.indexOf(',');
-          resolve(idx >= 0 ? result.slice(idx + 1) : result);
-        };
-        reader.onerror = () => reject(new Error('读取彩平图数据失败'));
-        reader.readAsDataURL(blob);
-      });
-      return { base64, mimeType: blob.type || plan.mimeType || 'image/png' };
-    },
-    []
-  );
-
-  const openDesignPlanStudio = useCallback((planId?: string) => {
-    setDesignPlanStudioInitialId(planId || null);
-    setDesignPlanStudioOpen(true);
-  }, []);
-
-  /**
-   * Scheme B Mainline: renders a strongly constrained 2D colored floorplan from BimDocument + DesignProposal,
-   * running deterministic pixel verification + 4-redline Vision QA loop.
-   */
-  const handleGenerateDesignPlans = useCallback(
-    async (optionsOrCount?: number | GenerateSchemeBDesignPlanParams) => {
-      const opts: GenerateSchemeBDesignPlanParams =
-        typeof optionsOrCount === 'number'
-          ? { proposalId: doc.design_proposals[0]?.proposal_id }
-          : optionsOrCount || {};
-
-      const orig = getOriginalFloorplanBase64();
-      const hasWalls = doc.base_structure.walls.length >= 3;
-      if (!hasWalls && !orig) {
-        showToast('请先完成户型结构解析，再生成方案 B 强约束 2D 彩平图');
-        return;
-      }
-      if (isGeneratingDesignPlans) return;
-
-      setIsGeneratingDesignPlans(true);
-      setDesignPlanProgress('正在启动方案 B 强约束彩平图管线...');
-      setDesignPlanStages([]);
-      setDesignPlanQaHistory([]);
-
-      try {
-        const res = await runAsyncJob<{
-          designPlans?: Array<{
-            planId: string;
-            planName: string;
-            directionFocus: string;
-            proposalId?: string;
-            styleId?: string;
-            qaScore?: number;
-            qaPassed?: boolean;
-            qaReportSummary?: string;
-            constraintPreviewUrl?: string;
-            degradationApplied?: string[];
-            imageBase64: string;
-            mimeType: string;
-            imageDataUrl: string;
-          }>;
-          generatedProposal?: DesignProposal;
-          qaHistory?: FloorplanQaReport[];
-        }>(
-          '/api/jobs/generate-design-plans',
-          {
-            ...(orig ? { originalImageBase64: orig.base64, originalMimeType: orig.mimeType } : {}),
-            document: doc,
-            proposalId: opts.proposalId || doc.design_proposals[0]?.proposal_id,
-            styleId: opts.styleId || renderStyleId,
-            clientBrief,
-            ...(opts.moodboardBase64
-              ? {
-                  moodboardImageBase64: opts.moodboardBase64,
-                  moodboardMimeType: opts.moodboardMimeType || 'image/jpeg',
-                }
-              : {}),
-            maxQaRetries: opts.maxQaRetries ?? 2,
-            enableVisionQa: opts.enableVisionQa !== false,
-          },
-          (msg, meta) => {
-            if (msg) setDesignPlanProgress(msg);
-            if (meta?.stages) setDesignPlanStages(meta.stages);
-            if (meta?.qaHistory) setDesignPlanQaHistory(meta.qaHistory);
-          }
-        );
-
-        if (res.generatedProposal) {
-          const genProp = res.generatedProposal;
-          commitDoc((prev) => ({
-            ...prev,
-            meta: { ...prev.meta, baseline_locked: true },
-            design_proposals: [genProp, ...prev.design_proposals],
-          }));
-          setActiveProposalId(genProp.proposal_id);
-        }
-
-        const rawPlans = res.designPlans || [];
-        if (rawPlans.length === 0) {
-          throw new Error('未生成有效彩平图，请重试');
-        }
-        if (res.qaHistory) {
-          setDesignPlanQaHistory(res.qaHistory);
-        }
-
-        const batchId = `batch_${Date.now().toString(36)}`;
-        const now = Date.now();
-        let nextAssets: DesignPlanAsset[] = rawPlans.map((p, idx) => ({
-          id: `dplan_${now.toString(36)}_${idx}`,
-          planId: p.planId,
-          planName: p.planName,
-          directionFocus: p.directionFocus,
-          mimeType: p.mimeType || 'image/png',
-          imageBase64: p.imageBase64,
-          imageDataUrl: p.imageDataUrl,
-          proposalId: p.proposalId || opts.proposalId || null,
-          batchId,
-          styleId: p.styleId,
-          qaScore: p.qaScore,
-          qaPassed: p.qaPassed,
-          qaReportSummary: p.qaReportSummary,
-          constraintPreviewUrl: p.constraintPreviewUrl,
-          degradationApplied: p.degradationApplied,
-          createdAt: now + idx,
-          persisted: false,
-        }));
-
-        let savedToCloud = false;
-        if (authUserRef.current) {
-          try {
-            const targetProjectId = await ensureActiveProjectId(docRef.current);
-            if (targetProjectId) {
-              const saveRes = await fetch(
-                `/api/projects/${encodeURIComponent(targetProjectId)}/design-plans`,
-                {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    replaceUnlinkedDrafts: false,
-                    plans: nextAssets.map((a) => ({
-                      planId: a.planId,
-                      planName: a.planName,
-                      directionFocus: a.directionFocus,
-                      imageDataUrl: a.imageDataUrl,
-                      proposalId: a.proposalId,
-                      batchId: a.batchId,
-                      createdAt: a.createdAt,
-                    })),
-                  }),
-                }
-              );
-              if (saveRes.ok) {
-                const saveData = (await saveRes.json()) as {
-                  designPlans?: DesignPlanAsset[];
-                  storageUsedBytes?: number;
-                  storageQuotaBytes?: number;
-                };
-                if (Array.isArray(saveData.designPlans) && saveData.designPlans.length > 0) {
-                  // Re-attach transient QA metadata onto persisted records
-                  nextAssets = saveData.designPlans.map((saved, idx) => {
-                    const localMatch = nextAssets.find(
-                      (na) => na.createdAt === saved.createdAt || na.planName === saved.planName
-                    ) || nextAssets[idx];
-                    return {
-                      ...saved,
-                      ...(localMatch
-                        ? {
-                            styleId: localMatch.styleId,
-                            qaScore: localMatch.qaScore,
-                            qaPassed: localMatch.qaPassed,
-                            qaReportSummary: localMatch.qaReportSummary,
-                            constraintPreviewUrl: localMatch.constraintPreviewUrl,
-                            degradationApplied: localMatch.degradationApplied,
-                          }
-                        : {}),
-                    };
-                  });
-                  savedToCloud = true;
-                }
-                if (typeof saveData.storageUsedBytes === 'number') {
-                  setStorageUsedBytes(saveData.storageUsedBytes);
-                }
-                if (typeof saveData.storageQuotaBytes === 'number') {
-                  setStorageQuotaBytes(saveData.storageQuotaBytes);
-                }
-              }
-            }
-          } catch {
-            // Keep generated assets in session state if cloud persistence fails
-          }
-        }
-
-        if (savedToCloud) {
-          setDesignPlanCandidates(nextAssets);
-        } else {
-          setDesignPlanCandidates((prev) => [...nextAssets, ...prev]);
-        }
-
-        const focusAsset =
-          nextAssets.find((p) => p.batchId === batchId) || nextAssets[0] || null;
-        setDesignPlanStudioInitialId(focusAsset?.id || null);
-        setDesignPlanStudioOpen(true);
-        showToast(
-          focusAsset?.qaReportSummary
-            ? `2D 彩平图已生成（${focusAsset.qaReportSummary}）`
-            : `已生成 ${rawPlans.length} 张 2D 彩平图`
-        );
-      } catch (err) {
-        handleAiError(err);
-        showToast(err instanceof Error ? err.message : '彩平图生成失败');
-      } finally {
-        setIsGeneratingDesignPlans(false);
-        setDesignPlanProgress(null);
-      }
-    },
-    [
-      doc,
-      getOriginalFloorplanBase64,
-      isGeneratingDesignPlans,
-      renderStyleId,
-      clientBrief,
-      commitDoc,
-      setActiveProposalId,
-      authUserRef,
-      docRef,
-      ensureActiveProjectId,
-      setStorageUsedBytes,
-      setStorageQuotaBytes,
-      setDesignPlanCandidates,
-      showToast,
-      handleAiError,
-    ]
-  );
-
-  const handleJointParseDesignPlan = useCallback(
-    async (plan: DesignPlanAsset) => {
-      const orig = getOriginalFloorplanBase64();
-      if (!orig || doc.base_structure.walls.length === 0) {
-        showToast('双图联解析需要先完成原始户型骨架识别');
-        return;
-      }
-      if (jointParsingPlanId) return;
-      setJointParsingPlanId(plan.id);
-      try {
-        const planPayload = await resolveDesignPlanBase64(plan);
-        const res = await runAsyncJob<{ proposal?: DesignProposal }>(
-          '/api/jobs/joint-parse-proposal',
-          {
-            originalImageBase64: orig.base64,
-            originalMimeType: orig.mimeType,
-            designPlanImageBase64: planPayload.base64,
-            designPlanMimeType: planPayload.mimeType,
-            designPlanImageUrl: plan.persisted ? plan.imageDataUrl : undefined,
-            document: doc,
-            proposalId: `prop_joint_${Date.now().toString(36)}`,
-            proposalName: `${plan.planName}（外部导入联解析）`,
-            clientBrief,
-          },
-          (msg) => showToast(msg)
-        );
-        if (!res.proposal) {
-          throw new Error('双图联解析未返回有效 BIM 方案');
-        }
-        const enriched = enrichProposalWithConstructionPlans(
-          doc.meta,
-          doc.base_structure,
-          res.proposal,
-          { preserveManualMep: false }
-        ).proposal;
-
-        commitDoc((prev) => ({
-          ...prev,
-          meta: { ...prev.meta, baseline_locked: true },
-          design_proposals: [enriched, ...prev.design_proposals],
-        }));
-
-        setDesignPlanCandidates((prev) =>
-          prev.map((item) =>
-            item.id === plan.id ? { ...item, proposalId: enriched.proposal_id } : item
-          )
-        );
-        if (activeProjectId && plan.persisted) {
-          void fetch(
-            `/api/projects/${encodeURIComponent(activeProjectId)}/design-plans/${encodeURIComponent(plan.id)}`,
-            {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ proposalId: enriched.proposal_id }),
-            }
-          ).catch(() => {});
-        }
-
-        setActiveProposalId(enriched.proposal_id);
-        setFinalizedProposalId(enriched.proposal_id);
-        setCanvasDesignPlanId(plan.id);
-        setDesignPlanStudioOpen(false);
-        setStage('design');
-        setLeftDrawerTab('audit');
-        setLeftPanelOpen(true);
-        showToast(`「${enriched.proposal_name}」联解析完成，彩平图已锁定并关联至画布底图`);
-      } catch (err) {
-        handleAiError(err);
-        showToast(err instanceof Error ? err.message : '双图联解析失败');
-      } finally {
-        setJointParsingPlanId(null);
-      }
-    },
-    [
-      getOriginalFloorplanBase64,
-      resolveDesignPlanBase64,
-      doc,
-      jointParsingPlanId,
-      clientBrief,
-      commitDoc,
-      activeProjectId,
-      setDesignPlanCandidates,
-      setActiveProposalId,
-      setFinalizedProposalId,
-      setCanvasDesignPlanId,
-      setStage,
-      setLeftDrawerTab,
-      setLeftPanelOpen,
-      showToast,
-      handleAiError,
-    ]
-  );
-
-  /**
-   * Imports an external designer 2D colored floorplan file as a draft asset and optionally runs joint parse.
-   */
-  const handleImportExternalDesignPlan = useCallback(
-    async (file: File) => {
-      try {
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result));
-          reader.onerror = () => reject(new Error('读取外部彩平图文件失败'));
-          reader.readAsDataURL(file);
-        });
-        const match = /^data:([^;,]+);base64,(.*)$/i.exec(dataUrl);
-        if (!match?.[2]) throw new Error('外部彩平图格式无效');
-        const asset: DesignPlanAsset = {
-          id: `ext_${Date.now().toString(36)}`,
-          planId: `ext_${Date.now().toString(36)}`,
-          planName: file.name.replace(/\.[^.]+$/, '') || '外部导入彩平图',
-          directionFocus: '外部设计师彩平图导入（可点击下方按钮反解析为 BIM 方案）',
-          mimeType: match[1].toLowerCase(),
-          imageBase64: match[2],
-          imageDataUrl: dataUrl,
-          proposalId: null,
-          createdAt: Date.now(),
-          persisted: false,
-        };
-        setDesignPlanCandidates((prev) => [asset, ...prev]);
-        setDesignPlanStudioInitialId(asset.id);
-        setDesignPlanStudioOpen(true);
-        showToast('已导入外部彩平图，可点击「反解析为 BIM 方案」或叠放到画布');
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : '导入外部彩平图失败');
-      }
-    },
-    [setDesignPlanCandidates, showToast]
-  );
-
-  const handleDeleteDesignPlan = useCallback(
-    async (plan: DesignPlanAsset) => {
-      if (activeProjectId && plan.persisted) {
-        try {
-          const res = await fetch(
-            `/api/projects/${encodeURIComponent(activeProjectId)}/design-plans/${encodeURIComponent(plan.id)}`,
-            { method: 'DELETE' }
-          );
-          if (res.ok) {
-            const data = (await res.json()) as {
-              storageUsedBytes?: number;
-              storageQuotaBytes?: number;
-            };
-            if (typeof data.storageUsedBytes === 'number') {
-              setStorageUsedBytes(data.storageUsedBytes);
-            }
-            if (typeof data.storageQuotaBytes === 'number') {
-              setStorageQuotaBytes(data.storageQuotaBytes);
-            }
-          }
-        } catch {
-          showToast('删除云端彩平图失败，请稍后重试');
-          return;
-        }
-      }
-      setDesignPlanCandidates((prev) => prev.filter((item) => item.id !== plan.id));
-      setCanvasDesignPlanId((curr) => (curr === plan.id ? null : curr));
-      showToast(`已删除「${plan.planName}」`);
-    },
-    [
-      activeProjectId,
-      setStorageUsedBytes,
-      setStorageQuotaBytes,
-      setDesignPlanCandidates,
-      setCanvasDesignPlanId,
-      showToast,
-    ]
-  );
-
   return {
-    isGeneratingDesignPlans,
-    designPlanProgress,
-    designPlanStages,
-    designPlanQaHistory,
-    designPlanStudioOpen,
-    setDesignPlanStudioOpen,
-    designPlanStudioInitialId,
-    jointParsingPlanId,
     handleAiError,
     handleUploadFile,
     handleRunHybridParse,
     handleGenerateProposals,
-    openDesignPlanStudio,
-    handleGenerateDesignPlans,
-    handleJointParseDesignPlan,
-    handleImportExternalDesignPlan,
-    handleDeleteDesignPlan,
   };
 }

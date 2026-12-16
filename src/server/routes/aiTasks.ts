@@ -2,42 +2,31 @@ import crypto from 'crypto';
 import { Router } from 'express';
 import {
   type BimDocument,
-  type DesignProposal,
 } from '../../shared/bimSchema';
-import { CAD_BLOCK_LIBRARY } from '../../shared/cadBlocks';
 import type {
-  FloorplanQaReport,
   JobStageSnapshot,
 } from '../../shared/jobProgress';
 import type { ModelSlotId } from '../../shared/modelConfig';
-import { computeRoomClearBoxes, enforceAndSolveProposal } from '../../lib/ergonomicSolver';
-import { enrichProposalWithConstructionPlans } from '../../lib/constructionSync';
 import { DEFAULT_DXF_OPTIONS, exportBimToDxf } from '../../lib/dxfExporter';
-import { RENDER_STYLE_PRESETS, type RenderStyleId } from '../../lib/renderPromptBuilder';
 import { type AppDatabase, StorageError, type SaveProjectRenderInput } from '../db';
 import {
   LlmError,
   type ResolvedSlotRuntime,
   formatLlmError,
-  invokeGeminiStructuredJson,
   invokeImageRender,
-  invokeOpenAiStructuredJson,
   resolveSlotRuntimeConfig,
 } from '../llmRouter';
-import { renderConstraintAssetsFromBim } from '../services/constraintAssetRenderer';
 import {
   type CvSidecarClient,
   type SidecarSourceType,
   defaultCvSidecarClient,
 } from '../services/cvSidecarClient';
 import { adaptSidecarOutputToBimDocument } from '../services/cvToBimAdapter';
-import { generateFloorplanWithQaLoop } from '../services/floorplanQaEngine';
 import {
   buildPreviewDataUrl,
   translateTo5ColorSemanticMap,
 } from '../services/semanticFloorplanTranslator';
 import {
-  SINGLE_PROPOSAL_GEMINI_SCHEMA,
   runCotSpatialPlanning,
 } from '../services/spatialPlanner';
 import {
@@ -55,14 +44,11 @@ interface AsyncJob {
   kind:
     | 'parse-floorplan'
     | 'generate-proposals'
-    | 'generate-render'
-    | 'generate-design-plans'
-    | 'joint-parse-proposal';
+    | 'generate-render';
   status: AsyncJobStatus;
   progress: string;
   stages: JobStageSnapshot[];
   degradationNotices?: string[];
-  qaHistory?: FloorplanQaReport[];
   createdAt: number;
   updatedAt: number;
   result?: unknown;
@@ -212,7 +198,6 @@ function serializeJobSnapshot(job: AsyncJob) {
     progress: job.progress,
     stages: job.stages,
     degradationNotices: job.degradationNotices,
-    qaHistory: job.qaHistory,
     elapsedMs: Date.now() - job.createdAt,
     result: job.status === 'completed' ? job.result : undefined,
     error: job.status === 'failed' ? job.error : undefined,
@@ -245,32 +230,6 @@ interface ParseFloorplanPayload {
 
 interface GenerateProposalsPayload {
   document?: BimDocument;
-  clientBrief?: string;
-}
-
-interface GenerateDesignPlansPayload {
-  originalImageBase64?: string;
-  originalMimeType?: string;
-  document?: BimDocument;
-  proposalId?: string;
-  styleId?: RenderStyleId | string;
-  clientBrief?: string;
-  moodboardImageBase64?: string;
-  moodboardMimeType?: string;
-  maxQaRetries?: number;
-  enableVisionQa?: boolean;
-  count?: number;
-}
-
-interface JointParseProposalPayload {
-  originalImageBase64?: string;
-  originalMimeType?: string;
-  designPlanImageBase64?: string;
-  designPlanMimeType?: string;
-  designPlanImageUrl?: string;
-  document?: BimDocument;
-  proposalId?: string;
-  proposalName?: string;
   clientBrief?: string;
 }
 
@@ -567,371 +526,6 @@ export async function runParseFloorplanTask(
       calibrationSummary: rectifiedDoc.meta.calibration?.referenceSummary,
     },
   };
-}
-
-// ---- Module B (Scheme B Mainline): Programmatic Constraint Assets + Prompt Compiler + Dual-Gate QA ----
-
-async function runGenerateDesignPlanImagesTask(
-  body: GenerateDesignPlansPayload,
-  renderRuntime: ResolvedSlotRuntime,
-  opts?: {
-    planningRuntime?: ResolvedSlotRuntime;
-    visionRuntime?: ResolvedSlotRuntime;
-    qaRuntime?: ResolvedSlotRuntime;
-    job?: AsyncJob;
-    appDb?: AppDatabase;
-    userId?: string;
-    onProgress?: (msg: string) => void;
-  }
-) {
-  const { document, proposalId, styleId = 'modern_minimal', clientBrief } = body;
-  const useSchemeB = process.env.ENABLE_SCHEME_B_FLOORPLAN !== 'false';
-
-  const reportProgress = (msg: string) => {
-    opts?.onProgress?.(msg);
-    if (opts?.job) {
-      opts.job.progress = msg;
-      opts.job.updatedAt = Date.now();
-      notifyJobListeners(opts.job);
-    }
-  };
-
-  if (useSchemeB && document?.base_structure && document.base_structure.walls.length >= 3) {
-    // Stage 1: Locate target vectorized proposal, or auto-run 1 CoT proposal
-    let targetProposal: DesignProposal | null =
-      (proposalId
-        ? document.design_proposals.find((p) => p.proposal_id === proposalId)
-        : undefined) ||
-      document.design_proposals[0] ||
-      null;
-    let generatedProposal: DesignProposal | undefined;
-
-    if (!targetProposal) {
-      if (!opts?.planningRuntime) {
-        throw new HttpTaskError(400, '尚未生成矢量平面方案，且未配置规划推理模型，无法生成方案 B 彩平图');
-      }
-      if (opts?.job) {
-        updateJobStage(opts.job, 'spatial_plan', {
-          status: 'running',
-          progressText: '当前尚无矢量布局方案，正在执行 CoT 空间规划先生成结构化布局...',
-        });
-      }
-      const created = await runCotSpatialPlanning({
-        document,
-        clientBrief,
-        runtime: opts.planningRuntime,
-        proposalCount: 1,
-        onProgress: reportProgress,
-      });
-      targetProposal = created[0];
-      generatedProposal = targetProposal;
-      if (opts?.job) {
-        updateJobStage(opts.job, 'spatial_plan', {
-          status: 'completed',
-          detail: `已生成 CoT 矢量方案「${targetProposal.proposal_name}」（${targetProposal.furniture_blocks.length} 件家具）`,
-        });
-      }
-    } else if (opts?.job) {
-      updateJobStage(opts.job, 'spatial_plan', {
-        status: 'completed',
-        detail: `已锁定矢量方案「${targetProposal.proposal_name}」（${targetProposal.furniture_blocks.length} 件家具）`,
-      });
-    }
-
-    // Stage 2: Render aligned structure_base / structure_mask / zoning_guide
-    if (opts?.job) {
-      updateJobStage(opts.job, 'constraint_render', {
-        status: 'running',
-        progressText: '正在从 BIM SSOT 程序化渲染 2K 几何约束图与色块引导图...',
-      });
-    }
-    const assets = await renderConstraintAssetsFromBim({
-      document,
-      proposal: targetProposal,
-      targetLongEdgePx: 2048,
-    });
-    if (opts?.job) {
-      updateJobStage(opts.job, 'constraint_render', {
-        status: 'completed',
-        detail: `已生成对齐约束资产（${assets.widthPx}×${assets.heightPx}px，画幅 ${assets.aspectRatio}）`,
-        previewDataUrl: assets.previewDataUrl,
-        previewLabel: '语义分区引导图 (zoning_guide)',
-      });
-    }
-
-    const mood = normalizeOptionalBase64Image(
-      body.moodboardImageBase64,
-      body.moodboardMimeType,
-      'image/jpeg',
-      '风格参考图'
-    );
-
-    // Stage 3: Render + Dual-Gate QA Loop
-    if (opts?.job) {
-      updateJobStage(opts.job, 'render_and_qa', {
-        status: 'running',
-        progressText: `正在调用「${renderRuntime.model}」渲染 2D 彩平图并执行双保险质检...`,
-      });
-    }
-
-    const qaResult = await generateFloorplanWithQaLoop({
-      document,
-      proposal: targetProposal,
-      assets,
-      styleId,
-      clientBrief,
-      renderRuntime,
-      visionRuntime: opts?.visionRuntime,
-      qaRuntime: opts?.qaRuntime,
-      moodboard: mood.base64 ? { base64: mood.base64, mimeType: mood.mimeType || 'image/jpeg' } : undefined,
-      maxRetries: body.maxQaRetries ?? 2,
-      enableVisionQa: body.enableVisionQa !== false,
-      appDb: opts?.appDb,
-      userId: opts?.userId,
-      onProgress: (msg, report) => {
-        if (opts?.job) {
-          if (report) {
-            opts.job.qaHistory = [...(opts.job.qaHistory || []), report];
-          }
-          updateJobStage(opts.job, 'render_and_qa', {
-            status: 'running',
-            detail: msg,
-            progressText: msg,
-          });
-        } else {
-          reportProgress(msg);
-        }
-      },
-    });
-
-    const styleObj = RENDER_STYLE_PRESETS.find((s) => s.id === styleId) || RENDER_STYLE_PRESETS[0];
-    const best = qaResult.bestReport;
-    const qaSummary = `综合 ${best.finalScore}/100 · 墙体重合 ${Math.round(best.pixelCheck.wallRecall * 100)}% · 尝试 ${qaResult.qaHistory.length} 轮${best.passed ? '（质检通过）' : '（已取最优结果）'}`;
-
-    if (opts?.job) {
-      opts.job.degradationNotices = [
-        ...(opts.job.degradationNotices || []),
-        ...qaResult.degradationApplied,
-      ];
-      updateJobStage(opts.job, 'render_and_qa', {
-        status: 'completed',
-        detail: qaSummary,
-      });
-    }
-
-    const outMime = qaResult.mimeType || 'image/png';
-    return {
-      designPlans: [
-        {
-          planId: targetProposal.proposal_id,
-          planName: `${targetProposal.proposal_name} · ${styleObj.label}`,
-          directionFocus: `方案 B 强几何约束渲染 · ${qaSummary}`,
-          proposalId: targetProposal.proposal_id,
-          styleId: styleObj.id,
-          qaScore: best.finalScore,
-          qaPassed: best.passed,
-          qaReportSummary: qaSummary,
-          constraintPreviewUrl: assets.previewDataUrl,
-          degradationApplied: qaResult.degradationApplied,
-          imageBase64: qaResult.imageBase64,
-          mimeType: outMime,
-          imageDataUrl: `data:${outMime};base64,${qaResult.imageBase64}`,
-        },
-      ],
-      ...(generatedProposal ? { generatedProposal } : {}),
-      qaHistory: qaResult.qaHistory,
-      degradationApplied: qaResult.degradationApplied,
-    };
-  }
-
-  // Fallback legacy flow (only when ENABLE_SCHEME_B_FLOORPLAN=false or no BimDocument walls exist)
-  const { originalImageBase64, originalMimeType } = body;
-  if (!originalImageBase64) {
-    throw new HttpTaskError(400, '缺少原始户型结构数据或底图');
-  }
-  const cleanOrig = normalizeOptionalBase64Image(
-    originalImageBase64,
-    originalMimeType,
-    'image/jpeg',
-    '原始户型底图'
-  );
-  if (!cleanOrig.base64) {
-    throw new HttpTaskError(400, '原始户型底图 Base64 为空');
-  }
-
-  reportProgress('正在以传统兼容模式生成 2D 平面设计彩平图...');
-  const rendered = await invokeImageRender({
-    runtime: renderRuntime,
-    taskKind: 'floorplan_colored',
-    promptText: `Render a strict 90-degree top-down orthographic 2D architectural colored floorplan preserving all walls, windows, doors, and shafts from the reference plan. Client brief: ${clientBrief || 'Modern functional family layout'}. Zero perspective tilt, zero gibberish text.`,
-    images: [{ base64: cleanOrig.base64, mimeType: cleanOrig.mimeType || 'image/jpeg' }],
-    aspectRatio: '4:3',
-    imageSize: '2K',
-    editMode: 'generate',
-  });
-  const outMime = rendered.mimeType || 'image/png';
-  return {
-    designPlans: [
-      {
-        planId: 'plan_legacy',
-        planName: '2D 平面设计彩平图',
-        directionFocus: '兼容模式出图',
-        imageBase64: rendered.imageBase64,
-        mimeType: outMime,
-        imageDataUrl: `data:${outMime};base64,${rendered.imageBase64}`,
-      },
-    ],
-  };
-}
-
-// ---- External Colored Plan Import (Legacy Step C preserved as secondary import path) ----
-
-async function runJointParseProposalTask(
-  body: JointParseProposalPayload,
-  runtime: ResolvedSlotRuntime,
-  onProgress?: (msg: string) => void
-) {
-  const { document, proposalId, proposalName, clientBrief } = body;
-  if (!document?.base_structure) {
-    throw new HttpTaskError(400, '缺少已锁定的原始结构基准数据（base_structure）');
-  }
-
-  const origImg = normalizeOptionalBase64Image(
-    body.originalImageBase64,
-    body.originalMimeType,
-    'image/jpeg',
-    '原始户型底图'
-  );
-  const planImg = normalizeOptionalBase64Image(
-    body.designPlanImageBase64,
-    body.designPlanMimeType,
-    'image/png',
-    '平面设计彩平图'
-  );
-  if (!origImg.base64 || !planImg.base64) {
-    throw new HttpTaskError(400, '双图联解析需要同时提供原始户型图（图1）与 2D 平面设计图（图2）');
-  }
-
-  const availableBlocks = Object.values(CAD_BLOCK_LIBRARY)
-    .map((b) => `${b.block_name} (${b.label}, ${b.defaultWidth}x${b.defaultDepth}mm)`)
-    .join('\n');
-
-  const demolishableWallIds = document.base_structure.walls
-    .filter((w) => !w.is_load_bearing)
-    .map((w) => `${w.id}: [${w.start.join(',')}]->[${w.end.join(',')}]`)
-    .join('\n');
-
-  const loadBearingWallIds = document.base_structure.walls
-    .filter((w) => w.is_load_bearing)
-    .map((w) => w.id)
-    .join(', ');
-
-  const roomClearBoxes = computeRoomClearBoxes(document.base_structure);
-  const roomClearSummary = roomClearBoxes
-    .map(
-      (r) =>
-        `- ${r.room_id} (${r.label}): 室内可用净空 X=[${r.clearMinX}, ${r.clearMaxX}] (净宽 ${r.clearWidthMm}mm), Y=[${r.clearMinY}, ${r.clearMaxY}] (净深 ${r.clearDepthMm}mm)`
-    )
-    .join('\n');
-
-  const promptText = `你是一名资深住宅 BIM 架构师与双图视觉对齐解析专家。
-你将同时看到两张图：
-- **图 1**：已拉平并配准的原始户型结构骨架底图（对应下方已锁定的 base_structure 毫米坐标系）；
-- **图 2**：外部导入或历史生成的 2D 平面设计彩平图。
-
-请将【图 2】中的拆改墙体、新建隔墙、新开门洞与全部家具/洁具/定制柜精确对齐映射回【图 1】的毫米坐标系中，输出 1 套可施工的轻量化 BIM DesignProposal JSON，并评估双图对齐置信度 alignment_confidence（0~1）。
-
-【方案标识】proposal_id="${proposalId || 'prop_joint_1'}", proposal_name="${proposalName || '外部彩平导入方案'}"
-${clientBrief ? `【参考需求】${clientBrief}` : ''}
-
-【各房间已扣除墙厚后的室内净空坐标范围】
-${roomClearSummary || '请严格参照 base_structure.rooms 内部坐标'}
-
-【严格结构红线（严禁违反）】
-1. 承重墙列表（绝对禁止拆除，也禁止在承重墙上开新洞）：${loadBearingWallIds || '无'}
-2. 允许拆除的非承重墙列表：
-${demolishableWallIds || '无'}
-3. 排污立管（sewage_stack）与厨房烟道（flue）不可移位；马桶距排污立管 <= 1500mm。
-4. insert_point 必须是家具的【几何中心点 [cx, cy]】，rotation_deg 仅用 0/90/180/270，家具不得压墙或越界。
-5. furniture_blocks.block_name 必须严格从以下标准图块库中选用：
-${availableBlocks}
-
-【已锁定的原始结构基准 JSON】
-${JSON.stringify({ meta: document.meta, base_structure: document.base_structure })}`;
-
-  onProgress?.(`正在调用「${runtime.model}」执行双图对齐联解析...`);
-
-  const images = [
-    { base64: origImg.base64, mimeType: origImg.mimeType || 'image/jpeg' },
-    { base64: planImg.base64, mimeType: planImg.mimeType || 'image/png' },
-  ];
-
-  const rawText =
-    runtime.protocol === 'gemini'
-      ? await invokeGeminiStructuredJson({
-          runtime,
-          promptText,
-          images,
-          geminiSchema: SINGLE_PROPOSAL_GEMINI_SCHEMA,
-          progressLabel: '正在双图对齐解析 BIM 方案',
-          onProgress,
-        })
-      : await invokeOpenAiStructuredJson({
-          runtime,
-          promptText,
-          images,
-          openaiJsonHint: SINGLE_PROPOSAL_OPENAI_JSON_HINT,
-          progressLabel: '正在双图对齐解析 BIM 方案',
-          onProgress,
-        });
-
-  if (!rawText) {
-    throw new HttpTaskError(502, '双图联解析未返回有效方案数据');
-  }
-
-  onProgress?.('正在执行防碰撞自修复与施工深化同步...');
-  let parsed: { proposal?: DesignProposal } & Partial<DesignProposal>;
-  try {
-    parsed = JSON.parse(rawText) as { proposal?: DesignProposal } & Partial<DesignProposal>;
-  } catch {
-    throw new HttpTaskError(502, '双图联解析返回的 JSON 无法解析，请重试');
-  }
-
-  const rawProposal: DesignProposal | undefined =
-    parsed.proposal || (parsed.furniture_blocks ? (parsed as DesignProposal) : undefined);
-
-  if (!rawProposal) {
-    throw new HttpTaskError(502, '双图联解析返回结构缺少 proposal 对象');
-  }
-
-  const normalizedRawProposal: DesignProposal = {
-    proposal_id: rawProposal.proposal_id || proposalId || 'prop_joint_1',
-    proposal_name: rawProposal.proposal_name || proposalName || '外部彩平导入方案',
-    design_rationale: rawProposal.design_rationale || '由原始结构骨架与外部 2D 平面设计图对齐解析生成',
-    demolished_walls: Array.isArray(rawProposal.demolished_walls) ? rawProposal.demolished_walls : [],
-    new_walls: Array.isArray(rawProposal.new_walls) ? rawProposal.new_walls : [],
-    new_openings: Array.isArray(rawProposal.new_openings) ? rawProposal.new_openings : [],
-    furniture_blocks: Array.isArray(rawProposal.furniture_blocks) ? rawProposal.furniture_blocks : [],
-    alignment_confidence: rawProposal.alignment_confidence,
-  };
-
-  const solved = enforceAndSolveProposal(document.base_structure, normalizedRawProposal);
-  const enriched = enrichProposalWithConstructionPlans(document.meta, document.base_structure, solved, {
-    preserveManualMep: false,
-  }).proposal;
-
-  const finalProposal: DesignProposal = {
-    ...enriched,
-    design_plan_image_url:
-      body.designPlanImageUrl || `data:${planImg.mimeType || 'image/png'};base64,${planImg.base64}`,
-    alignment_confidence:
-      typeof rawProposal.alignment_confidence === 'number' &&
-      Number.isFinite(rawProposal.alignment_confidence)
-        ? Math.max(0, Math.min(1, Number(rawProposal.alignment_confidence.toFixed(2))))
-        : 0.85,
-  };
-
-  return { proposal: finalProposal };
 }
 
 // ---- Multi-Proposal BIM Planning (CoT Spatial Planner) ----
@@ -1324,119 +918,6 @@ export function createAiTasksRouter(appDb: AppDatabase): Router {
       progress: job.progress,
       stages: job.stages,
     });
-  });
-
-  // Module B (Scheme B Mainline): Programmatic Constraint Assets + Prompt Compiler + Dual-Gate QA
-  router.post('/api/jobs/generate-design-plans', requireAuth, (req: AuthedRequest, res) => {
-    const userId = req.authUser!.id;
-    const body = req.body as GenerateDesignPlansPayload;
-    if (!body?.document?.base_structure && !body?.originalImageBase64) {
-      res.status(400).json({ error: '缺少户型 BIM 结构数据或原始底图' });
-      return;
-    }
-
-    let renderRuntime: ResolvedSlotRuntime;
-    let planningRuntime: ResolvedSlotRuntime | undefined;
-    let visionRuntime: ResolvedSlotRuntime | undefined;
-    let qaRuntime: ResolvedSlotRuntime | undefined;
-
-    try {
-      enforceUserConcurrencyLimit(userId);
-      renderRuntime = resolveSlotRuntimeConfig(appDb, userId, 'floorplan_render');
-      try {
-        planningRuntime = resolveSlotRuntimeConfig(appDb, userId, 'planning');
-      } catch {
-        planningRuntime = undefined;
-      }
-      try {
-        visionRuntime = resolveSlotRuntimeConfig(appDb, userId, 'vision');
-      } catch {
-        visionRuntime = undefined;
-      }
-      try {
-        qaRuntime = resolveSlotRuntimeConfig(appDb, userId, 'qa_vision');
-      } catch {
-        qaRuntime = visionRuntime;
-      }
-    } catch (err) {
-      sendErrorResponse(res, err);
-      return;
-    }
-
-    const stages: JobStageSnapshot[] = [
-      { id: 'spatial_plan', label: '1. 锁定 CoT 空间规划布局', status: 'pending' },
-      { id: 'constraint_render', label: '2. 渲染 2K 几何约束与色块引导图', status: 'pending' },
-      { id: 'render_and_qa', label: '3. 2D 彩平渲染与双保险 QA 自动修正', status: 'pending' },
-    ];
-    const job = createAsyncJob(userId, 'generate-design-plans', '正在启动方案 B 强约束彩平图管线...', stages);
-
-    void runGenerateDesignPlanImagesTask(body, renderRuntime, {
-      planningRuntime,
-      visionRuntime,
-      qaRuntime,
-      job,
-      appDb,
-      userId,
-      onProgress: (msg) => {
-        job.progress = msg;
-        job.updatedAt = Date.now();
-        notifyJobListeners(job);
-      },
-    })
-      .then((result) => {
-        job.status = 'completed';
-        job.result = result;
-        job.progress = '2D 强约束彩平图生成与质检完成';
-        job.updatedAt = Date.now();
-        notifyJobListeners(job);
-      })
-      .catch((err) => {
-        attachJobError(job, err);
-      });
-
-    res.status(202).json({
-      jobId: job.id,
-      status: job.status,
-      progress: job.progress,
-      stages: job.stages,
-    });
-  });
-
-  // External Colored Design Plan Import (legacy Step C joint alignment)
-  router.post('/api/jobs/joint-parse-proposal', requireAuth, (req: AuthedRequest, res) => {
-    const userId = req.authUser!.id;
-    const body = req.body as JointParseProposalPayload;
-    if (!body?.document?.base_structure || !body.originalImageBase64 || !body.designPlanImageBase64) {
-      res.status(400).json({ error: '双图联解析需要原始结构数据、原始底图与 2D 平面设计图' });
-      return;
-    }
-
-    let runtime: ResolvedSlotRuntime;
-    try {
-      enforceUserConcurrencyLimit(userId);
-      runtime = resolveSlotRuntimeConfig(appDb, userId, 'vision');
-    } catch (err) {
-      sendErrorResponse(res, err);
-      return;
-    }
-
-    const job = createAsyncJob(userId, 'joint-parse-proposal', '正在执行原图与外部彩平图双图对齐联解析...');
-    void runJointParseProposalTask(body, runtime, (msg) => {
-      job.progress = msg;
-      job.updatedAt = Date.now();
-      notifyJobListeners(job);
-    })
-      .then((result) => {
-        job.status = 'completed';
-        job.result = result;
-        job.updatedAt = Date.now();
-        notifyJobListeners(job);
-      })
-      .catch((err) => {
-        attachJobError(job, err);
-      });
-
-    res.status(202).json({ jobId: job.id, status: job.status, progress: job.progress });
   });
 
   // Multi-proposal CoT BIM planning job

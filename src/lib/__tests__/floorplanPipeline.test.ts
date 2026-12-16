@@ -14,11 +14,8 @@ import {
 import { readOpenAiSseStream } from '../../server/providers/visionAdapter';
 import { HttpTaskError } from '../../server/routes/common';
 import { runParseFloorplanTask } from '../../server/routes/aiTasks';
-import { renderConstraintAssetsFromBim } from '../../server/services/constraintAssetRenderer';
 import type { CvSidecarClient, SidecarVectorizeResponse } from '../../server/services/cvSidecarClient';
 import { adaptSidecarOutputToBimDocument } from '../../server/services/cvToBimAdapter';
-import { compileFloorplanRenderPrompt } from '../../server/services/floorplanPromptCompiler';
-import { runDeterministicStructureCheck } from '../../server/services/floorplanQaEngine';
 
 let passedTests = 0;
 
@@ -422,55 +419,7 @@ async function main() {
     assert.ok(typeof caught.details?.failedSemanticPreviewDataUrl === 'string');
   });
 
-  await test('7. Scheme B constraintAssetRenderer, assetPackager, promptCompiler, and QA Gate 1 remain intact', async () => {
-    const { doc, proposal } = makeSampleDocAndProposal();
-    const assets = await renderConstraintAssetsFromBim({
-      document: doc,
-      proposal,
-      targetLongEdgePx: 1024,
-    });
-    const mBase = await sharp(Buffer.from(assets.structureBaseBase64, 'base64')).metadata();
-    assert.equal(mBase.width, assets.widthPx);
-
-    const sfCaps = resolveImageCapabilities({
-      protocol: 'openai',
-      model: 'Qwen/Qwen-Image-Edit-2509',
-      baseUrl: 'https://api.siliconflow.cn/v1',
-    });
-    const packagedSf = await packageImageGenRequest(
-      {
-        taskKind: 'floorplan_colored',
-        promptText: 'Render 2D plan',
-        images: [
-          { role: 'structure_base', base64: assets.structureBaseBase64, mimeType: 'image/png' },
-          { role: 'zoning_guide', base64: assets.zoningGuideBase64, mimeType: 'image/png' },
-        ],
-        aspectRatio: assets.aspectRatio,
-        targetResolution: '2K',
-      },
-      sfCaps
-    );
-    assert.equal(packagedSf.images.length, 1);
-    assert.ok(packagedSf.degradationApplied.includes('single_ref_composite_guide'));
-
-    const prompt = compileFloorplanRenderPrompt({
-      document: doc,
-      proposal,
-      styleId: 'modern_minimal',
-      capabilities: resolveImageCapabilities({ protocol: 'gemini', model: 'gemini-2.5-flash-image' }),
-      hasMoodboardImage: false,
-    });
-    assert.ok(prompt.includes('Strict 90-degree top-down orthographic 2D architectural floor plan'));
-
-    const alignedCheck = await runDeterministicStructureCheck({
-      structureBaseBase64: assets.structureBaseBase64,
-      structureMaskBase64: assets.structureMaskBase64,
-      generatedBase64: assets.structureBaseBase64,
-    });
-    assert.equal(alignedCheck.passed, true);
-  });
-
-  await test('8. computeFilteredDimensionAxes enforces sum(segments)===total_dim and polygonLabelAnchor stays inside concave rooms', async () => {
+  await test('7. computeFilteredDimensionAxes enforces sum(segments)===total_dim and polygonLabelAnchor stays inside concave rooms', async () => {
     const { computeFilteredDimensionAxes, polygonLabelAnchor } = await import('../../shared/bimSchema');
     // Plan smaller than legacy hardcoded 10800x8200 with dense <300mm wall clutter
     const walls = [

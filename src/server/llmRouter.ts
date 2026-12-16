@@ -106,10 +106,7 @@ export function resolveSlotRuntimeConfig(
   }
 
   const model = slotCfg.model?.trim() || defaultModelForSlot(protocol, effectiveSlot);
-  const isRenderFamily =
-    effectiveSlot === 'render' ||
-    effectiveSlot === 'purifier' ||
-    effectiveSlot === 'floorplan_render';
+  const isRenderFamily = effectiveSlot === 'render' || effectiveSlot === 'purifier';
   const imageEndpointMode = isRenderFamily ? slotCfg.imageEndpointMode || 'auto' : 'auto';
 
   if (!apiKey) {
@@ -335,10 +332,7 @@ export async function testModelConnection(
   runtime: ResolvedSlotRuntime
 ): Promise<TestModelConnectionResult> {
   const startedAt = Date.now();
-  const isImageGenSlot =
-    runtime.slot === 'render' ||
-    runtime.slot === 'purifier' ||
-    runtime.slot === 'floorplan_render';
+  const isImageGenSlot = runtime.slot === 'render' || runtime.slot === 'purifier';
 
   try {
     if (runtime.protocol === 'gemini') {

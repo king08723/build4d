@@ -186,8 +186,6 @@ interface CadCanvasProps {
   onRedo: () => void;
   overlayBitmapUrl: string | null;
   semanticOverlayUrl?: string | null;
-  designPlanUnderlayUrl?: string | null;
-  designPlanUnderlayLabel?: string | null;
   workflowStage?: 'base' | 'design' | 'model3d' | 'boq' | 'render';
   isParsing?: boolean;
   parseProgress?: string | null;
@@ -308,8 +306,6 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
   onRedo,
   overlayBitmapUrl,
   semanticOverlayUrl = null,
-  designPlanUnderlayUrl = null,
-  designPlanUnderlayLabel = null,
   workflowStage = 'base',
   isParsing = false,
   parseProgress = null,
@@ -376,27 +372,18 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
   }, []);
   const [showGrid, setShowGrid] = useState(true);
   const [showOverlay, setShowOverlay] = useState(false);
-  const [overlaySource, setOverlaySource] = useState<'original' | 'semantic' | 'designPlan'>('original');
+  const [overlaySource, setOverlaySource] = useState<'original' | 'semantic'>('original');
   const [overlayOpacity, setOverlayOpacity] = useState(0.35);
   const [inlineWallCalibOpen, setInlineWallCalibOpen] = useState(false);
   const [inlineWallLengthText, setInlineWallLengthText] = useState('');
 
   useEffect(() => {
-    if (designPlanUnderlayUrl) {
-      setOverlaySource('designPlan');
-      setShowOverlay(true);
-    } else if (overlaySource === 'designPlan') {
-      setOverlaySource('original');
-    }
-  }, [designPlanUnderlayUrl, overlaySource]);
-
-  useEffect(() => {
-    if (workflowStage === 'base' && overlayBitmapUrl && !designPlanUnderlayUrl) {
+    if (workflowStage === 'base' && overlayBitmapUrl) {
       setOverlaySource('original');
       setShowOverlay(true);
       setOverlayOpacity(0.35);
     }
-  }, [workflowStage, overlayBitmapUrl, designPlanUnderlayUrl]);
+  }, [workflowStage, overlayBitmapUrl]);
 
   useEffect(() => {
     if (activeTool === 'calibrate_wall' && selectedEntity?.kind === 'wall') {
@@ -411,11 +398,9 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
   }, [activeTool, selectedEntity, document.base_structure.walls]);
 
   const effectiveOverlayUrl =
-    overlaySource === 'designPlan' && designPlanUnderlayUrl
-      ? designPlanUnderlayUrl
-      : overlaySource === 'semantic' && semanticOverlayUrl
-        ? semanticOverlayUrl
-        : overlayBitmapUrl || semanticOverlayUrl || designPlanUnderlayUrl;
+    overlaySource === 'semantic' && semanticOverlayUrl
+      ? semanticOverlayUrl
+      : overlayBitmapUrl || semanticOverlayUrl;
 
   const vKeyStateRef = useRef<{ downAt: number; prevShow: boolean; prevOpacity: number } | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
@@ -2443,7 +2428,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
         {/* Proportional reference bitmap overlay driven by meta.registration + 2x3 affine matrix */}
         {interactive && showOverlay && effectiveOverlayUrl && (() => {
           const reg = document.meta.registration;
-          const m = overlaySource !== 'designPlan' ? reg?.underlayAlignMatrix : undefined;
+          const m = reg?.underlayAlignMatrix;
           if (m && reg && (Math.abs(m[1]) > 1e-6 || Math.abs(m[3]) > 1e-6)) {
             const [a, b, tx, c, d, ty] = m;
             return (
@@ -5104,11 +5089,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
             <button
               type="button"
               onClick={() => setShowOverlay((v) => !v)}
-              title={
-                overlaySource === 'designPlan' && designPlanUnderlayUrl
-                  ? `叠放 2D 彩平图${designPlanUnderlayLabel ? `（${designPlanUnderlayLabel}）` : ''}`
-                  : '叠图核对原图'
-              }
+              title="叠图核对原图"
               className={`h-7 px-2 text-[11px] font-medium rounded-md flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
                 showOverlay
                   ? 'bg-blue-600 text-white'
@@ -5118,10 +5099,10 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
               }`}
             >
               <Eye className="w-3.5 h-3.5" />
-              {overlaySource === 'designPlan' && designPlanUnderlayUrl ? '彩平底图' : '叠核'}
+              叠核
             </button>
           )}
-          {showOverlay && overlayBitmapUrl && semanticOverlayUrl && !designPlanUnderlayUrl && (
+          {showOverlay && overlayBitmapUrl && semanticOverlayUrl && (
             <button
               type="button"
               onClick={() =>
@@ -5135,22 +5116,6 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
               }`}
             >
               {overlaySource === 'semantic' ? '语义图' : '原图'}
-            </button>
-          )}
-          {showOverlay && overlayBitmapUrl && designPlanUnderlayUrl && (
-            <button
-              type="button"
-              onClick={() =>
-                setOverlaySource((s) => (s === 'designPlan' ? 'original' : 'designPlan'))
-              }
-              title="在原始户型图与 2D 彩平图之间切换底图"
-              className={`h-7 px-1.5 text-[10px] font-mono rounded-md whitespace-nowrap cursor-pointer transition-colors ${
-                darkCanvas
-                  ? 'bg-white/10 text-slate-200 hover:bg-white/15'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-              }`}
-            >
-              {overlaySource === 'designPlan' ? '切原图' : '切彩平'}
             </button>
           )}
           {effectiveOverlayUrl && showOverlay && (

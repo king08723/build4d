@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import type { BimDocument } from '../../shared/bimSchema';
-import type { AppDatabase, SaveProjectDesignPlanInput, SaveProjectRenderInput } from '../db';
+import type { AppDatabase, SaveProjectRenderInput } from '../db';
 import {
   type AuthedRequest,
   HttpTaskError,
@@ -127,79 +127,6 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
         req.params.id,
         req.params.renderId,
         kind
-      );
-      res.setHeader('Content-Type', mimeType);
-      res.setHeader('Cache-Control', 'private, max-age=86400');
-      res.sendFile(filePath);
-    } catch (err) {
-      sendErrorResponse(res, err);
-    }
-  });
-
-  // ---- 2D Colored Design Plans ----
-
-  router.post('/api/projects/:id/design-plans', requireAuth, (req: AuthedRequest, res) => {
-    try {
-      const userId = req.authUser!.id;
-      const body = req.body as {
-        plans?: SaveProjectDesignPlanInput[];
-        replaceUnlinkedDrafts?: boolean;
-      };
-      if (!Array.isArray(body?.plans) || body.plans.length === 0) {
-        throw new HttpTaskError(400, '缺少需要保存的 2D 彩平图数组');
-      }
-      const designPlans = appDb.saveProjectDesignPlansBatch(userId, req.params.id, body.plans, {
-        replaceUnlinkedDrafts: body.replaceUnlinkedDrafts !== false,
-      });
-      res.status(201).json({
-        designPlans,
-        storageUsedBytes: appDb.getUserStorageUsageBytes(userId),
-        storageQuotaBytes: appDb.getStorageQuotaBytes(),
-      });
-    } catch (err) {
-      sendErrorResponse(res, err);
-    }
-  });
-
-  router.patch('/api/projects/:id/design-plans/:planId', requireAuth, (req: AuthedRequest, res) => {
-    try {
-      const userId = req.authUser!.id;
-      const body = req.body as { proposalId?: string };
-      if (!body?.proposalId || typeof body.proposalId !== 'string') {
-        throw new HttpTaskError(400, '缺少需要绑定的 BIM 方案 ID（proposalId）');
-      }
-      const designPlan = appDb.linkDesignPlanToProposal(
-        userId,
-        req.params.id,
-        req.params.planId,
-        body.proposalId
-      );
-      res.json({ designPlan });
-    } catch (err) {
-      sendErrorResponse(res, err);
-    }
-  });
-
-  router.delete('/api/projects/:id/design-plans/:planId', requireAuth, (req: AuthedRequest, res) => {
-    try {
-      const userId = req.authUser!.id;
-      appDb.deleteProjectDesignPlan(userId, req.params.id, req.params.planId);
-      res.json({
-        ok: true,
-        storageUsedBytes: appDb.getUserStorageUsageBytes(userId),
-        storageQuotaBytes: appDb.getStorageQuotaBytes(),
-      });
-    } catch (err) {
-      sendErrorResponse(res, err);
-    }
-  });
-
-  router.get('/api/projects/:id/design-plans/:planId/file', requireAuth, (req: AuthedRequest, res) => {
-    try {
-      const { filePath, mimeType } = appDb.getDesignPlanFilePath(
-        req.authUser!.id,
-        req.params.id,
-        req.params.planId
       );
       res.setHeader('Content-Type', mimeType);
       res.setHeader('Cache-Control', 'private, max-age=86400');

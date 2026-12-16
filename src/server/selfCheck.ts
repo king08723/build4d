@@ -457,9 +457,9 @@ function runSelfCheck() {
     const fallbackPurifier = resolveSlotRuntimeConfig(db, userA.id, 'purifier');
     assert.equal(fallbackPurifier.resolvedFromFallback, 'render', 'Disabled purifier must fall back to render');
     assert.equal(fallbackPurifier.model, 'gpt-image-1');
-    const fallbackQa = resolveSlotRuntimeConfig(db, userA.id, 'qa_vision');
-    assert.equal(fallbackQa.resolvedFromFallback, 'vision', 'Disabled qa_vision must fall back to vision');
-    assert.equal(fallbackQa.model, 'gpt-4o');
+    const fallbackFast = resolveSlotRuntimeConfig(db, userA.id, 'vision_fast');
+    assert.equal(fallbackFast.resolvedFromFallback, 'vision', 'Disabled vision_fast must fall back to vision');
+    assert.equal(fallbackFast.model, 'gpt-4o');
 
     db.saveUserModelConfig(userA.id, {
       shared: { protocol: 'openai', baseUrl: 'https://relay.example.com/v1' },
@@ -469,36 +469,26 @@ function runSelfCheck() {
         render: { useShared: true, protocol: 'openai', baseUrl: '', model: 'gpt-image-1', imageEndpointMode: 'images_api' },
       },
       advancedSlots: {
-        floorplan_render: {
-          enabled: true,
-          useShared: true,
-          protocol: 'openai',
-          baseUrl: '',
-          model: 'flux-kontext-pro',
-          capabilityOverrides: { supportsMultiRef: false, maxResolution: '2K' },
-        },
         purifier: {
           enabled: true,
           useShared: true,
           protocol: 'openai',
           baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
           model: 'doubao-seedream-5-0-260128',
+          capabilityOverrides: { supportsMultiRef: false, maxResolution: '2K' },
         },
       },
     });
-    const activeFpRender = resolveSlotRuntimeConfig(db, userA.id, 'floorplan_render');
-    assert.equal(activeFpRender.resolvedFromFallback, undefined);
-    assert.equal(activeFpRender.model, 'flux-kontext-pro');
-    assert.equal(activeFpRender.capabilityOverrides?.supportsMultiRef, false);
     const activePurifier = resolveSlotRuntimeConfig(db, userA.id, 'purifier');
     assert.equal(activePurifier.resolvedFromFallback, undefined);
     assert.equal(activePurifier.model, 'doubao-seedream-5-0-260128');
+    assert.equal(activePurifier.capabilityOverrides?.supportsMultiRef, false);
 
     // 15. AI Pipeline observability metrics persistence
     const metricId = db.recordPipelineMetric(userA.id, {
-      jobKind: 'generate-design-plans',
+      jobKind: 'parse-floorplan',
       sourceType: 'marketing_color',
-      model: 'flux-kontext-pro',
+      model: 'doubao-seedream-5-0-260128',
       purifierApplied: true,
       wallRecall: 0.89,
       outlineDrift: 0.04,

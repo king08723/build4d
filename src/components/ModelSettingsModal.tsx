@@ -134,8 +134,6 @@ function buildDraftFromPublic(cfg: PublicUserModelConfig): {
     },
     advancedSlots: {
       purifier: mkAdv('purifier', 'render'),
-      floorplan_render: mkAdv('floorplan_render', 'render'),
-      qa_vision: mkAdv('qa_vision', 'vision'),
       vision_fast: mkAdv('vision_fast', 'vision'),
     },
   };
@@ -310,8 +308,6 @@ export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({
     setAdvancedOpen(
       Boolean(
         highlightSlot === 'purifier' ||
-          highlightSlot === 'floorplan_render' ||
-          highlightSlot === 'qa_vision' ||
           ADVANCED_SLOT_META.some((m) => next.advancedSlots[m.id]?.enabled)
       )
     );
@@ -395,20 +391,6 @@ export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({
         protocol: preset.protocol,
         baseUrl: preset.baseUrl,
         model: preset.models.render,
-      },
-      floorplan_render: {
-        ...prev.floorplan_render,
-        useShared: true,
-        protocol: preset.protocol,
-        baseUrl: preset.baseUrl,
-        model: preset.models.render,
-      },
-      qa_vision: {
-        ...prev.qa_vision,
-        useShared: true,
-        protocol: preset.protocol,
-        baseUrl: preset.baseUrl,
-        model: preset.models.vision,
       },
       ...(preset.fastVisionModel
         ? {
@@ -510,7 +492,7 @@ export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({
           ...(apiKeyToSend ? { apiKey: apiKeyToSend } : {}),
           useSavedKey,
           useSavedSharedKey,
-          ...(slotId === 'render' || slotId === 'purifier' || slotId === 'floorplan_render'
+          ...(slotId === 'render' || slotId === 'purifier'
             ? { imageEndpointMode: s.imageEndpointMode }
             : {}),
         }),
@@ -596,32 +578,6 @@ export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({
               ? { apiKey: advancedSlots.purifier.apiKeyInput.trim() }
               : {}),
             ...(advancedSlots.purifier.clearApiKey ? { clearApiKey: true } : {}),
-          },
-          floorplan_render: {
-            enabled: advancedSlots.floorplan_render.enabled,
-            useShared: advancedSlots.floorplan_render.useShared,
-            protocol: advancedSlots.floorplan_render.protocol,
-            baseUrl: advancedSlots.floorplan_render.baseUrl.trim(),
-            model: advancedSlots.floorplan_render.model.trim(),
-            imageEndpointMode: advancedSlots.floorplan_render.imageEndpointMode,
-            ...(advancedSlots.floorplan_render.capabilityOverrides
-              ? { capabilityOverrides: advancedSlots.floorplan_render.capabilityOverrides }
-              : {}),
-            ...(advancedSlots.floorplan_render.apiKeyInput.trim()
-              ? { apiKey: advancedSlots.floorplan_render.apiKeyInput.trim() }
-              : {}),
-            ...(advancedSlots.floorplan_render.clearApiKey ? { clearApiKey: true } : {}),
-          },
-          qa_vision: {
-            enabled: advancedSlots.qa_vision.enabled,
-            useShared: advancedSlots.qa_vision.useShared,
-            protocol: advancedSlots.qa_vision.protocol,
-            baseUrl: advancedSlots.qa_vision.baseUrl.trim(),
-            model: advancedSlots.qa_vision.model.trim(),
-            ...(advancedSlots.qa_vision.apiKeyInput.trim()
-              ? { apiKey: advancedSlots.qa_vision.apiKeyInput.trim() }
-              : {}),
-            ...(advancedSlots.qa_vision.clearApiKey ? { clearApiKey: true } : {}),
           },
           vision_fast: {
             enabled: advancedSlots.vision_fast.enabled,

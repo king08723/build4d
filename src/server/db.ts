@@ -350,8 +350,6 @@ function buildDefaultStoredConfig(): StoredUserModelConfig {
     },
     advancedSlots: {
       purifier: mkAdv('purifier'),
-      floorplan_render: mkAdv('floorplan_render'),
-      qa_vision: mkAdv('qa_vision'),
       vision_fast: mkAdv('vision_fast'),
     },
   };
@@ -761,8 +759,6 @@ export class AppDatabase {
         },
         advancedSlots: {
           purifier: mergeAdvSlot('purifier'),
-          floorplan_render: mergeAdvSlot('floorplan_render'),
-          qa_vision: mergeAdvSlot('qa_vision'),
           vision_fast: mergeAdvSlot('vision_fast'),
         },
       };
@@ -833,8 +829,6 @@ export class AppDatabase {
       },
       advancedSlots: {
         purifier: decAdv('purifier'),
-        floorplan_render: decAdv('floorplan_render'),
-        qa_vision: decAdv('qa_vision'),
         vision_fast: decAdv('vision_fast'),
       },
     };
@@ -849,8 +843,6 @@ export class AppDatabase {
       Boolean(dec.slots.planning.apiKey) ||
       Boolean(dec.slots.render.apiKey) ||
       Boolean(dec.advancedSlots?.purifier.apiKey) ||
-      Boolean(dec.advancedSlots?.floorplan_render.apiKey) ||
-      Boolean(dec.advancedSlots?.qa_vision.apiKey) ||
       Boolean(dec.advancedSlots?.vision_fast.apiKey);
 
     const toPublicAdv = (slot: AdvancedModelSlotId): PublicAdvancedSlotConfig => {
@@ -909,8 +901,6 @@ export class AppDatabase {
       },
       advancedSlots: {
         purifier: toPublicAdv('purifier'),
-        floorplan_render: toPublicAdv('floorplan_render'),
-        qa_vision: toPublicAdv('qa_vision'),
         vision_fast: toPublicAdv('vision_fast'),
       },
       hasAnyConfiguredKey,
@@ -953,8 +943,6 @@ export class AppDatabase {
       },
       advancedSlots: {
         purifier: this.mergeUpdatedAdvancedSlot('purifier', prevAdv.purifier, payload.advancedSlots?.purifier, nextSharedProtocol, resolveEncryptedKey),
-        floorplan_render: this.mergeUpdatedAdvancedSlot('floorplan_render', prevAdv.floorplan_render, payload.advancedSlots?.floorplan_render, nextSharedProtocol, resolveEncryptedKey),
-        qa_vision: this.mergeUpdatedAdvancedSlot('qa_vision', prevAdv.qa_vision, payload.advancedSlots?.qa_vision, nextSharedProtocol, resolveEncryptedKey),
         vision_fast: this.mergeUpdatedAdvancedSlot('vision_fast', prevAdv.vision_fast, payload.advancedSlots?.vision_fast, nextSharedProtocol, resolveEncryptedKey),
       },
     };

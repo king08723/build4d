@@ -12,33 +12,3 @@ export interface JobStageSnapshot {
   previewDataUrl?: string;
   previewLabel?: string;
 }
-
-export interface FloorplanQaRedlineResult {
-  passed: boolean;
-  issues: string[];
-}
-
-export interface FloorplanQaReport {
-  attemptIndex: number;
-  pixelCheck: {
-    wallRecall: number;
-    outlineDrift: number;
-    tiltSymmetryScore: number;
-    passed: boolean;
-    reason?: string;
-  };
-  visionQa?: {
-    overallScore: number;
-    redlines: {
-      structuralIntegrity: FloorplanQaRedlineResult;
-      orthographic2d: FloorplanQaRedlineResult;
-      ergonomicCommonSense: FloorplanQaRedlineResult;
-      visualCleanliness: FloorplanQaRedlineResult;
-    };
-    correctionDirectivesEn: string[];
-  };
-  finalScore: number;
-  passed: boolean;
-  degradationApplied?: string[];
-  durationMs: number;
-}

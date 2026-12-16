@@ -143,7 +143,7 @@ export function createAuthRouter(appDb: AppDatabase): Router {
     try {
       const body = req.body as TestModelConnectionPayload;
       const slot = body?.slot;
-      const validSlots = new Set(['vision', 'planning', 'render', 'purifier', 'floorplan_render', 'qa_vision', 'vision_fast']);
+      const validSlots = new Set(['vision', 'planning', 'render', 'purifier', 'vision_fast']);
       if (!slot || !validSlots.has(slot)) {
         throw new HttpTaskError(400, '无效的模型槽位标识');
       }

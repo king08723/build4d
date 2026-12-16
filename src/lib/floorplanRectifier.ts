@@ -11,13 +11,28 @@ import {
   type Wall,
   polygonAreaM2,
 } from '../shared/bimSchema';
+import { type BaseRoomSeed, reconstructBaseRoomsFromWalls } from './roomTopology';
 
 export interface FloorplanRegistrationInput {
   imageWidthPx: number;
   imageHeightPx: number;
-  sourceType?: 'cad' | 'photo' | 'sketch';
+  sourceType?: 'cad' | 'marketing_color' | 'photo' | 'sketch';
   autoRectified?: boolean;
+  purifierApplied?: boolean;
   boundingBoxNorm?: { minX: number; minY: number; maxX: number; maxY: number };
+  /** Refined 0..1 bounds of the actual floorplan walls (excluding title blocks/legends) */
+  planContentBoundsNorm?: { minX: number; minY: number; maxX: number; maxY: number };
+  /** High-confidence pixel-detected wall axes in 0..1000 coordinate frame */
+  wallVerticalAxes1000?: number[];
+  wallHorizontalAxes1000?: number[];
+  /** Rigid 1:1 affine registration derived directly from 0..1000 normalized frame (prevents drift) */
+  exactAffineRegistration?: {
+    scaleMmPerPx: number;
+    offsetXMm: number;
+    offsetYMm: number;
+  };
+  /** Skip global 1D axis snapping when walls are already pixel-locked */
+  skipGlobalAxisSnap?: boolean;
 }
 
 const STANDARD_WALL_THICKNESS_MM = [100, 120, 180, 200, 240];
@@ -51,8 +66,8 @@ function orthogonalizeSegment(start: Point2D, end: Point2D): [Point2D, Point2D] 
   const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
   const absAngle = Math.abs(angleDeg);
 
-  // Snap to horizontal (0° or 180°) within 14°
-  if (absAngle <= 14 || absAngle >= 166) {
+  // Snap to horizontal (0° or 180°) within 8° (tightened to avoid distorting real oblique walls)
+  if (absAngle <= 8 || absAngle >= 172) {
     const midY = Math.round((start[1] + end[1]) / 2 / 10) * 10;
     return [
       [Math.round(start[0] / 10) * 10, midY],
@@ -60,8 +75,8 @@ function orthogonalizeSegment(start: Point2D, end: Point2D): [Point2D, Point2D] 
     ];
   }
 
-  // Snap to vertical (90°) within 14°
-  if (Math.abs(absAngle - 90) <= 14) {
+  // Snap to vertical (90°) within 8°
+  if (Math.abs(absAngle - 90) <= 8) {
     const midX = Math.round((start[0] + end[0]) / 2 / 10) * 10;
     return [
       [midX, Math.round(start[1] / 10) * 10],
@@ -69,9 +84,9 @@ function orthogonalizeSegment(start: Point2D, end: Point2D): [Point2D, Point2D] 
     ];
   }
 
-  // Snap to 45° diagonal if close
+  // Snap to 45° diagonal if close (within 6°); otherwise preserve true oblique angle
   const nearest45 = Math.round(angleDeg / 45) * 45;
-  if (Math.abs(angleDeg - nearest45) <= 10) {
+  if (Math.abs(angleDeg - nearest45) <= 6) {
     const rad = (nearest45 * Math.PI) / 180;
     return [
       [Math.round(start[0] / 10) * 10, Math.round(start[1] / 10) * 10],
@@ -123,6 +138,149 @@ function stitchEndpoints(walls: Wall[], snapToleranceMm = 160): Wall[] {
     start: snappedClusters[refs[i].sIdx],
     end: snappedClusters[refs[i].eIdx],
   }));
+}
+
+/**
+ * Snaps T-junction endpoints onto perpendicular host wall centerlines so room corners
+ * and partition intersections close cleanly without micro-gaps or overshoots.
+ */
+export function splitTJunctions(walls: Wall[], snapToleranceMm = 140): Wall[] {
+  const result = walls.map((w) => ({
+    ...w,
+    start: [w.start[0], w.start[1]] as Point2D,
+    end: [w.end[0], w.end[1]] as Point2D,
+  }));
+
+  const isNearEndpoint = (pt: Point2D, host: Wall): boolean =>
+    Math.hypot(pt[0] - host.start[0], pt[1] - host.start[1]) <= snapToleranceMm ||
+    Math.hypot(pt[0] - host.end[0], pt[1] - host.end[1]) <= snapToleranceMm;
+
+  const snapPointToHost = (pt: Point2D, host: Wall): Point2D | null => {
+    const dx = host.end[0] - host.start[0];
+    const dy = host.end[1] - host.start[1];
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 100) return null;
+    if (isNearEndpoint(pt, host)) return null;
+
+    const t = ((pt[0] - host.start[0]) * dx + (pt[1] - host.start[1]) * dy) / lenSq;
+    if (t <= 0.02 || t >= 0.98) return null;
+    const projX = host.start[0] + t * dx;
+    const projY = host.start[1] + t * dy;
+    const dist = Math.hypot(pt[0] - projX, pt[1] - projY);
+    if (dist > snapToleranceMm) return null;
+
+    return [Math.round(projX / 10) * 10, Math.round(projY / 10) * 10];
+  };
+
+  for (let i = 0; i < result.length; i++) {
+    const w = result[i];
+    for (let j = 0; j < result.length; j++) {
+      if (i === j) continue;
+      const host = result[j];
+      const sSnap = snapPointToHost(w.start, host);
+      if (sSnap) w.start = sSnap;
+      const eSnap = snapPointToHost(w.end, host);
+      if (eSnap) w.end = eSnap;
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Merges overlapping or contiguous collinear wall segments that share structural properties
+ * (`is_load_bearing`) into unified segments, returning merged walls and an ID remap.
+ */
+export function mergeCollinearWalls(
+  walls: Wall[],
+  axisTolMm = 60,
+  gapTolMm = 120
+): { walls: Wall[]; idRemap: Record<string, string> } {
+  const idRemap: Record<string, string> = {};
+  const kept: Wall[] = [];
+  const used = new Set<number>();
+
+  const isHoriz = (w: Wall) => Math.abs(w.end[1] - w.start[1]) <= 20;
+  const isVert = (w: Wall) => Math.abs(w.end[0] - w.start[0]) <= 20;
+
+  for (let i = 0; i < walls.length; i++) {
+    if (used.has(i)) continue;
+    let cur = { ...walls[i], start: [...walls[i].start] as Point2D, end: [...walls[i].end] as Point2D };
+    idRemap[cur.id] = cur.id;
+    used.add(i);
+
+    const h = isHoriz(cur);
+    const v = isVert(cur);
+    if (!h && !v) {
+      kept.push(cur);
+      continue;
+    }
+
+    let mergedAny = true;
+    while (mergedAny) {
+      mergedAny = false;
+      for (let j = 0; j < walls.length; j++) {
+        if (used.has(j)) continue;
+        const cand = walls[j];
+        if (cand.is_load_bearing !== cur.is_load_bearing) continue;
+
+        if (h && isHoriz(cand)) {
+          const curY = (cur.start[1] + cur.end[1]) / 2;
+          const candY = (cand.start[1] + cand.end[1]) / 2;
+          if (Math.abs(curY - candY) > axisTolMm) continue;
+
+          const curMin = Math.min(cur.start[0], cur.end[0]);
+          const curMax = Math.max(cur.start[0], cur.end[0]);
+          const candMin = Math.min(cand.start[0], cand.end[0]);
+          const candMax = Math.max(cand.start[0], cand.end[0]);
+          if (Math.max(curMin, candMin) <= Math.min(curMax, candMax) + gapTolMm) {
+            const newMin = Math.min(curMin, candMin);
+            const newMax = Math.max(curMax, candMax);
+            const ySnap = Math.round(((curY + candY) / 2) / 10) * 10;
+            cur = {
+              ...cur,
+              start: [newMin, ySnap],
+              end: [newMax, ySnap],
+              thickness: Math.max(cur.thickness, cand.thickness),
+            };
+            idRemap[cand.id] = cur.id;
+            used.add(j);
+            mergedAny = true;
+          }
+        } else if (v && isVert(cand)) {
+          const curX = (cur.start[0] + cur.end[0]) / 2;
+          const candX = (cand.start[0] + cand.end[0]) / 2;
+          if (Math.abs(curX - candX) > axisTolMm) continue;
+
+          const curMin = Math.min(cur.start[1], cur.end[1]);
+          const curMax = Math.max(cur.start[1], cur.end[1]);
+          const candMin = Math.min(cand.start[1], cand.end[1]);
+          const candMax = Math.max(cand.start[1], cand.end[1]);
+          if (Math.max(curMin, candMin) <= Math.min(curMax, candMax) + gapTolMm) {
+            const newMin = Math.min(curMin, candMin);
+            const newMax = Math.max(curMax, candMax);
+            const xSnap = Math.round(((curX + candX) / 2) / 10) * 10;
+            cur = {
+              ...cur,
+              start: [xSnap, newMin],
+              end: [xSnap, newMax],
+              thickness: Math.max(cur.thickness, cand.thickness),
+            };
+            idRemap[cand.id] = cur.id;
+            used.add(j);
+            mergedAny = true;
+          }
+        }
+      }
+    }
+
+    // Filter out degenerate < 100mm wall stubs
+    if (Math.hypot(cur.end[0] - cur.start[0], cur.end[1] - cur.start[1]) >= 100) {
+      kept.push(cur);
+    }
+  }
+
+  return { walls: kept, idRemap };
 }
 
 /**
@@ -189,10 +347,31 @@ function isValidPoint(pt: unknown): pt is Point2D {
   );
 }
 
+/**
+ * Light post-stitch orthogonal re-alignment: prevents endpoint clustering from tilting
+ * previously horizontal/vertical walls by small amounts.
+ */
+function reAlignOrthogonalWalls(walls: Wall[], maxDriftMm = 60): Wall[] {
+  return walls.map((w) => {
+    const dx = Math.abs(w.end[0] - w.start[0]);
+    const dy = Math.abs(w.end[1] - w.start[1]);
+    if (dx > maxDriftMm && dy > 0 && dy <= maxDriftMm && dy / dx < 0.08) {
+      const midY = Math.round(((w.start[1] + w.end[1]) / 2) / 10) * 10;
+      return { ...w, start: [w.start[0], midY], end: [w.end[0], midY] };
+    }
+    if (dy > maxDriftMm && dx > 0 && dx <= maxDriftMm && dx / dy < 0.08) {
+      const midX = Math.round(((w.start[0] + w.end[0]) / 2) / 10) * 10;
+      return { ...w, start: [midX, w.start[1]], end: [midX, w.end[1]] };
+    }
+    return w;
+  });
+}
+
 export function rectifyBimDocument(
   rawDoc: BimDocument,
   targetTotalWidthMm?: number,
-  registrationInput?: FloorplanRegistrationInput
+  registrationInput?: FloorplanRegistrationInput,
+  roomAnchorsMm?: Map<string, Point2D>
 ): { doc: BimDocument; stats: RectificationStats } {
   const walls = (rawDoc.base_structure.walls || []).filter(
     (w) => w && isValidPoint(w.start) && isValidPoint(w.end)
@@ -255,14 +434,28 @@ export function rectifyBimDocument(
   });
 
   const beforeStitch = JSON.stringify(rectifiedWalls.map((w) => [w.start, w.end]));
-  rectifiedWalls = stitchEndpoints(rectifiedWalls, 160);
+  rectifiedWalls = stitchEndpoints(rectifiedWalls, 120);
+  rectifiedWalls = splitTJunctions(rectifiedWalls, 120);
+  rectifiedWalls = reAlignOrthogonalWalls(rectifiedWalls, 60);
+  const mergedResult = mergeCollinearWalls(rectifiedWalls, 50, 60);
+  rectifiedWalls = mergedResult.walls;
   const afterStitch = JSON.stringify(rectifiedWalls.map((w) => [w.start, w.end]));
   const stitchedCorners = beforeStitch === afterStitch ? 0 : Math.max(1, Math.round(rectifiedWalls.length * 0.4));
 
-  const wallIds = new Set(rectifiedWalls.map((w) => w.id));
+  const wallById = new Map(rectifiedWalls.map((w) => [w.id, w]));
   const openings = (rawDoc.base_structure.openings || [])
-    .filter((o) => o && wallIds.has(o.wall_id))
+    .map((o) => {
+      if (!o) return null;
+      const mappedWallId = mergedResult.idRemap[o.wall_id] || o.wall_id;
+      return wallById.has(mappedWallId) ? { ...o, wall_id: mappedWallId } : null;
+    })
+    .filter((o): o is NonNullable<typeof o> => Boolean(o))
     .map((o, idx) => {
+      const hostWall = wallById.get(o.wall_id)!;
+      const hostLenMm = Math.max(
+        400,
+        Math.hypot(hostWall.end[0] - hostWall.start[0], hostWall.end[1] - hostWall.start[1])
+      );
       const isWin = o.type === 'window';
       const isBay = o.type === 'bay_window';
       const isDoor = o.type === 'door' || o.type === 'entry_door';
@@ -281,11 +474,20 @@ export function rectifyBimDocument(
       const resolvedSource: DataProvenance =
         o.source || (hasRawHeight && hasRawSill ? 'extracted' : 'estimated');
 
+      let offsetMm = Math.max(0, Math.round(((Number(o.offset_from_start) || 0) * scale) / 10) * 10);
+      let widthMm = Math.max(500, Math.round(((Number(o.width) || 900) * scale) / 10) * 10);
+      if (offsetMm > hostLenMm - 400) {
+        offsetMm = Math.max(0, Math.round((hostLenMm - widthMm) / 2 / 10) * 10);
+      }
+      if (offsetMm + widthMm > hostLenMm) {
+        widthMm = Math.max(400, Math.round((hostLenMm - offsetMm) / 10) * 10);
+      }
+
       return {
         ...o,
         id: o.id || `op_${String(idx + 1).padStart(2, '0')}`,
-        offset_from_start: Math.max(0, Math.round(((Number(o.offset_from_start) || 0) * scale) / 10) * 10),
-        width: Math.max(600, Math.round(((Number(o.width) || 900) * scale) / 10) * 10),
+        offset_from_start: offsetMm,
+        width: widthMm,
         height: hasRawHeight ? Math.round(Number(o.height)) : defaultHeight,
         sill_height_ld: hasRawSill ? Math.max(0, Math.round(rawSillNum)) : defaultSill,
         trim_width_mm:
@@ -331,46 +533,66 @@ export function rectifyBimDocument(
       source: m.source || ('extracted' as DataProvenance),
     }));
 
+  const rawRoomSeeds: BaseRoomSeed[] = (rawDoc.base_structure.rooms || [])
+    .filter((r): r is NonNullable<typeof r> => Boolean(r))
+    .map((r, idx) => {
+      const id = r.id || `r_${String(idx + 1).padStart(2, '0')}`;
+      const label = r.original_label || `空间${idx + 1}`;
+      const rawElev = Number(r.elevation_mm);
+      const hasExplicitNonZero = Number.isFinite(rawElev) && rawElev !== 0;
+      const isBalcony = /阳|露台/.test(label);
+      const isBathroom = /卫|浴|厕/.test(label);
+
+      let elevationMm = 0;
+      let elevationSource: DataProvenance = r.elevation_source || 'estimated';
+      if (hasExplicitNonZero) {
+        elevationMm = Math.round(rawElev);
+        elevationSource = r.elevation_source || 'extracted';
+      } else if (r.elevation_source === 'verified' || r.elevation_source === 'extracted') {
+        elevationMm = Number.isFinite(rawElev) ? Math.round(rawElev) : 0;
+        elevationSource = r.elevation_source;
+      } else if (isBalcony) {
+        elevationMm = -30;
+        elevationSource = 'estimated';
+      } else if (isBathroom) {
+        elevationMm = -20;
+        elevationSource = 'estimated';
+      } else {
+        elevationMm = 0;
+        elevationSource = 'estimated';
+      }
+
+      const rawAnchor = roomAnchorsMm?.get(r.id);
+      const poly = Array.isArray(r.polygon) ? r.polygon.filter(isValidPoint).map(transformPt) : [];
+      return {
+        id,
+        original_label: label,
+        anchor: rawAnchor ? transformPt(rawAnchor) : undefined,
+        polygon: poly,
+        elevation_mm: elevationMm,
+        elevation_source: elevationSource,
+        adjacent_room_ids: r.adjacent_room_ids || [],
+        ...(r.finish_offset ? { finish_offset: { ...r.finish_offset } } : {}),
+      };
+    });
+
+  // Wall-driven topological room polygon reconstruction (ensures rooms snap 100% to closed walls,
+  // eliminates box-simplification & overlaps, and merges open-plan rooms without solid partitions).
+  const topoRebuild = reconstructBaseRoomsFromWalls(rectifiedWalls, rawRoomSeeds);
+  const fallbackRooms: Room[] = rawRoomSeeds
+    .filter((s) => s.polygon && s.polygon.length >= 3)
+    .map((s) => ({
+      id: s.id,
+      original_label: s.original_label,
+      polygon: s.polygon!,
+      elevation_mm: s.elevation_mm ?? 0,
+      elevation_source: s.elevation_source,
+      adjacent_room_ids: s.adjacent_room_ids || [],
+      ...(s.finish_offset ? { finish_offset: s.finish_offset } : {}),
+    }));
+
   const rooms = computeAdjacency(
-    (rawDoc.base_structure.rooms || [])
-      .filter((r) => r && Array.isArray(r.polygon))
-      .map((r, idx) => {
-        const label = r.original_label || `空间${idx + 1}`;
-        const rawElev = Number(r.elevation_mm);
-        const hasExplicitNonZero = Number.isFinite(rawElev) && rawElev !== 0;
-        const isBalcony = /阳|露台/.test(label);
-        const isBathroom = /卫|浴|厕/.test(label);
-
-        let elevationMm = 0;
-        let elevationSource: DataProvenance = r.elevation_source || 'estimated';
-        if (hasExplicitNonZero) {
-          elevationMm = Math.round(rawElev);
-          elevationSource = r.elevation_source || 'extracted';
-        } else if (r.elevation_source === 'verified' || r.elevation_source === 'extracted') {
-          elevationMm = Number.isFinite(rawElev) ? Math.round(rawElev) : 0;
-          elevationSource = r.elevation_source;
-        } else if (isBalcony) {
-          elevationMm = -30;
-          elevationSource = 'estimated';
-        } else if (isBathroom) {
-          elevationMm = -20;
-          elevationSource = 'estimated';
-        } else {
-          elevationMm = 0;
-          elevationSource = 'estimated';
-        }
-
-        return {
-          ...r,
-          id: r.id || `r_${String(idx + 1).padStart(2, '0')}`,
-          original_label: label,
-          polygon: r.polygon.filter(isValidPoint).map(transformPt),
-          elevation_mm: elevationMm,
-          elevation_source: elevationSource,
-          adjacent_room_ids: r.adjacent_room_ids || [],
-        };
-      })
-      .filter((r) => r.polygon.length >= 3)
+    topoRebuild.reconstructed ? topoRebuild.rooms : fallbackRooms
   );
 
   const computedArea = rooms.reduce((sum, r) => sum + polygonAreaM2(r.polygon), 0);
@@ -386,25 +608,49 @@ export function rectifyBimDocument(
   let registration: FloorplanRegistration | undefined = rawDoc.meta?.registration;
   let computedScaleMmPerPx = Number(rawDoc.meta?.scale_mm_per_px);
 
-  if (registrationInput && registrationInput.imageWidthPx > 0 && registrationInput.imageHeightPx > 0 && rectMaxX > 500) {
-    const { imageWidthPx, imageHeightPx, boundingBoxNorm } = registrationInput;
+  if (registrationInput?.exactAffineRegistration && registrationInput.imageWidthPx > 0 && registrationInput.imageHeightPx > 0) {
+    const exact = registrationInput.exactAffineRegistration;
+    const scaledMmPerPx = Math.max(1, Math.min(80, Number((exact.scaleMmPerPx * scale).toFixed(4))));
+    const offsetXMm = Math.round(exact.offsetXMm * scale);
+    const offsetYMm = Math.round(exact.offsetYMm * scale);
+    computedScaleMmPerPx = scaledMmPerPx;
+    registration = {
+      imageWidthPx: registrationInput.imageWidthPx,
+      imageHeightPx: registrationInput.imageHeightPx,
+      scaleMmPerPx: scaledMmPerPx,
+      offsetXMm,
+      offsetYMm,
+      sourceType: registrationInput.sourceType || 'cad',
+      autoRectified: Boolean(registrationInput.autoRectified),
+      ...(registrationInput.purifierApplied !== undefined
+        ? { purifierApplied: Boolean(registrationInput.purifierApplied) }
+        : {}),
+    };
+  } else if (registrationInput && registrationInput.imageWidthPx > 0 && registrationInput.imageHeightPx > 0 && rectMaxX > 500) {
+    const { imageWidthPx, imageHeightPx, boundingBoxNorm, planContentBoundsNorm } = registrationInput;
+    const activeBounds =
+      planContentBoundsNorm &&
+      planContentBoundsNorm.maxX - planContentBoundsNorm.minX > 0.15 &&
+      planContentBoundsNorm.maxY - planContentBoundsNorm.minY > 0.15
+        ? planContentBoundsNorm
+        : boundingBoxNorm;
     const hasBox =
-      boundingBoxNorm &&
-      boundingBoxNorm.maxX - boundingBoxNorm.minX > 0.15 &&
-      boundingBoxNorm.maxY - boundingBoxNorm.minY > 0.15;
+      activeBounds &&
+      activeBounds.maxX - activeBounds.minX > 0.15 &&
+      activeBounds.maxY - activeBounds.minY > 0.15;
 
-    const inkWpx = hasBox ? imageWidthPx * (boundingBoxNorm!.maxX - boundingBoxNorm!.minX) : imageWidthPx;
-    const inkHpx = hasBox ? imageHeightPx * (boundingBoxNorm!.maxY - boundingBoxNorm!.minY) : imageHeightPx;
+    const inkWpx = hasBox ? imageWidthPx * (activeBounds!.maxX - activeBounds!.minX) : imageWidthPx;
+    const inkHpx = hasBox ? imageHeightPx * (activeBounds!.maxY - activeBounds!.minY) : imageHeightPx;
     const scaleX = rectMaxX / Math.max(1, inkWpx);
     const scaleY = rectMaxY > 500 ? rectMaxY / Math.max(1, inkHpx) : scaleX;
     // Use geometric mean so bitmap renders proportionally without anisotropic distortion
     const uniformScale = Math.max(1, Math.min(80, Number(Math.sqrt(scaleX * scaleY).toFixed(4))));
 
     const offsetXMm = hasBox
-      ? Math.round((rectMaxX - inkWpx * uniformScale) / 2 - boundingBoxNorm!.minX * imageWidthPx * uniformScale)
+      ? Math.round((rectMaxX - inkWpx * uniformScale) / 2 - activeBounds!.minX * imageWidthPx * uniformScale)
       : Math.round((rectMaxX - imageWidthPx * uniformScale) / 2);
     const offsetYMm = hasBox
-      ? Math.round((rectMaxY - inkHpx * uniformScale) / 2 - boundingBoxNorm!.minY * imageHeightPx * uniformScale)
+      ? Math.round((rectMaxY - inkHpx * uniformScale) / 2 - activeBounds!.minY * imageHeightPx * uniformScale)
       : Math.round((rectMaxY - imageHeightPx * uniformScale) / 2);
 
     computedScaleMmPerPx = uniformScale;
@@ -416,6 +662,9 @@ export function rectifyBimDocument(
       offsetYMm,
       sourceType: registrationInput.sourceType || 'cad',
       autoRectified: Boolean(registrationInput.autoRectified),
+      ...(registrationInput.purifierApplied !== undefined
+        ? { purifierApplied: Boolean(registrationInput.purifierApplied) }
+        : {}),
     };
   } else if (!Number.isFinite(computedScaleMmPerPx) || computedScaleMmPerPx <= 0) {
     computedScaleMmPerPx = rectMaxX > 500 ? Number((rectMaxX / 1000).toFixed(4)) : 12.45;

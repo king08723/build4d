@@ -39,6 +39,10 @@ interface ObstacleEntry {
   kind: 'wall' | 'furniture';
   label: string;
   poly: Polygon;
+  /** Raw wall geometry for finish-offset expansion per queried room */
+  wallStart?: Point2D;
+  wallEnd?: Point2D;
+  wallThickness?: number;
   furnIndex?: number;
   blockName?: string;
   furniture?: FurnitureBlock;
@@ -78,6 +82,9 @@ function buildObstacleEntries(ctx: RuleContext): ObstacleEntry[] {
         kind: 'wall',
         label: `墙体 ${w.sourceWallId}`,
         poly,
+        wallStart: w.start,
+        wallEnd: w.end,
+        wallThickness: w.thickness,
         zRange: { zMin: 0, zMax: ctx.netHeightMm },
       });
     }
@@ -100,8 +107,37 @@ function buildObstacleEntries(ctx: RuleContext): ObstacleEntry[] {
 }
 
 /**
+ * Returns the obstacle polygon accounting for single-side room wall finish build-up
+ * (e.g., 35mm kitchen/bath wall tile, 15mm plaster/paint) when checking clearances.
+ */
+function getEffectiveObstaclePoly(obs: ObstacleEntry, wallFinishMm: number): Polygon {
+  if (
+    obs.kind === 'wall' &&
+    wallFinishMm > 0 &&
+    obs.wallStart &&
+    obs.wallEnd &&
+    typeof obs.wallThickness === 'number'
+  ) {
+    return (
+      getStripPolygon(obs.wallStart, obs.wallEnd, obs.wallThickness + wallFinishMm * 2) ?? obs.poly
+    );
+  }
+  return obs.poly;
+}
+
+function resolveItemWallFinishMm(ctx: RuleContext, item: FurnitureBlock): number {
+  if (!ctx.applyFinishOffset) return 0;
+  const byPoint = ctx.getRoomAtPoint(item.insert_point);
+  const offset = byPoint
+    ? ctx.getRoomFinishOffset(byPoint.id)
+    : ctx.getRoomFinishOffset(item.room_id || item.insert_point);
+  return offset.wall_mm;
+}
+
+/**
  * Evaluates all furniture/appliance front AND side (`sideMm`) clearance zones using
- * exact OBB polygon intersection (`@flatten-js/core`), supporting arbitrary rotations.
+ * exact OBB polygon intersection (`@flatten-js/core`), supporting arbitrary rotations
+ * and room-level wall finish offset deductions (`毛坯净距 - 完成面厚度`).
  */
 export function evaluateClearanceZonesObb(ctx: RuleContext): ClearanceZoneResult[] {
   const obstacles = buildObstacleEntries(ctx);
@@ -112,6 +148,7 @@ export function evaluateClearanceZonesObb(ctx: RuleContext): ClearanceZoneResult
     if (!def.clearanceZone) return;
 
     const { frontMm, sideMm = 0, label: zoneLabel } = def.clearanceZone;
+    const wallFinishMm = resolveItemWallFinishMm(ctx, item);
     const halfW = item.width / 2;
     const halfD = item.depth / 2;
     const itemZ = getFurnitureZRange(item, ctx.wardrobeHeightMm, ctx.netHeightMm);
@@ -179,16 +216,22 @@ export function evaluateClearanceZonesObb(ctx: RuleContext): ClearanceZoneResult
     let requiredClearanceMm: number | undefined;
     let dimensionLine: ClearanceZoneResult['dimensionLine'];
 
-    // 1. Check front clearance zone against walls & other furniture
+    // 1. Check front clearance zone against walls (with finish offset) & other furniture
     for (const obs of obstacles) {
       if (obs.furnIndex === i) continue;
       if (isPerpendicularKitchenCornerWing(item, obs.furniture)) continue;
       if (!zRangesOverlap(itemZ, obs.zRange, 20)) continue;
-      if (polygonsOverlap(frontTestPoly, obs.poly, 1200)) {
+      const obsPoly = getEffectiveObstaclePoly(obs, wallFinishMm);
+      if (polygonsOverlap(frontTestPoly, obsPoly, 1200)) {
         isConflicting = true;
-        conflictReason = obs.kind === 'wall' ? '前方净区撞墙' : `前方净区被「${obs.label}」阻挡`;
+        const finishNote =
+          obs.kind === 'wall' && wallFinishMm > 0 ? `（含墙面完成面扣减 ${wallFinishMm}mm）` : '';
+        conflictReason =
+          obs.kind === 'wall'
+            ? `前方净区撞墙${finishNote}`
+            : `前方净区被「${obs.label}」阻挡`;
         requiredClearanceMm = frontMm;
-        const distInfo = polygonDistance(itemPoly, obs.poly);
+        const distInfo = polygonDistance(itemPoly, obsPoly);
         if (distInfo) {
           actualClearanceMm = Math.round(distInfo.distance);
           dimensionLine = {
@@ -202,21 +245,24 @@ export function evaluateClearanceZonesObb(ctx: RuleContext): ClearanceZoneResult
       }
     }
 
-    // 2. Check side ventilation/installation clearance (`sideMm`) against walls & other furniture
+    // 2. Check side ventilation/installation clearance (`sideMm`) against walls (with finish offset) & other furniture
     if (!isConflicting && sideTestPolys.length > 0) {
       for (const st of sideTestPolys) {
         if (!st.poly) continue;
         for (const obs of obstacles) {
           if (obs.furnIndex === i) continue;
           if (!zRangesOverlap(itemZ, obs.zRange, 20)) continue;
-          if (polygonsOverlap(st.poly, obs.poly, 250)) {
+          const obsPoly = getEffectiveObstaclePoly(obs, wallFinishMm);
+          if (polygonsOverlap(st.poly, obsPoly, 250)) {
             isConflicting = true;
+            const finishNote =
+              obs.kind === 'wall' && wallFinishMm > 0 ? `（已扣墙面完成面 ${wallFinishMm}mm）` : '';
             conflictReason =
               obs.kind === 'wall'
-                ? `${st.sideName}(${sideMm}mm)紧贴墙体不足`
+                ? `${st.sideName}(${sideMm}mm)紧贴墙体不足${finishNote}`
                 : `${st.sideName}(${sideMm}mm)被「${obs.label}」压占`;
             requiredClearanceMm = sideMm;
-            const distInfo = polygonDistance(itemPoly, obs.poly);
+            const distInfo = polygonDistance(itemPoly, obsPoly);
             if (distInfo) {
               actualClearanceMm = Math.round(distInfo.distance);
               dimensionLine = {
@@ -267,8 +313,15 @@ function probeFaceClearance(
   probeRect: { xMin: number; xMax: number; yMin: number; yMax: number },
   requiredMm: number,
   obstacles: ObstacleEntry[],
+  wallFinishMm: number,
   ignoreObstacle?: (obs: ObstacleEntry) => boolean
-): { actualMm: number; p1: Point2D; p2: Point2D; blockerLabel: string } | null {
+): {
+  actualMm: number;
+  p1: Point2D;
+  p2: Point2D;
+  blockerLabel: string;
+  appliedWallFinishMm: number;
+} | null {
   const probePoly = getFurnitureLocalRectPolygon(
     item,
     probeRect.xMin,
@@ -285,15 +338,22 @@ function probeFaceClearance(
   );
   if (!probePoly || !facePoly) return null;
 
-  let worst: { actualMm: number; p1: Point2D; p2: Point2D; blockerLabel: string } | null = null;
+  let worst: {
+    actualMm: number;
+    p1: Point2D;
+    p2: Point2D;
+    blockerLabel: string;
+    appliedWallFinishMm: number;
+  } | null = null;
 
   for (const obs of obstacles) {
     if (obs.furnIndex === itemIndex) continue;
     if (ignoreObstacle?.(obs)) continue;
     if (!zRangesOverlap(itemZ, obs.zRange, 20)) continue;
-    if (!polygonsOverlap(probePoly, obs.poly, 600)) continue;
+    const obsPoly = getEffectiveObstaclePoly(obs, wallFinishMm);
+    if (!polygonsOverlap(probePoly, obsPoly, 600)) continue;
 
-    const distInfo = polygonDistance(facePoly, obs.poly);
+    const distInfo = polygonDistance(facePoly, obsPoly);
     if (!distInfo) continue;
     const actual = Math.round(distInfo.distance);
     if (actual < requiredMm && (!worst || actual < worst.actualMm)) {
@@ -302,6 +362,7 @@ function probeFaceClearance(
         p1: distInfo.p1,
         p2: distInfo.p2,
         blockerLabel: obs.label,
+        appliedWallFinishMm: obs.kind === 'wall' ? wallFinishMm : 0,
       };
     }
   }
@@ -370,6 +431,7 @@ export function runErgonomicRules(ctx: RuleContext): BimIssue[] {
     const hd = furn.depth / 2;
     const itemZ = zRanges[idx];
     const isSingleBed = upper.includes('1200') || furn.width <= 1350;
+    const wallFinishMm = resolveItemWallFinishMm(ctx, furn);
     const ignoreNightstand = (obs: ObstacleEntry) =>
       Boolean(obs.blockName && obs.blockName.toUpperCase().includes('NIGHT'));
 
@@ -381,6 +443,7 @@ export function runErgonomicRules(ctx: RuleContext): BimIssue[] {
       { xMin: -hw - 500, xMax: -hw - 10, yMin: -hd + 200, yMax: hd - 100 },
       500,
       obstacles,
+      wallFinishMm,
       ignoreNightstand
     );
     const rightHit = probeFaceClearance(
@@ -391,6 +454,7 @@ export function runErgonomicRules(ctx: RuleContext): BimIssue[] {
       { xMin: hw + 10, xMax: hw + 500, yMin: -hd + 200, yMax: hd - 100 },
       500,
       obstacles,
+      wallFinishMm,
       ignoreNightstand
     );
     const footHit = probeFaceClearance(
@@ -400,7 +464,8 @@ export function runErgonomicRules(ctx: RuleContext): BimIssue[] {
       { xMin: -hw + 120, xMax: hw - 120, yMin: hd - 20, yMax: hd },
       { xMin: -hw + 120, xMax: hw - 120, yMin: hd + 10, yMax: hd + 500 },
       500,
-      obstacles
+      obstacles,
+      wallFinishMm
     );
 
     const sideViolations: { side: string; hit: NonNullable<typeof leftHit> }[] = [];
@@ -418,6 +483,10 @@ export function runErgonomicRules(ctx: RuleContext): BimIssue[] {
     }
 
     for (const v of sideViolations) {
+      const finishNote =
+        v.hit.appliedWallFinishMm > 0
+          ? `（已扣减墙面完成面 ${v.hit.appliedWallFinishMm}mm）`
+          : '';
       issues.push({
         id: `erg04_bed_${idx}_${v.side}`,
         ruleCode: 'ERG-04',
@@ -425,7 +494,7 @@ export function runErgonomicRules(ctx: RuleContext): BimIssue[] {
         severity: v.hit.actualMm < 380 ? 'red' : 'yellow',
         provenanceDriver: 'verified',
         title: `${v.side}通行净距不足 (${v.hit.actualMm}mm < 500mm)`,
-        detail: `床体${v.side}至「${v.hit.blockerLabel}」实测最小净距仅 ${v.hit.actualMm}mm（舒适下限 ≥ 500mm），上下床及开衣柜门将明显受限。`,
+        detail: `床体${v.side}至「${v.hit.blockerLabel}」完工最小净距仅 ${v.hit.actualMm}mm${finishNote}（舒适下限 ≥ 500mm），上下床及开衣柜门将明显受限。`,
         focusPoint: [
           Math.round((v.hit.p1[0] + v.hit.p2[0]) / 2),
           Math.round((v.hit.p1[1] + v.hit.p2[1]) / 2),
@@ -451,6 +520,7 @@ export function runErgonomicRules(ctx: RuleContext): BimIssue[] {
     const tableHalfD = (furn.depth * 0.64) / 2; // Table top occupies local [-0.32, +0.32]
     const itemZ = zRanges[idx];
     const reqMm = 750;
+    const wallFinishMm = resolveItemWallFinishMm(ctx, furn);
 
     const frontPull = probeFaceClearance(
       furn,
@@ -459,7 +529,8 @@ export function runErgonomicRules(ctx: RuleContext): BimIssue[] {
       { xMin: -hw + 120, xMax: hw - 120, yMin: tableHalfD - 20, yMax: tableHalfD },
       { xMin: -hw + 120, xMax: hw - 120, yMin: tableHalfD + 10, yMax: tableHalfD + reqMm },
       reqMm,
-      obstacles
+      obstacles,
+      wallFinishMm
     );
     const backPull = probeFaceClearance(
       furn,
@@ -468,7 +539,8 @@ export function runErgonomicRules(ctx: RuleContext): BimIssue[] {
       { xMin: -hw + 120, xMax: hw - 120, yMin: -tableHalfD, yMax: -tableHalfD + 20 },
       { xMin: -hw + 120, xMax: hw - 120, yMin: -tableHalfD - reqMm, yMax: -tableHalfD - 10 },
       reqMm,
-      obstacles
+      obstacles,
+      wallFinishMm
     );
 
     const hits = [
@@ -477,6 +549,10 @@ export function runErgonomicRules(ctx: RuleContext): BimIssue[] {
     ].filter((x): x is { side: string; hit: NonNullable<typeof frontPull> } => x !== null);
 
     for (const v of hits) {
+      const finishNote =
+        v.hit.appliedWallFinishMm > 0
+          ? `（已扣减墙面完成面 ${v.hit.appliedWallFinishMm}mm）`
+          : '';
       issues.push({
         id: `erg04_dining_${idx}_${v.side}`,
         ruleCode: 'ERG-04',
@@ -484,7 +560,7 @@ export function runErgonomicRules(ctx: RuleContext): BimIssue[] {
         severity: v.hit.actualMm < 580 ? 'red' : 'yellow',
         provenanceDriver: 'verified',
         title: `${v.side}净距不足 (${v.hit.actualMm}mm < 750mm)`,
-        detail: `餐桌边缘至「${v.hit.blockerLabel}」实测净距仅 ${v.hit.actualMm}mm（餐椅拉开入座建议 ≥ 750mm），就餐拉椅易顶背。`,
+        detail: `餐桌边缘至「${v.hit.blockerLabel}」完工净距仅 ${v.hit.actualMm}mm${finishNote}（餐椅拉开入座建议 ≥ 750mm），就餐拉椅易顶背。`,
         focusPoint: [
           Math.round((v.hit.p1[0] + v.hit.p2[0]) / 2),
           Math.round((v.hit.p1[1] + v.hit.p2[1]) / 2),
@@ -515,6 +591,7 @@ export function runErgonomicRules(ctx: RuleContext): BimIssue[] {
     const hd = furn.depth / 2;
     const itemZ = zRanges[idx];
     const reqMm = 900;
+    const wallFinishMm = resolveItemWallFinishMm(ctx, furn);
 
     // For sofa, ignore coffee table directly in front (coffee table sits 400-500mm in front of sofa by design).
     // For L-shaped kitchen counters, ignore the perpendicular abutting return wing at the corner.
@@ -530,11 +607,14 @@ export function runErgonomicRules(ctx: RuleContext): BimIssue[] {
       { xMin: -hw + 140, xMax: hw - 140, yMin: hd + 10, yMax: hd + reqMm },
       reqMm,
       obstacles,
+      wallFinishMm,
       ignoreWalkwayObstacle
     );
     if (!hit) return;
 
     const def = getBlockDefinition(furn.block_name);
+    const finishNote =
+      hit.appliedWallFinishMm > 0 ? `（已扣减墙面完成面 ${hit.appliedWallFinishMm}mm）` : '';
     issues.push({
       id: `erg04_walkway_${idx}`,
       ruleCode: 'ERG-04',
@@ -542,7 +622,7 @@ export function runErgonomicRules(ctx: RuleContext): BimIssue[] {
       severity: hit.actualMm < 700 ? 'red' : 'yellow',
       provenanceDriver: 'verified',
       title: `主过道净宽不足 (${hit.actualMm}mm < 900mm)`,
-      detail: `「${def.label}」前方至「${hit.blockerLabel}」实测通道净宽仅 ${hit.actualMm}mm（住宅主过道规范建议 ≥ 900mm），日常通行或双人错身将拥挤。`,
+      detail: `「${def.label}」前方至「${hit.blockerLabel}」完工通道净宽仅 ${hit.actualMm}mm${finishNote}（住宅主过道规范建议 ≥ 900mm），日常通行或双人错身将拥挤。`,
       focusPoint: [
         Math.round((hit.p1[0] + hit.p2[0]) / 2),
         Math.round((hit.p1[1] + hit.p2[1]) / 2),

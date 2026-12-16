@@ -10,15 +10,17 @@ export class HttpTaskError extends Error {
   status: number;
   code?: string;
   slot?: ModelSlotId;
+  details?: Record<string, unknown>;
   constructor(
     status: number,
     message: string,
-    extra?: { code?: string; slot?: ModelSlotId }
+    extra?: { code?: string; slot?: ModelSlotId; details?: Record<string, unknown> }
   ) {
     super(message);
     this.status = status;
     this.code = extra?.code;
     this.slot = extra?.slot;
+    this.details = extra?.details;
   }
 }
 
@@ -32,6 +34,7 @@ export function sendErrorResponse(res: Response, err: unknown) {
       error: err.message,
       ...(err.code ? { code: err.code } : {}),
       ...(err.slot ? { slot: err.slot } : {}),
+      ...(err.details ? { details: err.details } : {}),
     });
     return;
   }

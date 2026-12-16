@@ -32,6 +32,8 @@ export interface TriColorAuditPanelProps {
     itemId: string,
     patch: { checked?: boolean; verifiedNote?: string }
   ) => void;
+  onWaiveIssue?: (issue: BimIssue, reason: string) => void;
+  onUnwaiveIssue?: (issueId: string) => void;
 }
 
 type AuditTab = 'red' | 'yellow' | 'blue';
@@ -45,9 +47,18 @@ export const TriColorAuditPanel: React.FC<TriColorAuditPanelProps> = ({
   onExecuteQuickFix,
   onVerifyMeasurement,
   onToggleChecklistItem,
+  onWaiveIssue,
+  onUnwaiveIssue,
 }) => {
   const redIssues = useMemo(() => issues.filter((i) => i.severity === 'red'), [issues]);
-  const yellowIssues = useMemo(() => issues.filter((i) => i.severity === 'yellow'), [issues]);
+  const yellowIssues = useMemo(
+    () => issues.filter((i) => i.severity === 'yellow' && !i.waived),
+    [issues]
+  );
+  const waivedYellowIssues = useMemo(
+    () => issues.filter((i) => i.severity === 'yellow' && i.waived),
+    [issues]
+  );
   const mergedChecklist = useMemo(
     () => mergeSiteChecklistItems(ruleChecklist, proposal?.site_checklist || []),
     [ruleChecklist, proposal?.site_checklist]
@@ -63,11 +74,15 @@ export const TriColorAuditPanel: React.FC<TriColorAuditPanelProps> = ({
   );
   const [draftValues, setDraftValues] = useState<Record<string, string>>({});
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const [waiveTargetId, setWaiveTargetId] = useState<string | null>(null);
+  const [waiveReasonDraft, setWaiveReasonDraft] = useState<string>('');
 
   // Clear stale inline draft inputs whenever active proposal changes
   useEffect(() => {
     setDraftValues({});
     setNoteDrafts({});
+    setWaiveTargetId(null);
+    setWaiveReasonDraft('');
   }, [proposal?.proposal_id]);
 
   const focusChecklistItem = (item: SiteChecklistItem) => {
@@ -241,6 +256,17 @@ export const TriColorAuditPanel: React.FC<TriColorAuditPanelProps> = ({
                         <span>规范基准 {issue.dimensionLine.requiredMm}mm</span>
                       </div>
                     )}
+                    {issue.waiverInvalidatedReason === 'escalated_to_red' && (
+                      <div
+                        className="mt-1 px-2 py-1 rounded text-[10px] font-medium"
+                        style={{
+                          backgroundColor: 'rgba(200, 75, 49, 0.14)',
+                          color: 'var(--card-red)',
+                        }}
+                      >
+                        原黄牌豁免因后续变更升级为红牌硬冲突已自动失效
+                      </div>
+                    )}
                   </button>
 
                   <div
@@ -302,7 +328,7 @@ export const TriColorAuditPanel: React.FC<TriColorAuditPanelProps> = ({
       {/* YELLOW CARDS: Default-Value Warnings with Inline Measured-Value Verification */}
       {activeTab === 'yellow' && (
         <div className="space-y-2">
-          {yellowIssues.length === 0 ? (
+          {yellowIssues.length === 0 && waivedYellowIssues.length === 0 ? (
             <div
               className="p-3.5 rounded-md border text-center space-y-1"
               style={{
@@ -316,132 +342,269 @@ export const TriColorAuditPanel: React.FC<TriColorAuditPanelProps> = ({
               <p className="text-[11px] opacity-85">所有涉及国标默认值的竖向与净距边界均安全。</p>
             </div>
           ) : (
-            yellowIssues.map((issue) => (
-              <div
-                key={issue.id}
-                className="rounded-md border overflow-hidden"
-                style={{
-                  backgroundColor: 'var(--surface-card)',
-                  borderColor: 'rgba(197, 123, 39, 0.42)',
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => onFocusIssue(issue.focusPoint, issue.entity)}
-                  className="w-full text-left p-2.5 space-y-1 cursor-pointer"
-                  style={{ backgroundColor: 'var(--card-yellow-bg)' }}
+            <>
+              {yellowIssues.length === 0 && waivedYellowIssues.length > 0 && (
+                <div
+                  className="p-2.5 rounded-md border text-center text-[11px] font-medium"
+                  style={{
+                    backgroundColor: 'var(--status-pass-bg)',
+                    borderColor: 'var(--status-pass)',
+                    color: 'var(--status-pass)',
+                  }}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <span
-                      className="text-xs font-semibold leading-snug"
-                      style={{ color: 'var(--ink-primary)' }}
-                    >
-                      {issue.title}
-                    </span>
-                    <span
-                      className="shrink-0 px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold"
-                      style={{ backgroundColor: 'var(--card-yellow)', color: '#FFFFFF' }}
-                    >
-                      {issue.ruleCode}
-                    </span>
-                  </div>
-                  <p
-                    className="text-[11px] leading-relaxed"
-                    style={{ color: 'var(--ink-secondary)' }}
+                  当前活跃黄牌已清零（已豁免 {waivedYellowIssues.length} 项）
+                </div>
+              )}
+              {yellowIssues.map((issue) => (
+                <div
+                  key={issue.id}
+                  className="rounded-md border overflow-hidden"
+                  style={{
+                    backgroundColor: 'var(--surface-card)',
+                    borderColor: 'rgba(197, 123, 39, 0.42)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onFocusIssue(issue.focusPoint, issue.entity)}
+                    className="w-full text-left p-2.5 space-y-1 cursor-pointer"
+                    style={{ backgroundColor: 'var(--card-yellow-bg)' }}
                   >
-                    {issue.detail}
-                  </p>
-                </button>
-
-                {/* Inline Measured-Value Verification Bar */}
-                {issue.verifyAction && (
-                  <div
-                    className="px-2.5 py-2 border-t space-y-1.5"
-                    style={{ borderColor: 'var(--border-hairline)' }}
-                  >
-                    <div
-                      className="text-[10px] font-medium flex items-center justify-between"
-                      style={{ color: 'var(--card-yellow)' }}
-                    >
-                      <span>{issue.verifyAction.label}</span>
-                      <span className="font-mono">estimated → verified</span>
+                    <div className="flex items-start justify-between gap-2">
+                      <span
+                        className="text-xs font-semibold leading-snug"
+                        style={{ color: 'var(--ink-primary)' }}
+                      >
+                        {issue.title}
+                      </span>
+                      <span
+                        className="shrink-0 px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold"
+                        style={{ backgroundColor: 'var(--card-yellow)', color: '#FFFFFF' }}
+                      >
+                        {issue.ruleCode}
+                      </span>
                     </div>
-                    {issue.verifyAction.targetType === 'mep_node' ? (
-                      <div className="flex items-center justify-end">
-                        <button
-                          type="button"
-                          onClick={() => onVerifyMeasurement(issue.verifyAction!, 0)}
-                          className="h-7 px-2.5 rounded text-[11px] font-semibold text-white shrink-0 cursor-pointer hover:opacity-90"
-                          style={{ backgroundColor: 'var(--card-yellow)' }}
-                        >
-                          确认现场位置已核实并重算
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="number"
-                          value={getDraftValue(issue.id, issue.verifyAction)}
-                          onChange={(e) =>
-                            setDraftValues((prev) => ({ ...prev, [issue.id]: e.target.value }))
-                          }
-                          aria-label={issue.verifyAction.label}
-                          className="flex-1 min-w-0 h-7 px-2 rounded border font-mono text-xs tabular-nums focus:outline-none"
-                          style={{
-                            backgroundColor: 'var(--surface-paper)',
-                            borderColor: 'var(--border-hairline)',
-                            color: 'var(--ink-primary)',
-                          }}
-                        />
-                        <span className="text-[10px] font-mono text-slate-400">mm</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const rawStr = getDraftValue(issue.id, issue.verifyAction!).trim();
-                            if (!rawStr) return;
-                            const raw = Number(rawStr);
-                            if (Number.isFinite(raw)) {
-                              onVerifyMeasurement(issue.verifyAction!, raw);
-                              setDraftValues((prev) => {
-                                if (!(issue.id in prev)) return prev;
-                                const next = { ...prev };
-                                delete next[issue.id];
-                                return next;
-                              });
-                            }
-                          }}
-                          className="h-7 px-2.5 rounded text-[11px] font-semibold text-white shrink-0 cursor-pointer hover:opacity-90"
-                          style={{ backgroundColor: 'var(--card-yellow)' }}
-                        >
-                          确认并重算
-                        </button>
+                    <p
+                      className="text-[11px] leading-relaxed"
+                      style={{ color: 'var(--ink-secondary)' }}
+                    >
+                      {issue.detail}
+                    </p>
+                    {issue.waiverInvalidatedReason === 'metric_worsened' && (
+                      <div
+                        className="mt-1 px-2 py-1 rounded text-[10px] font-medium"
+                        style={{
+                          backgroundColor: 'rgba(200, 75, 49, 0.14)',
+                          color: 'var(--card-red)',
+                        }}
+                      >
+                        原豁免记录因后续编辑导致冲突数值恶化已自动失效，请重新核实
                       </div>
                     )}
-                  </div>
-                )}
+                  </button>
 
-                {issue.quickFix && (
+                  {/* Inline Measured-Value Verification Bar */}
+                  {issue.verifyAction && (
+                    <div
+                      className="px-2.5 py-2 border-t space-y-1.5"
+                      style={{ borderColor: 'var(--border-hairline)' }}
+                    >
+                      <div
+                        className="text-[10px] font-medium flex items-center justify-between"
+                        style={{ color: 'var(--card-yellow)' }}
+                      >
+                        <span>{issue.verifyAction.label}</span>
+                        <span className="font-mono">estimated → verified</span>
+                      </div>
+                      {issue.verifyAction.targetType === 'mep_node' ? (
+                        <div className="flex items-center justify-end">
+                          <button
+                            type="button"
+                            onClick={() => onVerifyMeasurement(issue.verifyAction!, 0)}
+                            className="h-7 px-2.5 rounded text-[11px] font-semibold text-white shrink-0 cursor-pointer hover:opacity-90"
+                            style={{ backgroundColor: 'var(--card-yellow)' }}
+                          >
+                            确认现场位置已核实并重算
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            value={getDraftValue(issue.id, issue.verifyAction)}
+                            onChange={(e) =>
+                              setDraftValues((prev) => ({ ...prev, [issue.id]: e.target.value }))
+                            }
+                            aria-label={issue.verifyAction.label}
+                            className="flex-1 min-w-0 h-7 px-2 rounded border font-mono text-xs tabular-nums focus:outline-none"
+                            style={{
+                              backgroundColor: 'var(--surface-paper)',
+                              borderColor: 'var(--border-hairline)',
+                              color: 'var(--ink-primary)',
+                            }}
+                          />
+                          <span className="text-[10px] font-mono text-slate-400">mm</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const rawStr = getDraftValue(issue.id, issue.verifyAction!).trim();
+                              if (!rawStr) return;
+                              const raw = Number(rawStr);
+                              if (Number.isFinite(raw)) {
+                                onVerifyMeasurement(issue.verifyAction!, raw);
+                                setDraftValues((prev) => {
+                                  if (!(issue.id in prev)) return prev;
+                                  const next = { ...prev };
+                                  delete next[issue.id];
+                                  return next;
+                                });
+                              }
+                            }}
+                            className="h-7 px-2.5 rounded text-[11px] font-semibold text-white shrink-0 cursor-pointer hover:opacity-90"
+                            style={{ backgroundColor: 'var(--card-yellow)' }}
+                          >
+                            确认并重算
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* QuickFix + Hardened Yellow Waiver Row */}
+                  {(issue.quickFix || onWaiveIssue) && (
+                    <div
+                      className="px-2.5 py-1.5 border-t space-y-1.5"
+                      style={{ borderColor: 'var(--border-hairline)' }}
+                    >
+                      <div className="flex items-center justify-end gap-1.5">
+                        {issue.quickFix && (
+                          <button
+                            type="button"
+                            onClick={() => onExecuteQuickFix(issue.quickFix!)}
+                            className="h-6 px-2.5 rounded border text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            style={{
+                              borderColor: 'var(--card-yellow)',
+                              color: 'var(--card-yellow)',
+                              backgroundColor: 'var(--card-yellow-bg)',
+                            }}
+                          >
+                            <Wrench className="w-3 h-3" />
+                            {issue.quickFix.label}
+                          </button>
+                        )}
+                        {onWaiveIssue && waiveTargetId !== issue.id && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWaiveTargetId(issue.id);
+                              setWaiveReasonDraft('');
+                            }}
+                            className="h-6 px-2 rounded border text-[10px] font-medium cursor-pointer hover:opacity-85"
+                            style={{
+                              borderColor: 'var(--border-hairline)',
+                              color: 'var(--ink-secondary)',
+                              backgroundColor: 'var(--surface-paper)',
+                            }}
+                          >
+                            豁免警告
+                          </button>
+                        )}
+                      </div>
+
+                      {onWaiveIssue && waiveTargetId === issue.id && (
+                        <div className="flex items-center gap-1.5 pt-0.5">
+                          <input
+                            type="text"
+                            value={waiveReasonDraft}
+                            onChange={(e) => setWaiveReasonDraft(e.target.value)}
+                            placeholder="填写豁免原因（选填，恶化或升红自动失效）"
+                            className="flex-1 min-w-0 h-7 px-2 rounded border text-[11px] focus:outline-none"
+                            style={{
+                              backgroundColor: 'var(--surface-paper)',
+                              borderColor: 'var(--border-hairline)',
+                              color: 'var(--ink-primary)',
+                            }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onWaiveIssue(issue, waiveReasonDraft);
+                              setWaiveTargetId(null);
+                              setWaiveReasonDraft('');
+                            }}
+                            className="h-7 px-2 rounded text-[11px] font-semibold text-white shrink-0 cursor-pointer"
+                            style={{ backgroundColor: 'var(--card-yellow)' }}
+                          >
+                            确认豁免
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setWaiveTargetId(null)}
+                            className="h-7 px-2 rounded border text-[11px] shrink-0 cursor-pointer"
+                            style={{
+                              borderColor: 'var(--border-hairline)',
+                              color: 'var(--ink-secondary)',
+                            }}
+                          >
+                            取消
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+
+              {waivedYellowIssues.length > 0 && (
+                <div className="pt-1 space-y-1.5">
                   <div
-                    className="px-2.5 py-1.5 border-t flex items-center justify-end gap-1.5"
-                    style={{ borderColor: 'var(--border-hairline)' }}
+                    className="text-[10px] font-semibold uppercase tracking-wide"
+                    style={{ color: 'var(--ink-secondary)' }}
                   >
-                    <button
-                      type="button"
-                      onClick={() => onExecuteQuickFix(issue.quickFix!)}
-                      className="h-6 px-2.5 rounded border text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    已豁免黄牌 ({waivedYellowIssues.length})
+                  </div>
+                  {waivedYellowIssues.map((issue) => (
+                    <div
+                      key={issue.id}
+                      className="rounded-md border px-2.5 py-2 flex items-start justify-between gap-2 opacity-80"
                       style={{
-                        borderColor: 'var(--card-yellow)',
-                        color: 'var(--card-yellow)',
-                        backgroundColor: 'var(--card-yellow-bg)',
+                        backgroundColor: 'var(--surface-subtle)',
+                        borderColor: 'var(--border-hairline)',
                       }}
                     >
-                      <Wrench className="w-3 h-3" />
-                      {issue.quickFix.label}
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))
+                      <button
+                        type="button"
+                        onClick={() => onFocusIssue(issue.focusPoint, issue.entity)}
+                        className="flex-1 text-left space-y-0.5 cursor-pointer"
+                      >
+                        <div className="text-[11px] font-medium line-through" style={{ color: 'var(--ink-secondary)' }}>
+                          {issue.title}
+                        </div>
+                        {issue.waiveReason && (
+                          <div className="text-[10px]" style={{ color: 'var(--ink-secondary)' }}>
+                            豁免说明：{issue.waiveReason}
+                          </div>
+                        )}
+                      </button>
+                      {onUnwaiveIssue && (
+                        <button
+                          type="button"
+                          onClick={() => onUnwaiveIssue(issue.id)}
+                          className="h-6 px-2 rounded border text-[10px] shrink-0 cursor-pointer hover:opacity-85"
+                          style={{
+                            borderColor: 'var(--border-hairline)',
+                            color: 'var(--ink-primary)',
+                            backgroundColor: 'var(--surface-card)',
+                          }}
+                        >
+                          撤销豁免
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </div>
       )}

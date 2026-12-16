@@ -10,7 +10,12 @@ import {
   type SwingDir,
 } from '../shared/bimSchema';
 import { enforceAndSolveProposal } from './ergonomicSolver';
-import type { BimQuickFix, BimVerifyAction } from './rules';
+import {
+  type BimIssue,
+  type BimQuickFix,
+  type BimVerifyAction,
+  buildWaiverRecordForIssue,
+} from './rules';
 
 export interface AuditMutationResult {
   document: BimDocument;
@@ -653,6 +658,53 @@ export function readCurrentVerifyValue(
     default:
       return 0;
   }
+}
+
+/**
+ * Pure immutable reducer for persisting Blue site-checklist item toggle & verified note
+ * directly onto `proposal.site_checklist`.
+ */
+/**
+ * Pure immutable reducer for waiving a yellow BIM warning with a hardened numeric snapshot.
+ * Only yellow issues can be waived; red issues are rejected.
+ */
+export function applyYellowIssueWaiver(
+  doc: BimDocument,
+  proposalId: string,
+  issue: BimIssue,
+  reason: string,
+  now = Date.now()
+): BimDocument {
+  if (issue.severity !== 'yellow') return doc;
+  const record = buildWaiverRecordForIssue(issue, reason, now);
+  const res = updateProposalInDoc(doc, proposalId, (p) => ({
+    ...p,
+    waived_issue_ids: {
+      ...(p.waived_issue_ids || {}),
+      [issue.id]: record,
+    },
+  }));
+  return res.doc;
+}
+
+/**
+ * Pure immutable reducer for removing a previously saved yellow issue waiver.
+ */
+export function removeYellowIssueWaiver(
+  doc: BimDocument,
+  proposalId: string,
+  issueId: string
+): BimDocument {
+  const res = updateProposalInDoc(doc, proposalId, (p) => {
+    if (!p.waived_issue_ids || !(issueId in p.waived_issue_ids)) return p;
+    const next = { ...p.waived_issue_ids };
+    delete next[issueId];
+    return {
+      ...p,
+      waived_issue_ids: Object.keys(next).length > 0 ? next : undefined,
+    };
+  });
+  return res.doc;
 }
 
 /**

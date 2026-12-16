@@ -8,6 +8,7 @@ import {
   type DesignProposal,
   type Wall,
 } from '../../shared/bimSchema';
+import { normalizeBimDocument } from '../../shared/bimNormalizer';
 import { buildBim3dScene } from '../bim3dBuilder';
 import { detectSpatialClashes3D, detectSpatialIssues3D } from '../bim3dClashDetector';
 import { calculateBimBoq, DEFAULT_BOQ_SETTINGS } from '../boqCalculator';
@@ -28,7 +29,10 @@ import {
   BimRuleRegistry,
   createDefaultRuleRegistry,
   evaluateProposalRules,
+  getCachedUnifiedAudit,
+  runUnifiedAudit,
 } from '../rules';
+import { applyYellowIssueWaiver, removeYellowIssueWaiver } from '../triColorAuditActions';
 import {
   getActiveOpenings,
   getActiveWallSegments,
@@ -1067,6 +1071,189 @@ test('6.3 constructionSync partial-wall fingerprint & surviving opening clash + 
   assert.equal(oblActive.length, 2, 'Oblique 30° wall partial demolition must yield 2 surviving spans');
   assert.equal(Math.round(oblDemo[0].lengthMm), 1500, 'Oblique 30° wall demolished length must be 1500mm');
   assert.equal(getActiveOpenings(oblDoc.base_structure, oblProp).length, 1, 'Opening on surviving oblique span must remain active');
+});
+
+// ============================================================================
+// 7. Milestone 1 (P0-1 + P0-2): Finish Offset Deduction, UnifiedAuditEngine & Hardened Yellow Waivers
+// ============================================================================
+test('7.1 Room-level finish_offset deduction catches kitchen tile (35mm) squeezing fridge side gap & galley walkway', () => {
+  const rawDoc = makeBaseBoxDoc({
+    walls: [
+      { id: 'W1', start: [0, 0], end: [4000, 0], thickness: 240, is_load_bearing: true, demolishable: false },
+      { id: 'W2', start: [4000, 0], end: [4000, 2000], thickness: 240, is_load_bearing: true, demolishable: false },
+      { id: 'W3', start: [4000, 2000], end: [0, 2000], thickness: 240, is_load_bearing: true, demolishable: false },
+      { id: 'W4', start: [0, 2000], end: [0, 0], thickness: 240, is_load_bearing: true, demolishable: false },
+    ],
+    rooms: [
+      {
+        id: 'R_KIT',
+        original_label: '厨房',
+        polygon: [[0, 0], [4000, 0], [4000, 2000], [0, 2000]],
+        elevation_mm: 0,
+        elevation_source: 'verified',
+        adjacent_room_ids: [],
+      },
+    ],
+  });
+
+  // Normalize to Schema v2 -> kitchen automatically gets wall_mm = 35mm
+  const v2Doc = normalizeBimDocument(rawDoc);
+  assert.equal(v2Doc.base_structure.rooms[0].finish_offset?.wall_mm, 35);
+
+  // W4 inner face is x=120. Place FRIDGE_900 (width 900) centered at x=635 -> left edge x=185 -> raw gap 65mm (>50mm),
+  // but subtracting 35mm kitchen wall tile leaves ONLY 30mm (<50mm required sideMm)!
+  // Also place KITCHEN_COUNTER_1600 (depth 600) facing W3 (inner face y=1880) centered at y=660 -> front edge y=960 ->
+  // raw walkway 920mm (>900mm), but subtracting 35mm opposite wall tile leaves ONLY 885mm (<900mm)!
+  const kitchenProp = makeEmptyProposal({
+    furniture_blocks: [
+      { block_name: 'FRIDGE_900', room_id: 'R_KIT', insert_point: [635, 500], rotation_deg: 0, width: 900, depth: 700 },
+      { block_name: 'KITCHEN_COUNTER_1600', room_id: 'R_KIT', insert_point: [2400, 660], rotation_deg: 0, width: 1600, depth: 600 },
+    ],
+  });
+
+  // With finish_offset active -> BOTH fridge side gap and kitchen walkway MUST be flagged
+  const finishedAudit = runUnifiedAudit(v2Doc, kitchenProp);
+  const fridgeSideIssue = finishedAudit.issues.find((i) => i.id === 'clr05_0_side');
+  assert.ok(fridgeSideIssue, 'Kitchen 35mm tile finish must trigger fridge side ventilation warning');
+  assert.ok(fridgeSideIssue.detail.includes('35mm'), 'Detail must disclose 35mm finish offset deduction');
+  assert.equal(fridgeSideIssue.dimensionLine?.actualMm, 30, 'Finished side clearance must be 65 - 35 = 30mm');
+
+  const walkwayIssue = finishedAudit.issues.find((i) => i.id === 'erg04_walkway_1');
+  assert.ok(walkwayIssue, 'Kitchen 35mm tile finish must drop 920mm raw walkway to 885mm (<900mm)');
+  assert.equal(walkwayIssue.dimensionLine?.actualMm, 885, 'Finished walkway must be 920 - 35 = 885mm');
+
+  // Turning off finish_offset or setting room wall_mm = 0 clears both marginal issues
+  const rawOnlyAudit = runUnifiedAudit(v2Doc, kitchenProp, { applyFinishOffset: false });
+  assert.equal(rawOnlyAudit.issues.filter((i) => i.id === 'clr05_0_side').length, 0, 'Raw 65mm gap passes without finish deduction');
+  assert.equal(rawOnlyAudit.issues.filter((i) => i.id === 'erg04_walkway_1').length, 0, 'Raw 920mm walkway passes without finish deduction');
+});
+
+test('7.2 UnifiedAuditEngine converges 2D, 3D & Cross-Discipline into one cached SSOT result', () => {
+  const doc = normalizeBimDocument(
+    makeBaseBoxDoc({
+      openings: [
+        { id: 'WIN_U', wall_id: 'W1', type: 'window', offset_from_start: 1500, width: 1500, height: 1500, sill_height_ld: 900, swing_dir: null, source: 'verified' },
+        { id: 'DOOR_U', wall_id: 'W2', type: 'door', offset_from_start: 1500, width: 900, height: 2100, sill_height_ld: 0, swing_dir: 'left_in', source: 'verified' },
+      ],
+    })
+  );
+  const prop = makeEmptyProposal({
+    furniture_blocks: [
+      // Tall wardrobe blocking WIN_U -> SPATIAL3D:cab_win:*
+      { id: 'ward_main', block_name: 'WARDROBE_1800', room_id: 'R1', insert_point: [2200, 440], rotation_deg: 0, width: 1800, depth: 600 },
+    ],
+    mep_points: [
+      // Socket dropped inside DOOR_U on W2 -> CROSS:mep_op:*
+      { id: 'el_door_bad', system: 'electrical', kind: 'socket_5hole', position: [8000, 1900], elevation_mm: 500, label: '门内错位插', source: 'manual' },
+    ],
+  });
+
+  const cachedA = getCachedUnifiedAudit(doc, prop);
+  const cachedB = getCachedUnifiedAudit(doc, prop);
+  assert.strictEqual(cachedA, cachedB, 'WeakMap cache must return identical reference for same (doc, proposal)');
+
+  // Both SPATIAL-3D and CROSS-01 are unified inside issues
+  assert.ok(cachedA.issues.some((i) => i.id === 'SPATIAL3D:cab_win:ward_main:WIN_U'), 'Unified engine must emit deterministic SPATIAL3D ID');
+  assert.ok(cachedA.issues.some((i) => i.id === 'CROSS:mep_op:el_door_bad:DOOR_U'), 'Unified engine must emit deterministic CROSS ID');
+  assert.equal(cachedA.clashCountBySheet.mep, 1, 'Sheet badge count must reflect CROSS-01 MEP clash');
+
+  // 2D compliance facade and 3D spatial facade share exact counts & issue IDs
+  const audit3d = detectSpatialIssues3D(doc, prop, { mode: 'proposal' });
+  const comp2d = evaluateProposalCompliance(doc.base_structure, prop, doc.meta, cachedA);
+  assert.equal(audit3d.redCount, cachedA.redCount);
+  assert.equal(audit3d.yellowCount, cachedA.yellowCount);
+  assert.equal(audit3d.blueCount, cachedA.blueCount);
+  assert.equal(comp2d.redCount, cachedA.redCount);
+  assert.equal(comp2d.yellowCount, cachedA.yellowCount);
+  assert.deepEqual(
+    audit3d.issues.map((i) => i.id),
+    cachedA.issues.map((i) => i.id),
+    '2D and 3D must share the exact same BimIssue IDs'
+  );
+});
+
+test('7.3 Hardened yellow waiver auto-invalidates on numeric worsening AND on red escalation', () => {
+  // Part A: Metric worsening auto-invalidation (bedside clearance 440mm -> waived -> moved to 410mm -> auto-invalidated!)
+  const baseDoc = makeBaseBoxDoc();
+  // W4 inner face x=120. Bed width 1800 centered at x=1460 -> left edge 560 -> gap = 440mm (yellow: 380 <= 440 < 500)
+  const prop440 = makeEmptyProposal({
+    furniture_blocks: [
+      { block_name: 'BED_1800x2000', room_id: 'R1', insert_point: [1460, 1400], rotation_deg: 0, width: 1800, depth: 2000 },
+    ],
+  });
+  const docA: BimDocument = { ...baseDoc, design_proposals: [prop440] };
+  const auditBefore = runUnifiedAudit(docA, prop440);
+  const bedYellow = auditBefore.issues.find((i) => i.id === 'erg04_bed_0_左侧床边');
+  assert.ok(bedYellow && bedYellow.severity === 'yellow', '440mm bedside gap must produce yellow warning');
+  assert.equal(bedYellow.metricSnapshot?.actual_mm, 440);
+
+  // Waive this yellow warning
+  const docWaived = applyYellowIssueWaiver(docA, 'P1', bedYellow, '业主接受单侧紧凑过道');
+  const waivedProp = docWaived.design_proposals[0];
+  assert.equal(waivedProp.waived_issue_ids?.[bedYellow.id]?.severity, 'yellow');
+  assert.equal(waivedProp.waived_issue_ids?.[bedYellow.id]?.metric_snapshot?.actual_mm, 440);
+
+  const auditWaived = runUnifiedAudit(docWaived, waivedProp);
+  const bedAfterWaive = auditWaived.issues.find((i) => i.id === bedYellow.id)!;
+  assert.equal(bedAfterWaive.waived, true, 'Matching yellow issue must be validly waived');
+  assert.equal(auditWaived.yellowWaivedCount, 1);
+  assert.equal(auditWaived.yellowCount, auditBefore.yellowCount - 1);
+
+  // Edit worsens the clearance from 440mm -> 410mm (still yellow, but worse by 30mm)
+  const worsenedProp: DesignProposal = {
+    ...waivedProp,
+    furniture_blocks: [
+      { ...waivedProp.furniture_blocks[0], insert_point: [1430, 1400] },
+    ],
+  };
+  const auditWorsened = runUnifiedAudit({ ...docWaived, design_proposals: [worsenedProp] }, worsenedProp);
+  const bedWorsened = auditWorsened.issues.find((i) => i.id === bedYellow.id)!;
+  assert.equal(bedWorsened.severity, 'yellow');
+  assert.equal(bedWorsened.waived, false, 'Waiver MUST auto-invalidate when clearance worsens from 440mm to 410mm');
+  assert.equal(bedWorsened.waiverInvalidatedReason, 'metric_worsened');
+  assert.ok(auditWorsened.invalidatedWaiverIds.includes(bedYellow.id));
+
+  // Unwaive reducer cleans record cleanly
+  const docUnwaived = removeYellowIssueWaiver(docWaived, 'P1', bedYellow.id);
+  assert.equal(docUnwaived.design_proposals[0].waived_issue_ids, undefined);
+
+  // Part B: Red escalation auto-invalidation (estimated beam clash -> yellow -> waived -> verified beam -> red -> auto-invalidated!)
+  const beamEstDoc = makeBaseBoxDoc({
+    meta: { slab_height_mm: 2800, slab_height_source: 'estimated', floor_buildup_mm: 50, floor_buildup_source: 'verified' },
+    beams: [{ id: 'B_W', start: [2000, 400], end: [5000, 400], width_lk: 300, height_lg: 600, source: 'estimated' }],
+  });
+  const wardProp = makeEmptyProposal({
+    furniture_blocks: [
+      { block_name: 'WARDROBE_2400', room_id: 'R1', insert_point: [3500, 500], rotation_deg: 0, width: 2400, depth: 600 },
+    ],
+  });
+  const beamDocWithProp: BimDocument = { ...beamEstDoc, design_proposals: [wardProp] };
+  const beamYellow = runUnifiedAudit(beamDocWithProp, wardProp).issues.find((i) => i.id === 'beam02_cab_B_W_0')!;
+  assert.equal(beamYellow.severity, 'yellow');
+
+  const docBeamWaived = applyYellowIssueWaiver(beamDocWithProp, 'P1', beamYellow, '暂按估算梁高继续排布');
+  const auditBeamWaived = runUnifiedAudit(docBeamWaived, docBeamWaived.design_proposals[0]);
+  assert.equal(auditBeamWaived.issues.find((i) => i.id === 'beam02_cab_B_W_0')?.waived, true);
+
+  // Now user verifies actual beam is indeed 600mm -> escalates to RED -> waiver MUST auto-invalidate!
+  const docBeamVerified: BimDocument = {
+    ...docBeamWaived,
+    meta: { ...docBeamWaived.meta, slab_height_source: 'verified' },
+    base_structure: {
+      ...docBeamWaived.base_structure,
+      beams: [{ ...docBeamWaived.base_structure.beams[0], source: 'verified' }],
+    },
+  };
+  const auditEscalated = runUnifiedAudit(docBeamVerified, docBeamVerified.design_proposals[0]);
+  const escalatedIssue = auditEscalated.issues.find((i) => i.id === 'beam02_cab_B_W_0')!;
+  assert.equal(escalatedIssue.severity, 'red');
+  assert.equal(escalatedIssue.waived, false, 'Waiver MUST auto-invalidate when yellow issue escalates to red');
+  assert.equal(escalatedIssue.waiverInvalidatedReason, 'escalated_to_red');
+  assert.ok(auditEscalated.invalidatedWaiverIds.includes('beam02_cab_B_W_0'));
+
+  // Direct waiving of a red issue must be rejected as no-op
+  const rejected = applyYellowIssueWaiver(docBeamVerified, 'P1', escalatedIssue, '强行豁免红灯');
+  assert.strictEqual(rejected, docBeamVerified, 'applyYellowIssueWaiver must refuse red issues');
 });
 
 console.log(`\nALL BIM RULE & SSOT TESTS PASSED (${passedTests}/${passedTests})\n`);

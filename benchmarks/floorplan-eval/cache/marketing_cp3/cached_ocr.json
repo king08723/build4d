@@ -1,0 +1,152 @@
+[
+  {
+    "text": "?",
+    "confidence": 0.572,
+    "center_px": [
+      862,
+      170.5
+    ],
+    "bbox_px": [
+      [
+        855,
+        165
+      ],
+      [
+        869,
+        165
+      ],
+      [
+        869,
+        176
+      ],
+      [
+        855,
+        176
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "250",
+    "confidence": 0.988,
+    "center_px": [
+      853.5,
+      620.5
+    ],
+    "bbox_px": [
+      [
+        844,
+        612
+      ],
+      [
+        863,
+        612
+      ],
+      [
+        863,
+        629
+      ],
+      [
+        844,
+        629
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "1710",
+    "confidence": 0.9985,
+    "center_px": [
+      912.5,
+      620.5
+    ],
+    "bbox_px": [
+      [
+        900,
+        613
+      ],
+      [
+        925,
+        613
+      ],
+      [
+        925,
+        628
+      ],
+      [
+        900,
+        628
+      ]
+    ],
+    "parsed_kind": "dimension_mm",
+    "numeric_value": 1710,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "20",
+    "confidence": 0.549,
+    "center_px": [
+      969,
+      621
+    ],
+    "bbox_px": [
+      [
+        960,
+        612
+      ],
+      [
+        978,
+        612
+      ],
+      [
+        978,
+        630
+      ],
+      [
+        960,
+        630
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "家装室内设计",
+    "confidence": 0.9974,
+    "center_px": [
+      941.75,
+      655.75
+    ],
+    "bbox_px": [
+      [
+        838,
+        638
+      ],
+      [
+        1046,
+        641
+      ],
+      [
+        1046,
+        674
+      ],
+      [
+        837,
+        670
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  }
+]

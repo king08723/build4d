@@ -187,6 +187,8 @@ export const CAD_LAYERS: CadLayerSpec[] = [
   },
 ];
 
+export const CURRENT_BIM_SCHEMA_VERSION = 2;
+
 export const DEFAULT_SLAB_HEIGHT_MM = 2800;
 export const DEFAULT_FLOOR_BUILDUP_MM = 50;
 export const DEFAULT_DOOR_TRIM_WIDTH_MM = 70;
@@ -194,14 +196,72 @@ export const DEFAULT_DOOR_HANDLE_DEPTH_MM = 60;
 
 export type DataProvenance = 'extracted' | 'estimated' | 'verified';
 
+export type MeasurementMode = 'estimated' | 'measured';
+
+export type ConstructionPhase =
+  | 'demolition'    // 1. 拆改
+  | 'masonry'       // 2. 砌筑
+  | 'mep_rough'     // 3. 水电隐蔽
+  | 'tiling'        // 4. 瓦工贴砖找平
+  | 'carpentry'     // 5. 木工吊顶
+  | 'painting'      // 6. 油漆乳胶漆
+  | 'installation'; // 7. 定制柜/洁具/家电安装
+
+export interface RoomFinishOffset {
+  /** Single-side wall finish build-up thickness in mm (e.g., 35mm wet tile, 15mm plaster/paint) */
+  wall_mm: number;
+  /** Floor finish build-up thickness in mm (e.g., 45mm tile, 25mm wood, 80mm underfloor heating) */
+  floor_mm: number;
+  /** Default ceiling drop reference in mm (e.g., 260mm wet aluminum ceiling, 0mm un-dropped main slab) */
+  ceiling_mm: number;
+  source?: DataProvenance;
+}
+
+export interface ClearanceEnvelopeSpec {
+  kind: 'door_swing' | 'fridge_door' | 'drawer_pull' | 'washer_door' | 'cabinet_door';
+  front_depth_mm: number;
+  side_gap_mm?: number;
+  open_angle_deg?: number;
+}
+
+export interface WaivedIssueMetricSnapshot {
+  /** Measured value in mm at waiver time (e.g., clearance distance, headroom) */
+  actual_mm?: number;
+  /** Required threshold in mm at waiver time */
+  required_mm?: number;
+  /** Normalized severity deficit in mm (higher = worse). If later deficit increases, waiver auto-invalidates. */
+  deficit_mm?: number;
+  /** Optional rule-specific numeric metric (e.g., overlap area, step delta, displacement mm) */
+  metric_value?: number;
+  worsen_direction?: 'higher_is_worse' | 'lower_is_worse';
+}
+
+export interface WaivedIssueRecord {
+  reason: string;
+  waived_at: number;
+  /** Only yellow warnings can be waived; if an issue later escalates to red, waiver auto-invalidates */
+  severity: 'yellow';
+  metric_snapshot?: WaivedIssueMetricSnapshot;
+}
+
 export interface FloorplanRegistration {
   imageWidthPx: number;
   imageHeightPx: number;
   scaleMmPerPx: number;
   offsetXMm: number;
   offsetYMm: number;
-  sourceType: 'cad' | 'photo' | 'sketch';
+  sourceType: 'cad' | 'marketing_color' | 'photo' | 'sketch';
   autoRectified: boolean;
+  purifierApplied?: boolean;
+  /** 2x3 affine matrix aligning normalized original raster to semantic vector coordinates */
+  underlayAlignMatrix?: [number, number, number, number, number, number];
+}
+
+export interface CalibrationMeta {
+  mmPerPixel: number;
+  source: 'ocr_area' | 'ocr_dimension' | 'arch_prior' | 'user_calibrated';
+  confidence: number;
+  referenceSummary: string;
 }
 
 export interface SiteChecklistItem {
@@ -238,7 +298,21 @@ export interface BimMeta {
   floor_buildup_source?: DataProvenance;
   /** Proportional bitmap registration metadata from auto-rectified source floorplan */
   registration?: FloorplanRegistration;
+  /** Scale calibration provenance and confidence */
+  calibration?: CalibrationMeta;
+  /** Parsing pipeline identifier */
+  pipeline_used?: 'semantic_cv_v2';
+  /** Schema version (v2 adds room-level finish_offset, measurement_mode, 4D phase, hardened waived_issue_ids) */
+  schema_version?: number;
+  /** Dual-track measurement accuracy mode */
+  measurement_mode?: MeasurementMode;
+  /** Wall IDs whose lengths have been field-measured and calibrated */
+  calibrated_wall_ids?: string[];
 }
+
+export type LoadBearingSource = 'pixel_verified' | 'inferred' | 'manual';
+
+export type WallStructuralRole = 'load_bearing_wall' | 'partition_wall' | 'column' | 'balcony_railing';
 
 export interface Wall {
   id: string;
@@ -247,9 +321,25 @@ export interface Wall {
   thickness: number; // Snapped to 100 / 120 / 180 / 200 / 240 mm
   is_load_bearing: boolean;
   demolishable: boolean;
+  phase?: ConstructionPhase;
+  /** Evidence provenance for structural load-bearing classification */
+  load_bearing_source?: LoadBearingSource;
+  /** 0..1 pixel-level centerline alignment confidence against source raster */
+  pixel_alignment_score?: number;
+  /** Fine-grained BIM structural role */
+  structural_role?: WallStructuralRole;
+  /** Whether AI-detected load-bearing status has been verified by the user */
+  user_verified?: boolean;
 }
 
-export type OpeningType = 'window' | 'door' | 'entry_door' | 'sliding_door' | 'bay_window';
+export type OpeningType =
+  | 'window'
+  | 'door'
+  | 'entry_door'
+  | 'sliding_door'
+  | 'bay_window'
+  | 'french_window'
+  | 'archway';
 export type SwingDir = 'left_in' | 'right_in' | 'left_out' | 'right_out' | null;
 
 export interface Opening {
@@ -266,6 +356,7 @@ export interface Opening {
   /** Door handle projection depth in mm (default 60) */
   handle_depth_mm?: number;
   source?: DataProvenance;
+  phase?: ConstructionPhase;
 }
 
 export interface Beam {
@@ -294,15 +385,23 @@ export interface MepNode {
   radius: number;
   movable: boolean;
   source?: DataProvenance;
+  /** Wet-zone rule-suggested ghost shaft awaiting 1-click user materialization */
+  is_suggested_ghost?: boolean;
+  /** Optional real polygon footprint in mm */
+  polygon?: Point2D[];
+  room_id?: string;
 }
 
 export interface Room {
   id: string;
   original_label: string;
+  room_type?: RoomFunctionKind | 'other';
   polygon: Point2D[];
   elevation_mm: number;
   elevation_source?: DataProvenance;
   adjacent_room_ids: string[];
+  /** Room-level finish construction build-up offsets (wall/floor/ceiling in mm) */
+  finish_offset?: RoomFinishOffset;
 }
 
 export type RoomFunctionKind =
@@ -330,6 +429,8 @@ export interface PostRenovationRoom {
   base_room_ids?: string[];
   is_wet_zone: boolean;
   source: 'reconstructed' | 'fallback_base';
+  /** Room-level finish construction build-up offsets (wall/floor/ceiling in mm) */
+  finish_offset?: RoomFinishOffset;
 }
 
 export interface BaseStructure {
@@ -351,6 +452,7 @@ export interface NewWall {
   end: Point2D;
   thickness: number;
   material: 'light_brick' | 'gypsum_board' | 'glass_partition';
+  phase?: ConstructionPhase;
 }
 
 export interface FurnitureBlock {
@@ -364,6 +466,8 @@ export interface FurnitureBlock {
   ac_type?: 'wall_split' | 'ducted' | 'central';
   z_min_mm?: number;
   z_max_mm?: number;
+  phase?: ConstructionPhase;
+  clearance_envelope?: ClearanceEnvelopeSpec;
 }
 
 export type ProposalMepSystem = 'electrical' | 'plumbing';
@@ -393,6 +497,7 @@ export interface ProposalMepPoint {
   host_wall_load_bearing?: boolean;
   safety_warning?: string;
   source: 'auto' | 'manual';
+  phase?: ConstructionPhase;
 }
 
 export const MEP_POINT_META: Record<
@@ -491,6 +596,7 @@ export interface CeilingZone {
   material_label: string;
   note?: string;
   source?: 'auto' | 'manual';
+  phase?: ConstructionPhase;
 }
 
 export interface CurtainBox {
@@ -562,6 +668,7 @@ export interface LuminairePoint {
   shifted_for_obstacle?: boolean;
   host_furniture_index?: number;
   source?: 'auto' | 'manual';
+  phase?: ConstructionPhase;
 }
 
 export interface LightingCircuit {
@@ -702,6 +809,7 @@ export interface PavingZone {
   /** Bound A-05 drain_outlet MEP point ID so moving the drain updates the floor slope arrow */
   drain_mep_id?: string;
   source?: 'auto' | 'manual';
+  phase?: ConstructionPhase;
 }
 
 export interface ThresholdStone {
@@ -744,6 +852,8 @@ export interface DesignProposal {
   alignment_confidence?: number;
   /** Site verification checklist items derived from hidden/unlabeled engineering items */
   site_checklist?: SiteChecklistItem[];
+  /** Waived yellow warning records keyed by deterministic issue.id; auto-invalidated on worsening or red escalation */
+  waived_issue_ids?: Record<string, WaivedIssueRecord>;
 }
 
 export interface DesignPlanAsset {
@@ -755,10 +865,22 @@ export interface DesignPlanAsset {
   imageDataUrl: string;
   /** Optional raw base64 present right after AI generation */
   imageBase64?: string;
-  /** Linked BIM proposal ID after Step C joint-parse (null/undefined = unlinked draft) */
+  /** Linked BIM proposal ID after Step C joint-parse or Scheme B generation (null/undefined = unlinked draft) */
   proposalId?: string | null;
   /** Generation batch identifier */
   batchId?: string | null;
+  /** Render style preset ID used to generate this colored floorplan */
+  styleId?: string;
+  /** QA overall score (0..100) from Scheme B dual-gate verification */
+  qaScore?: number;
+  /** Whether the plan passed both pixel check & 4-redline Vision QA */
+  qaPassed?: boolean;
+  /** Human-readable summary of QA checks and retry outcome */
+  qaReportSummary?: string;
+  /** Lightweight preview data URL of zoning_guide / structure_base */
+  constraintPreviewUrl?: string;
+  /** Capability degradations applied when generating this plan */
+  degradationApplied?: string[];
   createdAt: number;
   persisted?: boolean;
 }
@@ -833,6 +955,7 @@ export interface ComplianceReport {
   issues?: import('../lib/rules/types').BimIssue[];
   redCount?: number;
   yellowCount?: number;
+  yellowWaivedCount?: number;
   blueCount?: number;
   siteChecklist?: SiteChecklistItem[];
 }
@@ -886,6 +1009,210 @@ export function polygonCentroid(polygon: Point2D[]): Point2D {
     sy += y;
   }
   return [sx / polygon.length, sy / polygon.length];
+}
+
+function pointToPolygonSignedDist(px: number, py: number, polygon: Point2D[]): number {
+  let inside = false;
+  let minDistSq = Infinity;
+  const n = polygon.length;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const [ax, ay] = polygon[i];
+    const [bx, by] = polygon[j];
+    if ((ay > py) !== (by > py) && px < ((bx - ax) * (py - ay)) / (by - ay) + ax) {
+      inside = !inside;
+    }
+    const dx = bx - ax;
+    const dy = by - ay;
+    const l2 = dx * dx + dy * dy;
+    let cx = ax;
+    let cy = ay;
+    if (l2 > 1e-6) {
+      const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2));
+      cx = ax + t * dx;
+      cy = ay + t * dy;
+    }
+    const dSq = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+    if (dSq < minDistSq) minDistSq = dSq;
+  }
+  const dist = Math.sqrt(minDistSq);
+  return inside ? dist : -dist;
+}
+
+/**
+ * Compute Pole of Inaccessibility (Polylabel) for a 2D polygon so room labels
+ * always sit strictly inside concave/L-shaped rooms at maximum distance from walls.
+ */
+export function polygonLabelAnchor(polygon: Point2D[], precisionMm = 20): Point2D {
+  if (polygon.length === 0) return [0, 0];
+  if (polygon.length < 3) return polygonCentroid(polygon);
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const [x, y] of polygon) {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  const width = maxX - minX;
+  const height = maxY - minY;
+  const cellSize = Math.min(width, height);
+  if (cellSize <= 1e-3) return [minX, minY];
+
+  interface Cell {
+    x: number;
+    y: number;
+    h: number;
+    d: number;
+    max: number;
+  }
+  const makeCell = (x: number, y: number, h: number): Cell => {
+    const d = pointToPolygonSignedDist(x, y, polygon);
+    return { x, y, h, d, max: d + h * Math.SQRT2 };
+  };
+
+  const queue: Cell[] = [];
+  const h0 = cellSize / 2;
+  for (let x = minX; x < maxX; x += cellSize) {
+    for (let y = minY; y < maxY; y += cellSize) {
+      queue.push(makeCell(x + h0, y + h0, h0));
+    }
+  }
+
+  // Seed best with centroid and bbox center
+  const [cx, cy] = polygonCentroid(polygon);
+  let best = makeCell(cx, cy, 0);
+  const bboxCell = makeCell(minX + width / 2, minY + height / 2, 0);
+  if (bboxCell.d > best.d) best = bboxCell;
+
+  let iters = 0;
+  while (queue.length > 0 && iters < 600) {
+    iters++;
+    // Pop cell with highest max potential
+    let bestIdx = 0;
+    for (let i = 1; i < queue.length; i++) {
+      if (queue[i].max > queue[bestIdx].max) bestIdx = i;
+    }
+    const cell = queue.splice(bestIdx, 1)[0];
+    if (cell.d > best.d) best = cell;
+    if (cell.max - best.d <= precisionMm) continue;
+
+    const h = cell.h / 2;
+    if (h < precisionMm * 0.25) continue;
+    queue.push(
+      makeCell(cell.x - h, cell.y - h, h),
+      makeCell(cell.x + h, cell.y - h, h),
+      makeCell(cell.x - h, cell.y + h, h),
+      makeCell(cell.x + h, cell.y + h, h)
+    );
+  }
+
+  return [Math.round(best.x), Math.round(best.y)];
+}
+
+export interface FilteredDimensionAxesResult {
+  bounds: { minX: number; minY: number; maxX: number; maxY: number };
+  xAxes: number[];
+  yAxes: number[];
+}
+
+/**
+ * Compute clean, clutter-free exterior dimension chain axes from walls & major openings (>= 300mm).
+ * Guarantees:
+ *   1. xAxes[0] === bounds.minX && xAxes[last] === bounds.maxX
+ *   2. sum(segment_dims) === total_dim === wall_bbox_span
+ *   3. No overlapping tick clutter (adjacent ticks separated by >= minGapMm)
+ */
+export function computeFilteredDimensionAxes(
+  walls: Wall[],
+  openings: Opening[] = [],
+  minGapMm = 300
+): FilteredDimensionAxesResult {
+  if (walls.length === 0) {
+    return {
+      bounds: { minX: 0, minY: 0, maxX: 10800, maxY: 8200 },
+      xAxes: [0, 10800],
+      yAxes: [0, 8200],
+    };
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const rawX: number[] = [];
+  const rawY: number[] = [];
+
+  for (const w of walls) {
+    const x0 = Math.round(w.start[0]);
+    const y0 = Math.round(w.start[1]);
+    const x1 = Math.round(w.end[0]);
+    const y1 = Math.round(w.end[1]);
+    minX = Math.min(minX, x0, x1);
+    maxX = Math.max(maxX, x0, x1);
+    minY = Math.min(minY, y0, y1);
+    maxY = Math.max(maxY, y0, y1);
+
+    // Emit primary wall axis coordinates
+    if (Math.abs(x1 - x0) <= 50) {
+      rawX.push(Math.round((x0 + x1) / 2));
+    } else {
+      rawX.push(x0, x1);
+    }
+    if (Math.abs(y1 - y0) <= 50) {
+      rawY.push(Math.round((y0 + y1) / 2));
+    } else {
+      rawY.push(y0, y1);
+    }
+  }
+
+  // Include major exterior/perimeter opening endpoints (>= minGapMm)
+  const wallById = new Map(walls.map((w) => [w.id, w]));
+  for (const op of openings) {
+    if (op.width < minGapMm) continue;
+    const host = wallById.get(op.wall_id);
+    if (!host) continue;
+    const wlen = wallLengthMm(host.start, host.end);
+    if (wlen < 1) continue;
+    const ux = (host.end[0] - host.start[0]) / wlen;
+    const uy = (host.end[1] - host.start[1]) / wlen;
+    const p0x = Math.round(host.start[0] + ux * op.offset_from_start);
+    const p0y = Math.round(host.start[1] + uy * op.offset_from_start);
+    const p1x = Math.round(host.start[0] + ux * (op.offset_from_start + op.width));
+    const p1y = Math.round(host.start[1] + uy * (op.offset_from_start + op.width));
+    if (Math.abs(uy) <= 0.1 && Math.abs(p0y - minY) <= 600) {
+      rawX.push(p0x, p1x);
+    }
+    if (Math.abs(ux) <= 0.1 && Math.abs(p0x - minX) <= 600) {
+      rawY.push(p0y, p1y);
+    }
+  }
+
+  const filterAxis = (coords: number[], lo: number, hi: number): number[] => {
+    const span = hi - lo;
+    if (span <= 0) return [lo];
+    if (span < minGapMm) return [lo, hi];
+    const sorted = Array.from(new Set(coords.map((v) => Math.max(lo, Math.min(hi, Math.round(v)))))).sort(
+      (a, b) => a - b
+    );
+    const out: number[] = [lo];
+    for (const v of sorted) {
+      if (v <= lo || v >= hi) continue;
+      if (v - out[out.length - 1] >= minGapMm && hi - v >= minGapMm) {
+        out.push(v);
+      }
+    }
+    out.push(hi);
+    return out;
+  };
+
+  return {
+    bounds: { minX, minY, maxX, maxY },
+    xAxes: filterAxis(rawX, minX, maxX),
+    yAxes: filterAxis(rawY, minY, maxY),
+  };
 }
 
 export function wallLengthMm(start: Point2D, end: Point2D): number {

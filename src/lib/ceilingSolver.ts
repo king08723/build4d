@@ -172,7 +172,7 @@ export function generateCeilingAndLightingPlan(
   const activeWindows = base.openings.filter(
     (o) =>
       !isOpeningDemolished(o, wallMap.get(o.wall_id), proposal) &&
-      (o.type === 'window' || o.type === 'bay_window')
+      (o.type === 'window' || o.type === 'bay_window' || o.type === 'french_window')
   );
   for (const win of activeWindows) {
     const wall = wallMap.get(win.wall_id);

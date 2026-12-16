@@ -1,0 +1,122 @@
+[
+  {
+    "text": "小孩度",
+    "confidence": 0.5111,
+    "center_px": [
+      194.5,
+      204.25
+    ],
+    "bbox_px": [
+      [
+        171,
+        198
+      ],
+      [
+        214,
+        190
+      ],
+      [
+        218,
+        210
+      ],
+      [
+        175,
+        219
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "书度（手功能癌)",
+    "confidence": 0.7155,
+    "center_px": [
+      524,
+      263
+    ],
+    "bbox_px": [
+      [
+        481,
+        262
+      ],
+      [
+        561,
+        241
+      ],
+      [
+        567,
+        264
+      ],
+      [
+        487,
+        285
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "套层",
+    "confidence": 0.6121,
+    "center_px": [
+      183,
+      334
+    ],
+    "bbox_px": [
+      [
+        150,
+        326
+      ],
+      [
+        210,
+        313
+      ],
+      [
+        216,
+        342
+      ],
+      [
+        156,
+        355
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "4",
+    "confidence": 0.5991,
+    "center_px": [
+      311,
+      357.5
+    ],
+    "bbox_px": [
+      [
+        288,
+        351
+      ],
+      [
+        329,
+        342
+      ],
+      [
+        334,
+        364
+      ],
+      [
+        293,
+        373
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  }
+]

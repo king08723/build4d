@@ -30,7 +30,6 @@ interface BoqWorkspaceProps {
   onDownloadCsv: () => void;
   onGoToBaseStage: () => void;
   onGoToDesignStage: () => void;
-  onLoadSample88?: () => void;
 }
 
 type BoqTab = 'boq' | 'rooms';
@@ -74,7 +73,6 @@ export const BoqWorkspace: React.FC<BoqWorkspaceProps> = ({
   onDownloadCsv,
   onGoToBaseStage,
   onGoToDesignStage,
-  onLoadSample88,
 }) => {
   const [activeTab, setActiveTab] = useState<BoqTab>('boq');
   const [categoryFilter, setCategoryFilter] = useState<BoqCategoryId | 'all'>('all');
@@ -128,15 +126,6 @@ export const BoqWorkspace: React.FC<BoqWorkspaceProps> = ({
               {!hasFloorplan ? '前往底图' : '前往方案'}
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
-            {!hasFloorplan && onLoadSample88 && (
-              <button
-                type="button"
-                onClick={onLoadSample88}
-                className="h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap cursor-pointer"
-              >
-                载入样板
-              </button>
-            )}
           </div>
         </div>
       </main>

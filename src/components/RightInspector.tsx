@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { NumericCommitInput } from './ui/NumericCommitInput';
 import {
   ChevronDown,
   ChevronRight,
@@ -39,6 +40,7 @@ import {
   type PavingZone,
   type ProposalMepPoint,
   type ProposalMepPointKind,
+  type RoomFinishOffset,
   type SelectedEntity,
   type ThresholdStone,
   type Wall,
@@ -46,6 +48,10 @@ import {
   wallLengthMm,
 } from '../shared/bimSchema';
 import { CAD_BLOCK_LIBRARY, getBlockDefinition } from '../shared/cadBlocks';
+import {
+  getDefaultFinishOffsetForKind,
+  inferRoomFunctionKindFromLabel,
+} from '../shared/bimNormalizer';
 
 interface RightInspectorProps {
   isOpen: boolean;
@@ -69,7 +75,12 @@ interface RightInspectorProps {
   onDeleteMep: (id: string) => void;
   onUpdateRoom?: (
     roomId: string,
-    patch: { elevation_mm?: number; elevation_source?: DataProvenance; original_label?: string }
+    patch: {
+      elevation_mm?: number;
+      elevation_source?: DataProvenance;
+      original_label?: string;
+      finish_offset?: RoomFinishOffset;
+    }
   ) => void;
   onDeleteRoom?: (roomId: string) => void;
   onUpdateFurniture: (index: number, furn: FurnitureBlock) => void;
@@ -91,6 +102,8 @@ interface RightInspectorProps {
   onQuickSelectEntity?: (entity: SelectedEntity, targetSheet?: 'ceiling' | 'lighting' | 'paving') => void;
   onInsertFurnitureBlock: (blockName: string) => void;
   onUpdateMeta: (patch: Partial<BimDocument['meta']>) => void;
+  onOpenWallElevation?: (wallId: string, face: 'front' | 'back') => void;
+  onSolveWallLength?: (wallId: string, targetLengthMm: number, linkCorners: boolean) => void;
 }
 
 const WALL_THICKNESS_OPTIONS = [100, 120, 180, 200, 240];
@@ -144,6 +157,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onQuickSelectEntity,
   onInsertFurnitureBlock,
   onUpdateMeta,
+  onOpenWallElevation,
+  onSolveWallLength,
 }) => {
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({
     meta: true,
@@ -220,8 +235,80 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             <span className="font-mono tabular-nums font-medium text-slate-900">{len} mm</span>
           </div>
 
+          {!isBaselineLocked && onSolveWallLength && (
+            <div className="p-2 rounded-md border border-slate-200/80 bg-slate-50/70 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-medium text-slate-600">实测净长校准 (mm)</label>
+                <span className="text-[10px] text-emerald-700">锁定墙角联动</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  key={`${wall.id}_${len}`}
+                  type="number"
+                  min={300}
+                  max={50000}
+                  step={10}
+                  defaultValue={len}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      const val = Number((e.target as HTMLInputElement).value);
+                      if (Number.isFinite(val) && val >= 300) {
+                        onSolveWallLength(wall.id, val, true);
+                      }
+                    }
+                  }}
+                  onBlur={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val) && val >= 300 && Math.abs(val - len) >= 1) {
+                      onSolveWallLength(wall.id, val, true);
+                    }
+                  }}
+                  className={inputCls}
+                />
+              </div>
+            </div>
+          )}
+
+          {onOpenWallElevation && (
+            <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={() => onOpenWallElevation(wall.id, 'front')}
+                className="h-7 px-2 rounded-md border border-blue-200 bg-blue-50/70 hover:bg-blue-100/80 text-blue-700 text-[11px] font-medium cursor-pointer transition-colors"
+              >
+                展开正面立面
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenWallElevation(wall.id, 'back')}
+                className="h-7 px-2 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-medium cursor-pointer transition-colors"
+              >
+                展开背面立面
+              </button>
+            </div>
+          )}
+
           <div>
-            <label className={labelCls}>结构属性</label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-[11px] font-medium text-slate-500">结构属性</label>
+              {wall.load_bearing_source && (
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
+                    wall.load_bearing_source === 'pixel_verified'
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
+                      : wall.load_bearing_source === 'manual'
+                        ? 'bg-slate-100 text-slate-600 border border-slate-200'
+                        : 'bg-amber-50 text-amber-700 border border-amber-200/80'
+                  }`}
+                >
+                  {wall.load_bearing_source === 'pixel_verified'
+                    ? '实心像素确认'
+                    : wall.load_bearing_source === 'manual'
+                      ? '人工确认'
+                      : 'AI 推断 · 建议复核'}
+                </span>
+              )}
+            </div>
             <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 rounded-md">
               <button
                 type="button"
@@ -232,6 +319,9 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     is_load_bearing: true,
                     demolishable: false,
                     thickness: wall.thickness < 180 ? 200 : wall.thickness,
+                    structural_role: wall.structural_role === 'column' ? 'column' : 'load_bearing_wall',
+                    load_bearing_source: 'manual',
+                    user_verified: true,
                   })
                 }
                 className={`py-1 text-[11px] font-medium rounded transition-colors cursor-pointer disabled:opacity-50 ${
@@ -249,6 +339,9 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     is_load_bearing: false,
                     demolishable: true,
                     thickness: wall.thickness > 180 ? 120 : wall.thickness,
+                    structural_role: 'partition_wall',
+                    load_bearing_source: 'manual',
+                    user_verified: true,
                   })
                 }
                 className={`py-1 text-[11px] font-medium rounded transition-colors cursor-pointer disabled:opacity-50 ${
@@ -258,6 +351,49 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 非承重
               </button>
             </div>
+            <div className="mt-2">
+              <label className={labelCls}>结构角色</label>
+              <select
+                disabled={isBaselineLocked}
+                value={
+                  wall.structural_role ||
+                  (wall.is_load_bearing ? 'load_bearing_wall' : 'partition_wall')
+                }
+                onChange={(e) => {
+                  const role = e.target.value as NonNullable<Wall['structural_role']>;
+                  const isLoad = role === 'load_bearing_wall' || role === 'column';
+                  onUpdateWall({
+                    ...wall,
+                    structural_role: role,
+                    is_load_bearing: isLoad,
+                    demolishable: !isLoad,
+                    user_verified: true,
+                    load_bearing_source: 'manual',
+                  });
+                }}
+                className={selectCls}
+              >
+                <option value="load_bearing_wall">承重墙 / 剪力墙</option>
+                <option value="partition_wall">非承重隔墙</option>
+                <option value="column">独立结构柱</option>
+                <option value="balcony_railing">阳台栏板</option>
+              </select>
+            </div>
+            {wall.is_load_bearing && wall.user_verified === false && !isBaselineLocked && (
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateWall({
+                    ...wall,
+                    user_verified: true,
+                    load_bearing_source: 'manual',
+                  })
+                }
+                className="mt-2 w-full h-7 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 hover:bg-emerald-100 text-[11px] font-medium cursor-pointer transition-colors"
+              >
+                确认承重无误（转为人工确认）
+              </button>
+            )}
           </div>
 
           <div>
@@ -284,53 +420,41 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className={labelCls}>起点 X</label>
-              <input
-                type="number"
+              <NumericCommitInput
                 step={10}
                 disabled={isBaselineLocked}
                 value={wall.start[0]}
-                onChange={(e) =>
-                  onUpdateWall({ ...wall, start: [Number(e.target.value) || 0, wall.start[1]] })
-                }
+                onCommit={(v) => onUpdateWall({ ...wall, start: [v, wall.start[1]] })}
                 className={inputCls}
               />
             </div>
             <div>
               <label className={labelCls}>起点 Y</label>
-              <input
-                type="number"
+              <NumericCommitInput
                 step={10}
                 disabled={isBaselineLocked}
                 value={wall.start[1]}
-                onChange={(e) =>
-                  onUpdateWall({ ...wall, start: [wall.start[0], Number(e.target.value) || 0] })
-                }
+                onCommit={(v) => onUpdateWall({ ...wall, start: [wall.start[0], v] })}
                 className={inputCls}
               />
             </div>
             <div>
               <label className={labelCls}>终点 X</label>
-              <input
-                type="number"
+              <NumericCommitInput
                 step={10}
                 disabled={isBaselineLocked}
                 value={wall.end[0]}
-                onChange={(e) =>
-                  onUpdateWall({ ...wall, end: [Number(e.target.value) || 0, wall.end[1]] })
-                }
+                onCommit={(v) => onUpdateWall({ ...wall, end: [v, wall.end[1]] })}
                 className={inputCls}
               />
             </div>
             <div>
               <label className={labelCls}>终点 Y</label>
-              <input
-                type="number"
+              <NumericCommitInput
                 step={10}
                 disabled={isBaselineLocked}
                 value={wall.end[1]}
-                onChange={(e) =>
-                  onUpdateWall({ ...wall, end: [wall.end[0], Number(e.target.value) || 0] })
-                }
+                onCommit={(v) => onUpdateWall({ ...wall, end: [wall.end[0], v] })}
                 className={inputCls}
               />
             </div>
@@ -380,10 +504,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               className={selectCls}
             >
               <option value="window">普通窗</option>
-              <option value="bay_window">飘窗 / 落地窗</option>
+              <option value="bay_window">飘窗</option>
+              <option value="french_window">落地窗</option>
               <option value="door">平开门</option>
               <option value="entry_door">入户门</option>
               <option value="sliding_door">推拉门</option>
+              <option value="archway">垭口</option>
             </select>
           </div>
 
@@ -888,6 +1014,108 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               负值表示下沉（如卫生间 -20、阳台 -40），正值表示抬高地台。修改后自动升级为已核实并同步 3D 地面与铺贴。
             </p>
           </div>
+
+          {(() => {
+            const roomKind = postRoom?.function_kind ?? inferRoomFunctionKindFromLabel(label);
+            const currentFinish: RoomFinishOffset =
+              postRoom?.finish_offset ??
+              linkedBaseRoom?.finish_offset ??
+              getDefaultFinishOffsetForKind(roomKind, document.meta.floor_buildup_mm);
+
+            const updateFinish = (patch: Partial<RoomFinishOffset>) => {
+              onUpdateRoom?.(roomId, {
+                finish_offset: {
+                  ...currentFinish,
+                  ...patch,
+                  source: 'verified',
+                },
+              });
+            };
+
+            return (
+              <div className="space-y-2 border-t border-slate-200/80 pt-2.5">
+                <div className="flex items-center justify-between">
+                  <label className={labelCls}>完成面构造厚度 (mm)</label>
+                  {renderProvenanceBadge(currentFinish.source)}
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <div>
+                    <span className="block text-[10px] text-slate-500 mb-0.5">单面墙厚</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={200}
+                      step={5}
+                      value={currentFinish.wall_mm}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (!Number.isFinite(v)) return;
+                        updateFinish({ wall_mm: Math.max(0, Math.min(200, Math.round(v))) });
+                      }}
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-slate-500 mb-0.5">地面抬高</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={300}
+                      step={5}
+                      value={currentFinish.floor_mm}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (!Number.isFinite(v)) return;
+                        updateFinish({ floor_mm: Math.max(0, Math.min(300, Math.round(v))) });
+                      }}
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-slate-500 mb-0.5">顶面下挂</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={800}
+                      step={10}
+                      value={currentFinish.ceiling_mm}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (!Number.isFinite(v)) return;
+                        updateFinish({ ceiling_mm: Math.max(0, Math.min(800, Math.round(v))) });
+                      }}
+                      className={inputCls}
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {[
+                    { label: '厨卫贴砖', wall_mm: 35, floor_mm: 45, ceiling_mm: 260 },
+                    { label: '客餐地砖', wall_mm: 15, floor_mm: 45, ceiling_mm: 0 },
+                    { label: '卧室地板', wall_mm: 15, floor_mm: 25, ceiling_mm: 0 },
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() =>
+                        updateFinish({
+                          wall_mm: preset.wall_mm,
+                          floor_mm: preset.floor_mm,
+                          ceiling_mm: preset.ceiling_mm,
+                        })
+                      }
+                      className="py-1 text-[10px] rounded border bg-white text-slate-600 border-slate-200 hover:bg-slate-50 cursor-pointer"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[10px] text-slate-500 leading-relaxed">
+                  统一审核引擎自动按「毛坯净尺寸 - 完成面厚度」校核过道净宽与电器侧缝（如厨卫贴砖单面内缩 35mm）。
+                </p>
+              </div>
+            );
+          })()}
         </div>
       </div>
     );
@@ -933,14 +1161,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className={labelCls}>X (mm)</label>
-              <input
-                type="number"
+              <NumericCommitInput
                 step={50}
                 value={furn.insert_point[0]}
-                onChange={(e) =>
+                onCommit={(v) =>
                   onUpdateFurniture(index, {
                     ...furn,
-                    insert_point: [Number(e.target.value) || 0, furn.insert_point[1]],
+                    insert_point: [v, furn.insert_point[1]],
                   })
                 }
                 className={inputCls}
@@ -948,14 +1175,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </div>
             <div>
               <label className={labelCls}>Y (mm)</label>
-              <input
-                type="number"
+              <NumericCommitInput
                 step={50}
                 value={furn.insert_point[1]}
-                onChange={(e) =>
+                onCommit={(v) =>
                   onUpdateFurniture(index, {
                     ...furn,
-                    insert_point: [furn.insert_point[0], Number(e.target.value) || 0],
+                    insert_point: [furn.insert_point[0], v],
                   })
                 }
                 className={inputCls}
@@ -963,25 +1189,23 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </div>
             <div>
               <label className={labelCls}>宽 W</label>
-              <input
-                type="number"
+              <NumericCommitInput
+                min={300}
+                max={6000}
                 step={50}
                 value={furn.width}
-                onChange={(e) =>
-                  onUpdateFurniture(index, { ...furn, width: Math.max(300, Number(e.target.value) || 600) })
-                }
+                onCommit={(v) => onUpdateFurniture(index, { ...furn, width: v })}
                 className={inputCls}
               />
             </div>
             <div>
               <label className={labelCls}>深 D</label>
-              <input
-                type="number"
+              <NumericCommitInput
+                min={300}
+                max={6000}
                 step={50}
                 value={furn.depth}
-                onChange={(e) =>
-                  onUpdateFurniture(index, { ...furn, depth: Math.max(300, Number(e.target.value) || 600) })
-                }
+                onCommit={(v) => onUpdateFurniture(index, { ...furn, depth: v })}
                 className={inputCls}
               />
             </div>
@@ -1091,16 +1315,15 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               <label className="text-[11px] text-slate-500">标高 H (mm)</label>
               <span className="text-[11px] font-mono tabular-nums text-slate-800">H+{mp.elevation_mm}</span>
             </div>
-            <input
-              type="number"
+            <NumericCommitInput
               step={50}
               min={0}
               max={2800}
               value={mp.elevation_mm}
-              onChange={(e) =>
+              onCommit={(v) =>
                 onUpdateMepPoint(index, {
                   ...mp,
-                  elevation_mm: Math.max(0, Number(e.target.value) || 0),
+                  elevation_mm: v,
                   source: 'manual',
                 })
               }
@@ -1127,14 +1350,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className={labelCls}>X (mm)</label>
-              <input
-                type="number"
+              <NumericCommitInput
                 step={10}
                 value={mp.position[0]}
-                onChange={(e) =>
+                onCommit={(v) =>
                   onUpdateMepPoint(index, {
                     ...mp,
-                    position: [Number(e.target.value) || 0, mp.position[1]],
+                    position: [v, mp.position[1]],
                     source: 'manual',
                   })
                 }
@@ -1143,14 +1365,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </div>
             <div>
               <label className={labelCls}>Y (mm)</label>
-              <input
-                type="number"
+              <NumericCommitInput
                 step={10}
                 value={mp.position[1]}
-                onChange={(e) =>
+                onCommit={(v) =>
                   onUpdateMepPoint(index, {
                     ...mp,
-                    position: [mp.position[0], Number(e.target.value) || 0],
+                    position: [mp.position[0], v],
                     source: 'manual',
                   })
                 }
@@ -1220,6 +1441,25 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             <span className="text-slate-500">净长</span>
             <span className="font-mono tabular-nums font-medium text-slate-900">{len} mm</span>
           </div>
+
+          {onOpenWallElevation && (
+            <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={() => onOpenWallElevation(nw.id || `nw_${index + 1}`, 'front')}
+                className="h-7 px-2 rounded-md border border-blue-200 bg-blue-50/70 hover:bg-blue-100/80 text-blue-700 text-[11px] font-medium cursor-pointer transition-colors"
+              >
+                展开正面立面
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenWallElevation(nw.id || `nw_${index + 1}`, 'back')}
+                className="h-7 px-2 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-medium cursor-pointer transition-colors"
+              >
+                展开背面立面
+              </button>
+            </div>
+          )}
 
           <div>
             <label className={labelCls}>材质</label>

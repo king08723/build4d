@@ -1,9 +1,34 @@
 import { create } from 'zustand';
 import type { WorkflowStage } from '../shared/bimSchema';
+import type { JobStageSnapshot } from '../shared/jobProgress';
+import type { ModelSlotId } from '../shared/modelConfig';
 import type { CvPreAnalysisResult } from '../lib/cvPreAnalyzer';
 import type { RectificationStats } from '../lib/floorplanRectifier';
 
 export type LeftDrawerTab = 'import' | 'ai' | 'audit' | 'layers';
+
+export interface ParseErrorDetail {
+  message: string;
+  code?: string;
+  slot?: ModelSlotId;
+  reasons?: string[];
+  originalPreviewDataUrl?: string;
+  failedSemanticPreviewDataUrl?: string;
+  rectifiedImageDataUrl?: string;
+  imageWidthPx?: number;
+  imageHeightPx?: number;
+}
+
+export interface ParsePipelineMeta {
+  sourceType?: string;
+  translatorModel?: string;
+  ocrItemCount?: number;
+  cvLatencyMs?: number;
+  retryCount?: number;
+  calibrationSource?: string;
+  calibrationSummary?: string;
+  semanticPreviewDataUrl?: string;
+}
 
 function readInitialTheme(): 'light' | 'dark' {
   try {
@@ -25,13 +50,17 @@ export interface WorkflowStoreState {
   appTheme: 'light' | 'dark';
   toastMessage: string | null;
 
-  // Stage 1: Vision & Auto-preprocess state
+  // Stage 1: Semantic Translation + Deterministic CV State
   cvResult: CvPreAnalysisResult | null;
   rectifiedOverlayUrl: string | null;
-  targetWidthMm: string;
+  semanticOverlayUrl: string | null;
+  scaleCalibrateHintVisible: boolean;
   isParsing: boolean;
   parseProgress: string | null;
+  parseStages: JobStageSnapshot[];
+  parseMeta: ParsePipelineMeta | null;
   parseError: string | null;
+  parseErrorDetail: ParseErrorDetail | null;
   rectificationStats: RectificationStats | null;
 
   // Stage 2: AI Spatial Planning state
@@ -49,10 +78,14 @@ export interface WorkflowStoreState {
 
   setCvResult: (res: CvPreAnalysisResult | null) => void;
   setRectifiedOverlayUrl: (url: string | null) => void;
-  setTargetWidthMm: (val: string) => void;
+  setSemanticOverlayUrl: (url: string | null) => void;
+  setScaleCalibrateHintVisible: (v: boolean) => void;
   setIsParsing: (v: boolean) => void;
   setParseProgress: (v: string | null) => void;
+  setParseStages: (stages: JobStageSnapshot[]) => void;
+  setParseMeta: (meta: ParsePipelineMeta | null) => void;
   setParseError: (v: string | null) => void;
+  setParseErrorDetail: (detail: ParseErrorDetail | null) => void;
   setRectificationStats: (stats: RectificationStats | null) => void;
 
   setClientBrief: (brief: string) => void;
@@ -71,10 +104,14 @@ export const useWorkflowStore = create<WorkflowStoreState>((set) => ({
 
   cvResult: null,
   rectifiedOverlayUrl: null,
-  targetWidthMm: '',
+  semanticOverlayUrl: null,
+  scaleCalibrateHintVisible: false,
   isParsing: false,
   parseProgress: null,
+  parseStages: [],
+  parseMeta: null,
   parseError: null,
+  parseErrorDetail: null,
   rectificationStats: null,
 
   clientBrief:
@@ -96,10 +133,14 @@ export const useWorkflowStore = create<WorkflowStoreState>((set) => ({
 
   setCvResult: (cvResult) => set({ cvResult }),
   setRectifiedOverlayUrl: (rectifiedOverlayUrl) => set({ rectifiedOverlayUrl }),
-  setTargetWidthMm: (targetWidthMm) => set({ targetWidthMm }),
+  setSemanticOverlayUrl: (semanticOverlayUrl) => set({ semanticOverlayUrl }),
+  setScaleCalibrateHintVisible: (scaleCalibrateHintVisible) => set({ scaleCalibrateHintVisible }),
   setIsParsing: (isParsing) => set({ isParsing }),
   setParseProgress: (parseProgress) => set({ parseProgress }),
+  setParseStages: (parseStages) => set({ parseStages }),
+  setParseMeta: (parseMeta) => set({ parseMeta }),
   setParseError: (parseError) => set({ parseError }),
+  setParseErrorDetail: (parseErrorDetail) => set({ parseErrorDetail }),
   setRectificationStats: (rectificationStats) => set({ rectificationStats }),
 
   setClientBrief: (clientBrief) => set({ clientBrief }),

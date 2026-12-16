@@ -17,10 +17,12 @@ import {
 } from '../shared/bimSchema';
 import { getBlockDefinition } from '../shared/cadBlocks';
 import {
+  type UnifiedAuditResult,
   buildRuleContext,
   evaluateClearanceZonesObb,
-  evaluateProposalRules,
+  getCachedUnifiedAudit,
 } from './rules';
+import { buildDoorSwingGeometry } from './rules/geometry2d';
 import { getActiveOpenings, getActiveWallSegments } from './wallGeometry';
 
 export interface RectBox {
@@ -40,6 +42,27 @@ export interface RoomClearBox {
   clearWidthMm: number;
   clearDepthMm: number;
   center: Point2D;
+  /** True when the room polygon is concave (e.g. L/T-shaped with corridor arm) and clearMin/Max reflects the largest inscribed primary zone */
+  isConcave?: boolean;
+  /** Raw outer bounding box of the room polygon before concave primary-zone extraction */
+  rawBounds?: RectBox;
+}
+
+export interface RoomUsableWall {
+  room_id: string;
+  side: 'north' | 'south' | 'east' | 'west';
+  /** Suggested furniture rotation_deg so that local -Y (back face) rests against this wall */
+  backRotationDeg: 0 | 90 | 180 | 270;
+  /** Inner wall surface coordinate along the perpendicular axis (Y for north/south, X for east/west) */
+  innerCoord: number;
+  /** Usable span along the parallel axis (X for north/south, Y for east/west) */
+  spanStart: number;
+  spanEnd: number;
+  lengthMm: number;
+  hasWindow: boolean;
+  hasDoor: boolean;
+  usableForTallCabinet: boolean;
+  usableForBedHead: boolean;
 }
 
 export interface ClearanceZoneEvaluation {
@@ -140,6 +163,110 @@ function polygonBounds(polygon: Point2D[]): RectBox {
   return { minX, minY, maxX, maxY };
 }
 
+function polygonAreaAbs(polygon: Point2D[]): number {
+  if (polygon.length < 3) return 0;
+  let area = 0;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    area += (polygon[j][0] + polygon[i][0]) * (polygon[j][1] - polygon[i][1]);
+  }
+  return Math.abs(area) / 2;
+}
+
+function clusterAxisCoords(coords: number[], tol = 35): number[] {
+  const sorted = [...coords].sort((a, b) => a - b);
+  const out: number[] = [];
+  for (const v of sorted) {
+    if (out.length === 0 || v - out[out.length - 1] > tol) {
+      out.push(v);
+    }
+  }
+  return out;
+}
+
+/**
+ * Computes the largest axis-aligned rectangle inscribed inside a concave room polygon
+ * (e.g., separating the main living/dining hall from a narrow 1.2m hallway arm in an L/T-shaped room).
+ * Penalizes corridor-like strips narrower than 1400mm so primary furniture zones are always selected.
+ */
+export function computeLargestInscribedRect(polygon: Point2D[]): RectBox {
+  const raw = polygonBounds(polygon);
+  if (polygon.length < 3) return raw;
+
+  let xs = clusterAxisCoords(polygon.map((p) => p[0]), 35);
+  let ys = clusterAxisCoords(polygon.map((p) => p[1]), 35);
+
+  // Fallback to uniform grid if vertex-induced grid is too coarse or too large
+  if (xs.length < 2 || ys.length < 2 || xs.length > 42 || ys.length > 42) {
+    const stepX = Math.max(120, Math.ceil((raw.maxX - raw.minX) / 28));
+    const stepY = Math.max(120, Math.ceil((raw.maxY - raw.minY) / 28));
+    xs = [];
+    for (let x = raw.minX; x < raw.maxX - 1; x += stepX) xs.push(x);
+    xs.push(raw.maxX);
+    ys = [];
+    for (let y = raw.minY; y < raw.maxY - 1; y += stepY) ys.push(y);
+    ys.push(raw.maxY);
+  }
+
+  const nx = xs.length - 1;
+  const ny = ys.length - 1;
+  if (nx < 1 || ny < 1) return raw;
+
+  const inside: boolean[][] = Array.from({ length: nx }, (_, ix) => {
+    const cx = (xs[ix] + xs[ix + 1]) / 2;
+    return Array.from({ length: ny }, (_, iy) => {
+      const cy = (ys[iy] + ys[iy + 1]) / 2;
+      return pointInPolygon([cx, cy], polygon);
+    });
+  });
+
+  // Prefix sum over X for fast row-interval inside test: rowAllInside(iy, ix1, ix2)
+  const prefix: number[][] = Array.from({ length: ny }, (_, iy) => {
+    const row = new Array<number>(nx + 1).fill(0);
+    for (let ix = 0; ix < nx; ix++) {
+      row[ix + 1] = row[ix] + (inside[ix][iy] ? 1 : 0);
+    }
+    return row;
+  });
+
+  let bestScore = -1;
+  let bestRect: RectBox = raw;
+
+  for (let ix1 = 0; ix1 < nx; ix1++) {
+    for (let ix2 = ix1 + 1; ix2 <= nx; ix2++) {
+      const spanCells = ix2 - ix1;
+      const w = xs[ix2] - xs[ix1];
+      if (w < 400) continue;
+
+      let runStart = -1;
+      for (let iy = 0; iy <= ny; iy++) {
+        const ok = iy < ny && prefix[iy][ix2] - prefix[iy][ix1] === spanCells;
+        if (ok) {
+          if (runStart < 0) runStart = iy;
+        } else if (runStart >= 0) {
+          const h = ys[iy] - ys[runStart];
+          if (h >= 400) {
+            const minSide = Math.min(w, h);
+            const corridorPenalty = minSide < 1400 ? 0.35 : 1;
+            const score = w * h * corridorPenalty;
+            if (score > bestScore) {
+              bestScore = score;
+              bestRect = {
+                minX: xs[ix1],
+                maxX: xs[ix2],
+                minY: ys[runStart],
+                maxY: ys[iy],
+              };
+            }
+          }
+          runStart = -1;
+        }
+      }
+    }
+  }
+
+  return bestScore > 0 ? bestRect : raw;
+}
+
 function getBuildingEnvelope(base: BaseStructure): RectBox {
   let minX = Infinity;
   let minY = Infinity;
@@ -236,7 +363,12 @@ export function computeRoomClearBoxes(
   const activeWalls = buildActiveWalls(base, demolishedOrProposal, newWalls);
 
   return base.rooms.map((room) => {
-    const raw = polygonBounds(room.polygon);
+    const rawOuter = polygonBounds(room.polygon);
+    const rawArea = Math.max(1, (rawOuter.maxX - rawOuter.minX) * (rawOuter.maxY - rawOuter.minY));
+    const polyArea = polygonAreaAbs(room.polygon);
+    const isConcave = room.polygon.length > 4 && polyArea / rawArea < 0.85;
+    const raw = isConcave ? computeLargestInscribedRect(room.polygon) : rawOuter;
+
     let leftInset = 120;
     let rightInset = 120;
     let topInset = 120;
@@ -305,8 +437,164 @@ export function computeRoomClearBoxes(
       clearWidthMm: Math.max(0, Math.round(safeMaxX - safeMinX)),
       clearDepthMm: Math.max(0, Math.round(safeMaxY - safeMinY)),
       center: [Math.round((safeMinX + safeMaxX) / 2), Math.round((safeMinY + safeMaxY) / 2)],
+      isConcave,
+      rawBounds: rawOuter,
     };
   });
+}
+
+/**
+ * Analyzes perimeter walls surrounding each room's primary usable zone, identifying
+ * inner wall coordinates and whether each wall carries windows or doors.
+ * Used both for deterministic wall-snapping and high-signal LLM prompt summaries.
+ */
+export function analyzeRoomUsableWalls(
+  base: BaseStructure,
+  proposal: DesignProposal | null = null
+): Map<string, RoomUsableWall[]> {
+  const activeWalls = buildActiveWalls(base, proposal);
+  const activeOpenings = getActiveOpenings(base, proposal);
+  const clearBoxes = computeRoomClearBoxes(base, proposal ?? new Set());
+  const result = new Map<string, RoomUsableWall[]>();
+
+  const isWindowOpening = (type: string) =>
+    type === 'window' || type === 'bay_window' || type === 'french_window';
+  const isDoorOpening = (type: string) =>
+    type === 'door' || type === 'entry_door' || type === 'sliding_door' || type === 'opening';
+
+  for (const rb of clearBoxes) {
+    const wallsForRoom: RoomUsableWall[] = [];
+    const sides: Array<{
+      side: RoomUsableWall['side'];
+      backRotationDeg: RoomUsableWall['backRotationDeg'];
+      axis: 'horizontal' | 'vertical';
+      targetCoord: number;
+      spanStart: number;
+      spanEnd: number;
+    }> = [
+      {
+        side: 'north',
+        backRotationDeg: 0,
+        axis: 'horizontal',
+        targetCoord: rb.clearMinY,
+        spanStart: rb.clearMinX,
+        spanEnd: rb.clearMaxX,
+      },
+      {
+        side: 'south',
+        backRotationDeg: 180,
+        axis: 'horizontal',
+        targetCoord: rb.clearMaxY,
+        spanStart: rb.clearMinX,
+        spanEnd: rb.clearMaxX,
+      },
+      {
+        side: 'east',
+        backRotationDeg: 90,
+        axis: 'vertical',
+        targetCoord: rb.clearMaxX,
+        spanStart: rb.clearMinY,
+        spanEnd: rb.clearMaxY,
+      },
+      {
+        side: 'west',
+        backRotationDeg: 270,
+        axis: 'vertical',
+        targetCoord: rb.clearMinX,
+        spanStart: rb.clearMinY,
+        spanEnd: rb.clearMaxY,
+      },
+    ];
+
+    for (const s of sides) {
+      let bestWall: ActiveWallSegment | null = null;
+      let bestOverlap = 0;
+      let bestInnerCoord = s.targetCoord;
+
+      for (const w of activeWalls) {
+        if (w.axis !== s.axis) continue;
+        if (s.axis === 'horizontal') {
+          const innerY = s.side === 'north' ? w.box.maxY : w.box.minY;
+          if (Math.abs(innerY - s.targetCoord) > 420) continue;
+          const wMin = Math.min(w.start[0], w.end[0]);
+          const wMax = Math.max(w.start[0], w.end[0]);
+          const ov = Math.min(s.spanEnd, wMax) - Math.max(s.spanStart, wMin);
+          if (ov > bestOverlap && ov >= 600) {
+            bestOverlap = ov;
+            bestWall = w;
+            bestInnerCoord = innerY;
+          }
+        } else {
+          const innerX = s.side === 'west' ? w.box.maxX : w.box.minX;
+          if (Math.abs(innerX - s.targetCoord) > 420) continue;
+          const wMin = Math.min(w.start[1], w.end[1]);
+          const wMax = Math.max(w.start[1], w.end[1]);
+          const ov = Math.min(s.spanEnd, wMax) - Math.max(s.spanStart, wMin);
+          if (ov > bestOverlap && ov >= 600) {
+            bestOverlap = ov;
+            bestWall = w;
+            bestInnerCoord = innerX;
+          }
+        }
+      }
+
+      if (!bestWall) continue;
+
+      let hasWindow = false;
+      let hasDoor = false;
+      for (const ao of activeOpenings) {
+        const seg = getOpeningWorldSegment(ao.opening, ao.hostWall);
+        const mid = seg.mid;
+        const perpDist =
+          s.axis === 'horizontal'
+            ? Math.abs(mid[1] - bestInnerCoord)
+            : Math.abs(mid[0] - bestInnerCoord);
+        const along = s.axis === 'horizontal' ? mid[0] : mid[1];
+        // Bay windows can be set back up to 650mm from the inner room polygon edge
+        const perpLimit = isWindowOpening(ao.opening.type) ? 700 : 420;
+        if (perpDist <= perpLimit && along >= s.spanStart - 250 && along <= s.spanEnd + 250) {
+          if (isWindowOpening(ao.opening.type)) hasWindow = true;
+          if (isDoorOpening(ao.opening.type)) hasDoor = true;
+        }
+      }
+
+      const spanStart = Math.round(
+        Math.max(
+          s.spanStart,
+          s.axis === 'horizontal'
+            ? Math.min(bestWall.start[0], bestWall.end[0])
+            : Math.min(bestWall.start[1], bestWall.end[1])
+        )
+      );
+      const spanEnd = Math.round(
+        Math.min(
+          s.spanEnd,
+          s.axis === 'horizontal'
+            ? Math.max(bestWall.start[0], bestWall.end[0])
+            : Math.max(bestWall.start[1], bestWall.end[1])
+        )
+      );
+      const lengthMm = Math.max(0, spanEnd - spanStart);
+
+      wallsForRoom.push({
+        room_id: rb.room_id,
+        side: s.side,
+        backRotationDeg: s.backRotationDeg,
+        innerCoord: Math.round(bestInnerCoord),
+        spanStart,
+        spanEnd,
+        lengthMm,
+        hasWindow,
+        hasDoor,
+        usableForTallCabinet: !hasWindow && !hasDoor && lengthMm >= 800,
+        usableForBedHead: !hasDoor && lengthMm >= 1400,
+      });
+    }
+
+    result.set(rb.room_id, wallsForRoom);
+  }
+
+  return result;
 }
 
 function getOpeningWorldSegment(
@@ -350,6 +638,384 @@ function isBoxInsideBuilding(box: RectBox, base: BaseStructure, envelope: RectBo
   return samplePts.every((pt) => base.rooms.some((r) => pointInPolygon(pt, r.polygon)));
 }
 
+/**
+ * Strict owning-room containment check: verifies the furniture center and inset corners
+ * lie inside its owning room's true polygon (preventing concave-room spillover into adjacent rooms).
+ */
+function isBoxInsideRoom(box: RectBox, room: Room | null, base: BaseStructure, envelope: RectBox): boolean {
+  if (!isBoxInsideBuilding(box, base, envelope)) return false;
+  if (!room || room.polygon.length < 3) return true;
+  const inset = 35;
+  const x1 = Math.min((box.minX + box.maxX) / 2, box.minX + inset);
+  const x2 = Math.max((box.minX + box.maxX) / 2, box.maxX - inset);
+  const y1 = Math.min((box.minY + box.maxY) / 2, box.minY + inset);
+  const y2 = Math.max((box.minY + box.maxY) / 2, box.maxY - inset);
+  const samplePts: Point2D[] = [
+    [(box.minX + box.maxX) / 2, (box.minY + box.maxY) / 2],
+    [x1, y1],
+    [x2, y1],
+    [x2, y2],
+    [x1, y2],
+  ];
+  return samplePts.every((pt) => pointInPolygon(pt, room.polygon));
+}
+
+interface DoorKeepOutZone {
+  openingId: string;
+  box: RectBox;
+  center: Point2D;
+}
+
+function buildDoorKeepOutZones(base: BaseStructure, proposal: DesignProposal): DoorKeepOutZone[] {
+  const activeOpenings = getActiveOpenings(base, proposal);
+  const zones: DoorKeepOutZone[] = [];
+
+  for (const { opening, hostWall } of activeOpenings) {
+    const isDoor =
+      opening.type === 'door' ||
+      opening.type === 'entry_door' ||
+      opening.type === 'sliding_door' ||
+      opening.type === 'archway';
+    if (!isDoor || opening.width < 200) continue;
+
+    // 1. Exact door swing sector bounding box (if hinged door has swing_dir)
+    if (opening.swing_dir) {
+      const swing = buildDoorSwingGeometry(opening, hostWall, 8);
+      if (swing && swing.sectorPoints.length >= 3) {
+        const sb = polygonBounds(swing.sectorPoints);
+        const pad = 30;
+        const shrunk: RectBox = {
+          minX: Math.min(sb.minX + pad, (sb.minX + sb.maxX) / 2),
+          maxX: Math.max(sb.maxX - pad, (sb.minX + sb.maxX) / 2),
+          minY: Math.min(sb.minY + pad, (sb.minY + sb.maxY) / 2),
+          maxY: Math.max(sb.maxY - pad, (sb.minY + sb.maxY) / 2),
+        };
+        zones.push({
+          openingId: opening.id,
+          box: shrunk,
+          center: [(shrunk.minX + shrunk.maxX) / 2, (shrunk.minY + shrunk.maxY) / 2],
+        });
+      }
+    }
+
+    // 2. Doorway threshold / walk-through keep-out box on both sides of the opening
+    const seg = getOpeningWorldSegment(opening, hostWall);
+    const dx = Math.abs(hostWall.end[0] - hostWall.start[0]);
+    const dy = Math.abs(hostWall.end[1] - hostWall.start[1]);
+    const depthHalf = opening.type === 'sliding_door' ? 520 : 480;
+    const widthHalf = Math.max(250, opening.width * 0.42);
+    if (dy <= 40) {
+      // Horizontal wall: passage extends vertically along Y
+      zones.push({
+        openingId: opening.id,
+        box: {
+          minX: seg.mid[0] - widthHalf,
+          maxX: seg.mid[0] + widthHalf,
+          minY: seg.mid[1] - depthHalf,
+          maxY: seg.mid[1] + depthHalf,
+        },
+        center: seg.mid,
+      });
+    } else if (dx <= 40) {
+      // Vertical wall: passage extends horizontally along X
+      zones.push({
+        openingId: opening.id,
+        box: {
+          minX: seg.mid[0] - depthHalf,
+          maxX: seg.mid[0] + depthHalf,
+          minY: seg.mid[1] - widthHalf,
+          maxY: seg.mid[1] + widthHalf,
+        },
+        center: seg.mid,
+      });
+    }
+  }
+
+  return zones;
+}
+
+function pushItemOutOfDoorZone(
+  item: FurnitureBlock,
+  zone: DoorKeepOutZone,
+  roomCenter: Point2D
+): boolean {
+  const box = getFurnitureAabb(item);
+  if (!boxesOverlap(box, zone.box, 10)) return false;
+
+  const overlapX = Math.min(box.maxX, zone.box.maxX) - Math.max(box.minX, zone.box.minX);
+  const overlapY = Math.min(box.maxY, zone.box.maxY) - Math.max(box.minY, zone.box.minY);
+  const { halfW, halfH } = getHalfExtents(item);
+  const margin = 40;
+
+  if (overlapX < overlapY) {
+    const dirX = roomCenter[0] >= zone.center[0] ? 1 : -1;
+    item.insert_point[0] = dirX > 0 ? zone.box.maxX + halfW + margin : zone.box.minX - halfW - margin;
+  } else {
+    const dirY = roomCenter[1] >= zone.center[1] ? 1 : -1;
+    item.insert_point[1] = dirY > 0 ? zone.box.maxY + halfH + margin : zone.box.minY - halfH - margin;
+  }
+  return true;
+}
+
+function shouldSnapToWall(blockName: string): 'tall_cabinet' | 'wall_backed' | 'bed' | null {
+  const upper = blockName.toUpperCase();
+  if (upper.includes('AC_')) return null;
+  const def = getBlockDefinition(blockName);
+  if (def.isTallCabinet) return 'tall_cabinet';
+  if (upper.startsWith('BED_')) return 'bed';
+  if (
+    upper.startsWith('TV_CONSOLE') ||
+    upper.startsWith('KITCHEN_COUNTER') ||
+    upper.startsWith('FRIDGE') ||
+    upper.startsWith('APPLIANCE_TOWER') ||
+    upper.startsWith('DISHWASHER') ||
+    upper.startsWith('VANITY') ||
+    upper.startsWith('WASHER') ||
+    upper.startsWith('TOILET')
+  ) {
+    return 'wall_backed';
+  }
+  return null;
+}
+
+function snapWallBackedFurniture(
+  blocks: FurnitureBlock[],
+  owningRooms: (Room | null)[],
+  roomBoxMap: Map<string, RoomClearBox>,
+  usableWallsByRoom: Map<string, RoomUsableWall[]>,
+  activeWalls: ActiveWallSegment[],
+  doorZones: DoorKeepOutZone[],
+  base: BaseStructure,
+  rawEnvelope: RectBox
+): void {
+  const MAX_SNAP_DIST_MM = 1600;
+
+  const isPlacementValid = (
+    idx: number,
+    cand: FurnitureBlock,
+    room: Room | null
+  ): boolean => {
+    const cBox = getFurnitureAabb(cand);
+    if (activeWalls.some((w) => boxOverlapsWall(cBox, w, 0))) return false;
+    if (!isBoxInsideRoom(cBox, room, base, rawEnvelope)) return false;
+    if (doorZones.some((z) => boxesOverlap(cBox, z.box, 10))) return false;
+    for (let j = 0; j < blocks.length; j++) {
+      if (j === idx) continue;
+      if (boxesOverlap(cBox, getFurnitureAabb(blocks[j]), 15)) return false;
+    }
+    return true;
+  };
+
+  for (let i = 0; i < blocks.length; i++) {
+    const item = blocks[i];
+    const mode = shouldSnapToWall(item.block_name);
+    if (!mode) continue;
+    const room = owningRooms[i];
+    if (!room) continue;
+    const roomWalls = usableWallsByRoom.get(room.id) || [];
+    if (roomWalls.length === 0) continue;
+
+    // Filter walls eligible for this furniture category (tall cabinets must not block windows or doors)
+    const eligibleWalls = roomWalls.filter((w) => {
+      if (w.hasDoor) return false;
+      if (mode === 'tall_cabinet' && w.hasWindow) return false;
+      if (mode === 'bed' && !w.usableForBedHead) return false;
+      return true;
+    });
+    if (eligibleWalls.length === 0) continue;
+
+    // Check if current placement already rests neatly against an eligible wall in its back direction
+    const currentRot = ((item.rotation_deg % 360) + 360) % 360;
+    const curWallMatch = eligibleWalls.find((w) => w.backRotationDeg === currentRot);
+
+    // Order candidate walls: prefer current orientation first, then nearest eligible wall
+    const rankedWalls = [...eligibleWalls].sort((a, b) => {
+      const aMatch = a.backRotationDeg === currentRot ? 0 : 1;
+      const bMatch = b.backRotationDeg === currentRot ? 0 : 1;
+      if (aMatch !== bMatch) return aMatch - bMatch;
+      const distA =
+        a.side === 'north' || a.side === 'south'
+          ? Math.abs(item.insert_point[1] - a.innerCoord)
+          : Math.abs(item.insert_point[0] - a.innerCoord);
+      const distB =
+        b.side === 'north' || b.side === 'south'
+          ? Math.abs(item.insert_point[1] - b.innerCoord)
+          : Math.abs(item.insert_point[0] - b.innerCoord);
+      return distA - distB;
+    });
+
+    // If tall cabinet is currently backed up against a window wall, force re-orienting to a solid wall
+    const backedByWindow =
+      mode === 'tall_cabinet' &&
+      !curWallMatch &&
+      roomWalls.some((w) => w.backRotationDeg === currentRot && w.hasWindow);
+
+    const roomClear = roomBoxMap.get(room.id);
+    for (const wall of rankedWalls) {
+      const cand: FurnitureBlock = {
+        ...item,
+        rotation_deg: wall.backRotationDeg,
+        insert_point: [...item.insert_point] as Point2D,
+      };
+      const { halfW, halfH } = getHalfExtents(cand);
+
+      let distToWall = Infinity;
+      if (wall.side === 'north') {
+        const innerY = roomClear ? Math.max(wall.innerCoord + WALL_CLEARANCE_MM, roomClear.clearMinY) : wall.innerCoord + WALL_CLEARANCE_MM;
+        const targetY = innerY + halfH;
+        distToWall = Math.abs(item.insert_point[1] - targetY);
+        cand.insert_point[1] = targetY;
+        cand.insert_point[0] = Math.max(
+          wall.spanStart + halfW + 10,
+          Math.min(wall.spanEnd - halfW - 10, cand.insert_point[0])
+        );
+      } else if (wall.side === 'south') {
+        const innerY = roomClear ? Math.min(wall.innerCoord - WALL_CLEARANCE_MM, roomClear.clearMaxY) : wall.innerCoord - WALL_CLEARANCE_MM;
+        const targetY = innerY - halfH;
+        distToWall = Math.abs(item.insert_point[1] - targetY);
+        cand.insert_point[1] = targetY;
+        cand.insert_point[0] = Math.max(
+          wall.spanStart + halfW + 10,
+          Math.min(wall.spanEnd - halfW - 10, cand.insert_point[0])
+        );
+      } else if (wall.side === 'east') {
+        const innerX = roomClear ? Math.min(wall.innerCoord - WALL_CLEARANCE_MM, roomClear.clearMaxX) : wall.innerCoord - WALL_CLEARANCE_MM;
+        const targetX = innerX - halfW;
+        distToWall = Math.abs(item.insert_point[0] - targetX);
+        cand.insert_point[0] = targetX;
+        cand.insert_point[1] = Math.max(
+          wall.spanStart + halfH + 10,
+          Math.min(wall.spanEnd - halfH - 10, cand.insert_point[1])
+        );
+      } else {
+        const innerX = roomClear ? Math.max(wall.innerCoord + WALL_CLEARANCE_MM, roomClear.clearMinX) : wall.innerCoord + WALL_CLEARANCE_MM;
+        const targetX = innerX + halfW;
+        distToWall = Math.abs(item.insert_point[0] - targetX);
+        cand.insert_point[0] = targetX;
+        cand.insert_point[1] = Math.max(
+          wall.spanStart + halfH + 10,
+          Math.min(wall.spanEnd - halfH - 10, cand.insert_point[1])
+        );
+      }
+
+      if (!backedByWindow && distToWall > MAX_SNAP_DIST_MM) continue;
+      if (isPlacementValid(i, cand, room)) {
+        item.rotation_deg = cand.rotation_deg;
+        item.insert_point = cand.insert_point;
+        break;
+      }
+    }
+  }
+}
+
+/**
+ * Couples detached NIGHTSTAND_* blocks back to the headboard sides of the BED_* in the same room.
+ */
+function coupleNightstandsToBeds(
+  blocks: FurnitureBlock[],
+  owningRooms: (Room | null)[],
+  activeWalls: ActiveWallSegment[],
+  doorZones: DoorKeepOutZone[],
+  base: BaseStructure,
+  rawEnvelope: RectBox
+): void {
+  const isSlotValid = (
+    idx: number,
+    cand: FurnitureBlock,
+    room: Room | null
+  ): boolean => {
+    const cBox = getFurnitureAabb(cand);
+    if (activeWalls.some((w) => boxOverlapsWall(cBox, w, 0))) return false;
+    if (!isBoxInsideRoom(cBox, room, base, rawEnvelope)) return false;
+    if (doorZones.some((z) => boxesOverlap(cBox, z.box, 10))) return false;
+    for (let j = 0; j < blocks.length; j++) {
+      if (j === idx) continue;
+      if (boxesOverlap(cBox, getFurnitureAabb(blocks[j]), 10)) return false;
+    }
+    return true;
+  };
+
+  // Group beds and nightstands by room
+  const bedsByRoom = new Map<string, FurnitureBlock>();
+  const nightstandsByRoom = new Map<string, number[]>();
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    const upper = b.block_name.toUpperCase();
+    if (upper.startsWith('BED_') && !bedsByRoom.has(b.room_id)) {
+      bedsByRoom.set(b.room_id, b);
+    } else if (upper.startsWith('NIGHTSTAND_')) {
+      const list = nightstandsByRoom.get(b.room_id) || [];
+      list.push(i);
+      nightstandsByRoom.set(b.room_id, list);
+    }
+  }
+
+  for (const [roomId, nsIndices] of nightstandsByRoom.entries()) {
+    const bed = bedsByRoom.get(roomId);
+    if (!bed) continue;
+    const rot = ((bed.rotation_deg % 360) + 360) % 360;
+    const gap = 40;
+    const [bx, by] = bed.insert_point;
+
+    for (let k = 0; k < nsIndices.length; k++) {
+      const idx = nsIndices[k];
+      const ns = blocks[idx];
+      const room = owningRooms[idx];
+
+      // Compute left & right headboard anchor positions relative to bed orientation
+      const sideOffset = bed.width / 2 + ns.width / 2 + gap;
+      const headOffset = bed.depth / 2 - ns.depth / 2;
+
+      const slots: Point2D[] =
+        rot === 0
+          ? [
+              [bx - sideOffset, by - headOffset],
+              [bx + sideOffset, by - headOffset],
+            ]
+          : rot === 180
+            ? [
+                [bx + sideOffset, by + headOffset],
+                [bx - sideOffset, by + headOffset],
+              ]
+            : rot === 90
+              ? [
+                  [bx + headOffset, by - sideOffset],
+                  [bx + headOffset, by + sideOffset],
+                ]
+              : [
+                  [bx - headOffset, by + sideOffset],
+                  [bx - headOffset, by - sideOffset],
+                ];
+
+      // Check if nightstand is already close to either valid headboard slot
+      const minDist = Math.min(
+        Math.hypot(ns.insert_point[0] - slots[0][0], ns.insert_point[1] - slots[0][1]),
+        Math.hypot(ns.insert_point[0] - slots[1][0], ns.insert_point[1] - slots[1][1])
+      );
+      if (minDist <= 220) continue;
+
+      // Pick the first valid unoccupied slot (preferring closer slot first)
+      const orderedSlots = [...slots].sort(
+        (a, b) =>
+          Math.hypot(ns.insert_point[0] - a[0], ns.insert_point[1] - a[1]) -
+          Math.hypot(ns.insert_point[0] - b[0], ns.insert_point[1] - b[1])
+      );
+      for (const pt of orderedSlots) {
+        const cand: FurnitureBlock = {
+          ...ns,
+          rotation_deg: rot,
+          insert_point: [Math.round(pt[0] / 10) * 10, Math.round(pt[1] / 10) * 10],
+        };
+        if (isSlotValid(idx, cand, room)) {
+          ns.rotation_deg = cand.rotation_deg;
+          ns.insert_point = cand.insert_point;
+          break;
+        }
+      }
+    }
+  }
+}
+
 function buildFallbackMeta(meta?: BimMeta): BimMeta {
   if (meta) return meta;
   return {
@@ -372,7 +1038,8 @@ function buildFallbackMeta(meta?: BimMeta): BimMeta {
 export function evaluateProposalCompliance(
   base: BaseStructure,
   proposal: DesignProposal,
-  meta?: BimMeta
+  meta?: BimMeta,
+  precomputedAudit?: UnifiedAuditResult
 ): ComplianceReport {
   const checks: ComplianceCheckItem[] = [];
   const wallMap = new Map<string, Wall>();
@@ -383,8 +1050,9 @@ export function evaluateProposalCompliance(
     base_structure: base,
     design_proposals: [proposal],
   };
-  const ruleResult = evaluateProposalRules(syntheticDoc, proposal);
-  const issuesByCode = (code: string) => ruleResult.issues.filter((i) => i.ruleCode === code);
+  const ruleResult = precomputedAudit ?? getCachedUnifiedAudit(syntheticDoc, proposal);
+  const issuesByCode = (code: string) =>
+    ruleResult.issues.filter((i) => i.ruleCode === code && !i.waived);
 
   const activeWalls = buildActiveWalls(base, proposal);
   const envelope = getBuildingEnvelope(base);
@@ -500,7 +1168,10 @@ export function evaluateProposalCompliance(
 
   // Rule 5 (DAY-03 & BEAM-02): Daylight windows (demolition-aware) & 3D beam clash
   const activeWindows = getActiveOpenings(base, proposal, { includeNewOpenings: true }).filter(
-    (item) => item.opening.type === 'window' || item.opening.type === 'bay_window'
+    (item) =>
+      item.opening.type === 'window' ||
+      item.opening.type === 'bay_window' ||
+      item.opening.type === 'french_window'
   );
   let windowBlocked: { furn: FurnitureBlock; winId: string } | null = null;
   for (const furn of proposal.furniture_blocks) {
@@ -718,6 +1389,7 @@ export function evaluateProposalCompliance(
     issues: ruleResult.issues,
     redCount: ruleResult.redCount,
     yellowCount: ruleResult.yellowCount,
+    yellowWaivedCount: ruleResult.yellowWaivedCount,
     blueCount: ruleResult.blueCount,
     siteChecklist: ruleResult.siteChecklist,
   };
@@ -902,6 +1574,8 @@ export function enforceAndSolveProposal(
     new_walls: safeNewWalls,
   };
   const activeWalls = buildActiveWalls(base, workingProposal);
+  const doorZones = buildDoorKeepOutZones(base, workingProposal);
+  const usableWallsByRoom = analyzeRoomUsableWalls(base, workingProposal);
   const rawEnvelope = getBuildingEnvelope(base);
   const safeEnvelope: RectBox = {
     minX: rawEnvelope.minX + 120 + WALL_CLEARANCE_MM,
@@ -1055,6 +1729,15 @@ export function enforceAndSolveProposal(
         }
       }
 
+      // 3c. Door swing & doorway threshold keep-out repulsion (skip wall-mounted AC units)
+      if (!blocks[i].block_name.toUpperCase().includes('AC_')) {
+        for (const dz of doorZones) {
+          if (pushItemOutOfDoorZone(blocks[i], dz, roomCenter)) {
+            moved = true;
+          }
+        }
+      }
+
       const prevX = blocks[i].insert_point[0];
       const prevY = blocks[i].insert_point[1];
       clampItemInsideBox(blocks[i], bounds);
@@ -1067,13 +1750,16 @@ export function enforceAndSolveProposal(
     if (!moved) break;
   }
 
-  // 4. Grid fallback for any item still overlapping a wall or falling outside an L-shaped room polygon
+  // 4. Grid fallback for any item still overlapping a wall, outside its owning room polygon, or blocking a door
   for (let i = 0; i < blocks.length; i++) {
     const item = blocks[i];
+    const isAc = item.block_name.toUpperCase().includes('AC_');
+    const room = owningRooms[i];
     const box = getFurnitureAabb(item);
     const hitsWall = activeWalls.some((w) => boxOverlapsWall(box, w, 0));
-    const insideBuilding = isBoxInsideBuilding(box, base, rawEnvelope);
-    if (!hitsWall && insideBuilding) continue;
+    const insideOwnRoom = isBoxInsideRoom(box, room, base, rawEnvelope);
+    const hitsDoor = !isAc && doorZones.some((z) => boxesOverlap(box, z.box, 10));
+    if (!hitsWall && insideOwnRoom && !hitsDoor) continue;
 
     const bounds = getRoomBoundsForItem(i);
     const { halfW, halfH } = getHalfExtents(item);
@@ -1094,17 +1780,20 @@ export function enforceAndSolveProposal(
           const cand: FurnitureBlock = { ...item, insert_point: [cx, cy] };
           const cBox = getFurnitureAabb(cand);
           if (activeWalls.some((w) => boxOverlapsWall(cBox, w, 0))) continue;
-          if (!isBoxInsideBuilding(cBox, base, rawEnvelope)) continue;
+          if (!isBoxInsideRoom(cBox, room, base, rawEnvelope)) continue;
 
-          // Penalize furniture-furniture overlap heavily, prefer proximity to original AI spot
-          let furnOverlapPenalty = 0;
+          // Penalize door-zone blockage and furniture-furniture overlap heavily
+          let penalty = 0;
+          if (!isAc && doorZones.some((z) => boxesOverlap(cBox, z.box, 10))) {
+            penalty += 50000;
+          }
           for (let j = 0; j < blocks.length; j++) {
             if (i === j) continue;
             if (boxesOverlap(cBox, getFurnitureAabb(blocks[j]), 10)) {
-              furnOverlapPenalty += 10000;
+              penalty += 10000;
             }
           }
-          const score = furnOverlapPenalty + Math.hypot(cx - origPt[0], cy - origPt[1]);
+          const score = penalty + Math.hypot(cx - origPt[0], cy - origPt[1]);
           if (score < bestScore) {
             bestScore = score;
             bestPt = [cx, cy];
@@ -1121,6 +1810,21 @@ export function enforceAndSolveProposal(
       clampItemInsideBox(item, safeEnvelope);
     }
   }
+
+  // 4.5 Wall-snapping for tall cabinets, wall-backed appliances/consoles, and bed headboards
+  snapWallBackedFurniture(
+    blocks,
+    owningRooms,
+    roomBoxMap,
+    usableWallsByRoom,
+    activeWalls,
+    doorZones,
+    base,
+    rawEnvelope
+  );
+
+  // 4.6 Couple detached nightstands back to their room's bed headboard sides
+  coupleNightstandsToBeds(blocks, owningRooms, activeWalls, doorZones, base, rawEnvelope);
 
   // 5. Final 10mm drafting snap
   for (const item of blocks) {

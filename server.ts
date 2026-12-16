@@ -50,7 +50,7 @@ async function startServer() {
   }
 
   httpServer.listen(port, '0.0.0.0', () => {
-    console.log(`[图构 CAD] Server listening on http://0.0.0.0:${port}`);
+    console.log(`[灵拓 AI] Server listening on http://0.0.0.0:${port}`);
   });
 }
 

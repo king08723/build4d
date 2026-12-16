@@ -105,7 +105,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="图构 CAD 账号认证"
+        aria-label="灵拓 AI 账号认证"
         className="atelier-enter relative w-full max-w-[740px] rounded-sm border overflow-hidden grid grid-cols-1 md:grid-cols-[38%_62%]"
         style={{
           backgroundColor: 'var(--app-surface)',
@@ -145,7 +145,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               className="mt-5 font-editorial text-xl font-semibold tracking-tight leading-snug"
               style={{ color: 'var(--app-ink)' }}
             >
-              图构 CAD 云端工作站
+              灵拓 AI 云端工作站
             </h2>
             <p className="mt-2 text-xs leading-relaxed" style={{ color: 'var(--app-ink-muted)' }}>
               登录后可加密托管您的个人大模型密钥，自动云端存档全部户型 BIM 工程与 2K 装修效果图版本。

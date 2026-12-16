@@ -1,4 +1,5 @@
 import { getBlockDefinition } from '../shared/cadBlocks';
+import type { ClearanceEnvelopeSpec } from '../shared/bimSchema';
 
 export type Block3DPartRole =
   | 'body'
@@ -305,5 +306,34 @@ export function getBlock3DSpec(
 
     default:
       return singleBoxSpec(canonical, def.label, 750, 'body');
+  }
+}
+
+/**
+ * Default dynamic clearance safety envelopes (door swing / fridge opening / drawer pull)
+ * rendered in the 3D 'envelopes' layer.
+ */
+export function getDefaultClearanceEnvelope(blockName: string): ClearanceEnvelopeSpec | null {
+  const canonical = getBlockDefinition(blockName).block_name;
+  switch (canonical) {
+    case 'FRIDGE_900':
+      return { kind: 'fridge_door', front_depth_mm: 650, side_gap_mm: 50, open_angle_deg: 110 };
+    case 'WASHER_600':
+    case 'WASHER_DRYER_600':
+    case 'DISHWASHER_600':
+      return { kind: 'washer_door', front_depth_mm: 600, open_angle_deg: 105 };
+    case 'WARDROBE_2000':
+    case 'WARDROBE_1500':
+    case 'SHOE_CABINET_1200':
+      return { kind: 'cabinet_door', front_depth_mm: 550, open_angle_deg: 100 };
+    case 'KITCHEN_COUNTER_2400':
+    case 'KITCHEN_COUNTER_1800':
+    case 'BATH_VANITY_900':
+    case 'BATH_VANITY_1200':
+      return { kind: 'drawer_pull', front_depth_mm: 500 };
+    case 'TOILET_STD':
+      return { kind: 'drawer_pull', front_depth_mm: 550 };
+    default:
+      return null;
   }
 }

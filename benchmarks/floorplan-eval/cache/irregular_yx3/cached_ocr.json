@@ -1,0 +1,92 @@
+[
+  {
+    "text": "方案二→",
+    "confidence": 0.8726,
+    "center_px": [
+      536,
+      177.5
+    ],
+    "bbox_px": [
+      [
+        372,
+        137
+      ],
+      [
+        700,
+        137
+      ],
+      [
+        700,
+        218
+      ],
+      [
+        372,
+        218
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "原始结构图",
+    "confidence": 0.9918,
+    "center_px": [
+      540.5,
+      1280
+    ],
+    "bbox_px": [
+      [
+        336,
+        1240
+      ],
+      [
+        745,
+        1240
+      ],
+      [
+        745,
+        1320
+      ],
+      [
+        336,
+        1320
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "@柔榆的户型改造库",
+    "confidence": 0.9897,
+    "center_px": [
+      892,
+      1384.75
+    ],
+    "bbox_px": [
+      [
+        734,
+        1370
+      ],
+      [
+        1050,
+        1367
+      ],
+      [
+        1050,
+        1400
+      ],
+      [
+        734,
+        1402
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  }
+]

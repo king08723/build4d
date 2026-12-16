@@ -1,4 +1,15 @@
-export type ModelSlotId = 'vision' | 'planning' | 'render';
+import type { ImageProviderCapabilities } from './providerCapabilities';
+
+export type CoreModelSlotId = 'vision' | 'planning' | 'render';
+export type AdvancedModelSlotId = 'purifier' | 'floorplan_render' | 'qa_vision' | 'vision_fast';
+export type ModelSlotId = CoreModelSlotId | AdvancedModelSlotId;
+
+export const ADVANCED_SLOT_FALLBACK: Record<AdvancedModelSlotId, CoreModelSlotId> = {
+  purifier: 'render',
+  floorplan_render: 'render',
+  qa_vision: 'vision',
+  vision_fast: 'vision',
+};
 
 export type ModelProtocol = 'gemini' | 'openai';
 
@@ -19,11 +30,17 @@ export interface PublicSlotModelConfig {
   hasApiKey: boolean;
   apiKeyHint: string;
   imageEndpointMode?: RenderEndpointMode;
+  capabilityOverrides?: Partial<ImageProviderCapabilities>;
+}
+
+export interface PublicAdvancedSlotConfig extends PublicSlotModelConfig {
+  enabled: boolean;
 }
 
 export interface PublicUserModelConfig {
   shared: PublicSharedModelConfig;
-  slots: Record<ModelSlotId, PublicSlotModelConfig>;
+  slots: Record<CoreModelSlotId, PublicSlotModelConfig>;
+  advancedSlots?: Record<AdvancedModelSlotId, PublicAdvancedSlotConfig>;
   hasAnyConfiguredKey: boolean;
 }
 
@@ -42,11 +59,17 @@ export interface UpdateSlotModelConfigInput {
   apiKey?: string;
   clearApiKey?: boolean;
   imageEndpointMode?: RenderEndpointMode;
+  capabilityOverrides?: Partial<ImageProviderCapabilities>;
+}
+
+export interface UpdateAdvancedSlotConfigInput extends UpdateSlotModelConfigInput {
+  enabled: boolean;
 }
 
 export interface UpdateUserModelConfigPayload {
   shared: UpdateSharedModelConfigInput;
-  slots: Record<ModelSlotId, UpdateSlotModelConfigInput>;
+  slots: Record<CoreModelSlotId, UpdateSlotModelConfigInput>;
+  advancedSlots?: Partial<Record<AdvancedModelSlotId, UpdateAdvancedSlotConfigInput>>;
 }
 
 export interface TestModelConnectionPayload {
@@ -85,7 +108,7 @@ export interface ProjectSummary {
 }
 
 export interface ModelSlotMeta {
-  id: ModelSlotId;
+  id: CoreModelSlotId;
   title: string;
   subtitle: string;
 }
@@ -93,18 +116,48 @@ export interface ModelSlotMeta {
 export const MODEL_SLOT_META: ModelSlotMeta[] = [
   {
     id: 'vision',
-    title: '1. 户型图视觉识别',
-    subtitle: '读取原始户型平面图，提取墙体、门窗、梁柱与房间多边形（需视觉多模态 + JSON 输出）',
+    title: '1. 视觉理解与质检',
+    subtitle: '彩平图质检、色板提取与外部彩平解析',
   },
   {
     id: 'planning',
-    title: '2. 拆改方案推理',
-    subtitle: '基于户型基准与居住需求推理 3 套平面拆改与家具排布方案（长上下文结构化推理）',
+    title: '2. AI 拆改方案推理',
+    subtitle: '生成 3 套平面拆改与家具排布方案',
   },
   {
     id: 'render',
-    title: '3. 装修效果图与局部重绘',
-    subtitle: '结合 3D 白模底图与风格锚定生成 2K 写实效果图，并支持原地局部重绘',
+    title: '3. 视觉生图与语义翻译',
+    subtitle: '户型 5 色语义底图、2D 彩平与 3D 效果图',
+  },
+];
+
+export const ADVANCED_SLOT_META: Array<{
+  id: AdvancedModelSlotId;
+  fallback: CoreModelSlotId;
+  title: string;
+  subtitle: string;
+  isImageGen: boolean;
+}> = [
+  {
+    id: 'purifier',
+    fallback: 'render',
+    title: '户型 5 色语义底图（阶段 1）',
+    subtitle: '默认复用「3. 视觉生图与语义翻译」',
+    isImageGen: true,
+  },
+  {
+    id: 'floorplan_render',
+    fallback: 'render',
+    title: '2D 彩平图渲染（阶段 2）',
+    subtitle: '默认复用「3. 视觉生图与语义翻译」',
+    isImageGen: true,
+  },
+  {
+    id: 'qa_vision',
+    fallback: 'vision',
+    title: '出图质检裁判（Vision QA）',
+    subtitle: '默认复用「1. 视觉理解与质检」',
+    isImageGen: false,
   },
 ];
 
@@ -114,7 +167,8 @@ export interface ModelVendorPreset {
   badge: string;
   protocol: ModelProtocol;
   baseUrl: string;
-  models: Record<ModelSlotId, string>;
+  models: Record<CoreModelSlotId, string>;
+  fastVisionModel?: string;
   note: string;
 }
 
@@ -130,6 +184,7 @@ export const MODEL_VENDOR_PRESETS: ModelVendorPreset[] = [
       planning: 'gemini-2.5-pro',
       render: 'gemini-2.5-flash-image',
     },
+    fastVisionModel: 'gemini-2.5-flash',
     note: '原生支持严格 JSON Schema、视觉识图与多图参考生图',
   },
   {
@@ -143,6 +198,7 @@ export const MODEL_VENDOR_PRESETS: ModelVendorPreset[] = [
       planning: 'gemini-2.5-pro',
       render: 'gemini-2.5-flash-image',
     },
+    fastVisionModel: 'gemini-2.5-flash',
     note: '填写中转站提供的 Gemini 协议根地址（通常不含 /v1beta，或按服务商说明填写）',
   },
   {
@@ -156,6 +212,7 @@ export const MODEL_VENDOR_PRESETS: ModelVendorPreset[] = [
       planning: 'gpt-4o',
       render: 'gpt-image-1',
     },
+    fastVisionModel: 'gpt-4o-mini',
     note: '支持 OpenAI 官方及 OneAPI / NewAPI 等兼容 /v1/chat/completions 的中转网关',
   },
   {
@@ -169,6 +226,7 @@ export const MODEL_VENDOR_PRESETS: ModelVendorPreset[] = [
       planning: 'qwen-max',
       render: 'wanx2.1-t2i-turbo',
     },
+    fastVisionModel: 'qwen-vl-plus',
     note: '国内低延迟直连；若使用万相文生图建议切到「Images API」或按服务商文档调整生图模型',
   },
   {
@@ -182,7 +240,34 @@ export const MODEL_VENDOR_PRESETS: ModelVendorPreset[] = [
       planning: 'deepseek-chat',
       render: 'gpt-image-1',
     },
+    fastVisionModel: 'deepseek-chat',
     note: 'DeepSeek 擅长 2 号「拆改方案推理」，1 号识图与 3 号生图建议单独覆盖为支持视觉/生图的模型',
+  },
+  {
+    id: 'volcengine_agent_plan',
+    label: '火山方舟 Agent Plan',
+    badge: '套餐订阅',
+    protocol: 'openai',
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/plan/v3',
+    models: {
+      vision: 'glm-5.4',
+      planning: 'deepseek-v4-pro',
+      render: 'doubao-seedream-5.5',
+    },
+    note: 'Agent Plan 专属 Key + /api/plan/v3',
+  },
+  {
+    id: 'volcengine_seedream',
+    label: '火山方舟（按量 API）',
+    badge: '按量 / 接入点',
+    protocol: 'openai',
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    models: {
+      vision: 'doubao-1-5-vision-pro-32k-250115',
+      planning: 'deepseek-r1-250528',
+      render: 'doubao-seedream-5-0-260128',
+    },
+    note: '按量付费走 /api/v3，需带日期后缀 Model ID（doubao-seedream-5-5-261028 / 5-0-260128）或 ep-* 接入点',
   },
   {
     id: 'siliconflow',
@@ -195,18 +280,41 @@ export const MODEL_VENDOR_PRESETS: ModelVendorPreset[] = [
       planning: 'deepseek-ai/DeepSeek-V3',
       render: 'black-forest-labs/FLUX.1-schnell',
     },
+    fastVisionModel: 'Qwen/Qwen2.5-VL-32B-Instruct',
     note: '同一 Key 可同时覆盖通义千问视觉、DeepSeek 推理与 FLUX 生图',
   },
 ];
 
 export function defaultModelForSlot(protocol: ModelProtocol, slot: ModelSlotId): string {
-  if (protocol === 'gemini') {
-    return slot === 'render' ? 'gemini-2.5-flash-image' : 'gemini-2.5-pro';
+  if (slot === 'vision_fast') {
+    return protocol === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4o-mini';
   }
-  return slot === 'render' ? 'gpt-image-1' : 'gpt-4o';
+  const effectiveSlot: CoreModelSlotId =
+    slot === 'purifier' || slot === 'floorplan_render'
+      ? 'render'
+      : slot === 'qa_vision'
+        ? 'vision'
+        : slot;
+  if (protocol === 'gemini') {
+    return effectiveSlot === 'render' ? 'gemini-2.5-flash-image' : 'gemini-2.5-pro';
+  }
+  return effectiveSlot === 'render' ? 'gpt-image-1' : 'gpt-4o';
 }
 
 export function createDefaultPublicUserModelConfig(): PublicUserModelConfig {
+  const mkAdv = (slot: AdvancedModelSlotId, protocol: ModelProtocol): PublicAdvancedSlotConfig => {
+    const fallback = ADVANCED_SLOT_FALLBACK[slot];
+    return {
+      enabled: false,
+      useShared: true,
+      protocol,
+      baseUrl: 'https://generativelanguage.googleapis.com',
+      model: defaultModelForSlot(protocol, slot),
+      hasApiKey: false,
+      apiKeyHint: '',
+      ...(fallback === 'render' ? { imageEndpointMode: 'auto' as RenderEndpointMode } : {}),
+    };
+  };
   return {
     shared: {
       protocol: 'gemini',
@@ -240,6 +348,12 @@ export function createDefaultPublicUserModelConfig(): PublicUserModelConfig {
         apiKeyHint: '',
         imageEndpointMode: 'auto',
       },
+    },
+    advancedSlots: {
+      purifier: mkAdv('purifier', 'gemini'),
+      floorplan_render: mkAdv('floorplan_render', 'gemini'),
+      qa_vision: mkAdv('qa_vision', 'gemini'),
+      vision_fast: mkAdv('vision_fast', 'gemini'),
     },
     hasAnyConfiguredKey: false,
   };

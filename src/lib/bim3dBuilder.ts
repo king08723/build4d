@@ -12,7 +12,11 @@ import {
   wallLengthMm,
 } from '../shared/bimSchema';
 import { getBlockDefinition } from '../shared/cadBlocks';
-import { getBlock3DSpec, type Block3DPartRole } from './bim3dCatalog';
+import {
+  getBlock3DSpec,
+  getDefaultClearanceEnvelope,
+  type Block3DPartRole,
+} from './bim3dCatalog';
 import { pointInPolygon2D } from './roomTopology';
 import {
   type Interval1D,
@@ -30,6 +34,7 @@ export type LayerKey3D =
   | 'ceiling'
   | 'furniture'
   | 'mep'
+  | 'envelopes'
   | 'clashes';
 
 export interface Bim3dBoundsMm {
@@ -61,6 +66,7 @@ export interface Bim3dBuildResult {
   boundsMm: Bim3dBoundsMm;
   pickables: THREE.Object3D[];
   applyPreset: (preset: MaterialPreset3D) => void;
+  setSelectedEntity: (entity: SelectedEntity) => void;
   dispose: () => void;
 }
 
@@ -300,6 +306,7 @@ export function buildBim3dScene(
     ceiling: new THREE.Group(),
     furniture: new THREE.Group(),
     mep: new THREE.Group(),
+    envelopes: new THREE.Group(),
     clashes: new THREE.Group(),
   };
 
@@ -310,6 +317,7 @@ export function buildBim3dScene(
   layerGroups.ceiling.name = '12_CEILING_GEO';
   layerGroups.furniture.name = '07_08_FURNITURE';
   layerGroups.mep.name = '10_11_MEP_POINTS';
+  layerGroups.envelopes.name = '98_SAFETY_ENVELOPES';
   layerGroups.clashes.name = '99_CLASH_HIGHLIGHTS';
 
   exportGroup.add(
@@ -321,7 +329,7 @@ export function buildBim3dScene(
     layerGroups.furniture,
     layerGroups.mep
   );
-  overlayGroup.add(layerGroups.clashes);
+  overlayGroup.add(layerGroups.envelopes, layerGroups.clashes);
 
   const pickables: THREE.Object3D[] = [];
   const edgeLines: THREE.LineSegments[] = [];
@@ -364,6 +372,22 @@ export function buildBim3dScene(
     return mat;
   };
 
+  const inferPhaseForMesh = (parent: THREE.Group, entity: SelectedEntity): string => {
+    if (entity?.kind === 'new_wall' || entity?.kind === 'new_opening') return 'masonry';
+    if (entity?.kind === 'mep' || entity?.kind === 'mep_point') return 'mep_rough';
+    if (entity?.kind === 'paving_zone' || entity?.kind === 'threshold') return 'tiling';
+    if (entity?.kind === 'ceiling_zone' || entity?.kind === 'curtain_box' || entity?.kind === 'hvac_vent') {
+      return 'carpentry';
+    }
+    if (entity?.kind === 'furniture' || entity?.kind === 'luminaire') return 'installation';
+    if (parent === layerGroups.floor) return 'tiling';
+    if (parent === layerGroups.ceiling) return 'carpentry';
+    if (parent === layerGroups.mep) return 'mep_rough';
+    if (parent === layerGroups.furniture) return 'installation';
+    if (parent === layerGroups.openings) return 'installation';
+    return 'demolition';
+  };
+
   const registerMesh = (
     mesh: THREE.Mesh,
     parent: THREE.Group,
@@ -375,15 +399,9 @@ export function buildBim3dScene(
     mesh.receiveShadow = true;
     mesh.userData.entity = entity;
     mesh.userData.label = label;
+    mesh.userData.phase = inferPhaseForMesh(parent, entity);
+    mesh.userData.baseMaterial = mesh.material;
     if (entity) pickables.push(mesh);
-
-    if (entity && options.selectedEntity && isSameEntity(entity, options.selectedEntity)) {
-      const selMat = (mesh.material as THREE.MeshStandardMaterial).clone();
-      selMat.emissive = new THREE.Color(0x2563eb);
-      selMat.emissiveIntensity = 0.28;
-      mesh.material = selMat;
-      selectionClones.push(selMat);
-    }
 
     if (withEdges) {
       addInkEdges(mesh, edgeMaterial, edgeLines);
@@ -499,13 +517,15 @@ export function buildBim3dScene(
     addBar(opWidthMm / 2 - barMm / 2, zBotMm + hMm / 2, barMm, hMm, frameThicknessMm, 'frame');
     addBar(0, zTopMm - barMm / 2, opWidthMm, barMm, frameThicknessMm, 'frame');
 
-    if (op.type === 'window' || op.type === 'bay_window') {
+    if (op.type === 'window' || op.type === 'bay_window' || op.type === 'french_window') {
       // Sill bar + middle mullion + translucent glass
       addBar(0, zBotMm + barMm / 2, opWidthMm, barMm, frameThicknessMm + 20, 'frame');
       if (opWidthMm > 1100) {
         addBar(0, zBotMm + hMm / 2, barMm * 0.8, hMm - barMm * 2, frameThicknessMm * 0.7, 'frame');
       }
       addBar(0, zBotMm + hMm / 2, opWidthMm - barMm * 2, hMm - barMm * 2, 16, 'glass', false);
+    } else if (op.type === 'archway') {
+      // Open archway casing with no door leaf
     } else if (op.type === 'sliding_door') {
       addBar(0, zBotMm + hMm / 2, opWidthMm - barMm * 2, hMm - barMm, 22, 'glass', false);
       addBar(0, zBotMm + hMm / 2, barMm * 0.7, hMm - barMm, frameThicknessMm * 0.6, 'frame');
@@ -942,7 +962,7 @@ export function buildBim3dScene(
   }
 
   for (const node of doc.base_structure.mep_nodes) {
-    if (node.type === 'floor_drain') continue;
+    if (node.type === 'floor_drain' || node.is_suggested_ghost) continue;
     const geo =
       node.type === 'flue'
         ? new THREE.BoxGeometry(node.radius * 2 * MM_TO_M, netHeightM, node.radius * 2 * MM_TO_M)
@@ -1376,6 +1396,95 @@ export function buildBim3dScene(
     layerGroups.clashes.add(box);
   }
 
+  // 8b. Dynamic 3D Safety Clearance Envelopes (kept in overlayGroup, excluded from exports)
+  if (proposal && proposal.furniture_blocks.length > 0) {
+    const clashedFurnIndices = new Set<number>();
+    for (const c of clashes) {
+      if (c.triColorSeverity === 'blue') continue;
+      if (c.entity?.kind === 'furniture') {
+        clashedFurnIndices.add(c.entity.index);
+      }
+    }
+
+    proposal.furniture_blocks.forEach((fb, idx) => {
+      const env = fb.clearance_envelope || getDefaultClearanceEnvelope(fb.block_name);
+      if (!env || env.front_depth_mm <= 0) return;
+
+      const isClashed = clashedFurnIndices.has(idx);
+      const envColor = isClashed ? 0xe11d48 : 0x0ea5e9;
+      const sidePad = env.side_gap_mm ?? 0;
+      const wM = Math.max(0.1, (fb.width + sidePad * 2) * MM_TO_M);
+      const dM = Math.max(0.1, env.front_depth_mm * MM_TO_M);
+      const hM = Math.max(0.2, Math.min(1.6, (fb.z_max_mm ?? 1100) * MM_TO_M));
+
+      const geo = new THREE.BoxGeometry(wM, hM, dM);
+      const mat = new THREE.MeshBasicMaterial({
+        color: envColor,
+        transparent: true,
+        opacity: isClashed ? 0.24 : 0.12,
+        depthWrite: false,
+        clippingPlanes: options.clippingPlanes,
+      });
+      const envMesh = new THREE.Mesh(geo, mat);
+      const rad = (fb.rotation_deg * Math.PI) / 180;
+      const forwardOffsetMm = fb.depth / 2 + env.front_depth_mm / 2;
+      const cxMm = fb.insert_point[0] - Math.sin(rad) * forwardOffsetMm;
+      const cyMm = fb.insert_point[1] + Math.cos(rad) * forwardOffsetMm;
+
+      envMesh.position.set(
+        cxMm * MM_TO_M,
+        (floorBuildupMm * MM_TO_M) + hM / 2,
+        cyMm * MM_TO_M
+      );
+      envMesh.rotation.y = -rad;
+      envMesh.userData.phase = 'installation';
+      envMesh.raycast = () => {};
+
+      const edges = new THREE.EdgesGeometry(geo);
+      const lineMat = new THREE.LineBasicMaterial({
+        color: envColor,
+        transparent: true,
+        opacity: isClashed ? 0.85 : 0.45,
+        clippingPlanes: options.clippingPlanes,
+      });
+      const wire = new THREE.LineSegments(edges, lineMat);
+      wire.raycast = () => {};
+      envMesh.add(wire);
+      layerGroups.envelopes.add(envMesh);
+    });
+  }
+
+  let currentSelectedEntity: SelectedEntity = options.selectedEntity ?? null;
+  const highlightedMeshes: THREE.Mesh[] = [];
+
+  // P0-6: Zero-geometry-rebuild selection highlighting
+  const setSelectedEntity = (nextEntity: SelectedEntity) => {
+    currentSelectedEntity = nextEntity ?? null;
+    for (const mesh of highlightedMeshes) {
+      if (mesh.userData.baseMaterial) {
+        mesh.material = mesh.userData.baseMaterial as THREE.Material;
+      }
+    }
+    highlightedMeshes.length = 0;
+    for (const m of selectionClones) m.dispose();
+    selectionClones.length = 0;
+
+    if (!currentSelectedEntity) return;
+    for (const obj of pickables) {
+      if (!(obj instanceof THREE.Mesh)) continue;
+      const ent = obj.userData.entity as SelectedEntity | undefined;
+      if (!ent || !isSameEntity(ent, currentSelectedEntity)) continue;
+      const baseMat = (obj.userData.baseMaterial || obj.material) as THREE.MeshStandardMaterial;
+      if (!baseMat || typeof baseMat.clone !== 'function') continue;
+      const selMat = baseMat.clone();
+      selMat.emissive = new THREE.Color(0x2563eb);
+      selMat.emissiveIntensity = 0.28;
+      obj.material = selMat;
+      selectionClones.push(selMat);
+      highlightedMeshes.push(obj);
+    }
+  };
+
   const applyPreset = (preset: MaterialPreset3D) => {
     const palette =
       preset === 'clay' ? CLAY_STYLES : preset === 'semantic' ? SEMANTIC_STYLES : XRAY_STYLES;
@@ -1400,11 +1509,17 @@ export function buildBim3dScene(
       line.visible = showEdges;
     }
     edgeMaterial.opacity = preset === 'clay' ? 0.42 : 0.2;
+
+    if (currentSelectedEntity) {
+      setSelectedEntity(currentSelectedEntity);
+    }
   };
 
   applyPreset(options.preset);
+  setSelectedEntity(currentSelectedEntity);
 
   const dispose = () => {
+    setSelectedEntity(null);
     root.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
         obj.geometry.dispose();
@@ -1429,6 +1544,7 @@ export function buildBim3dScene(
     boundsMm,
     pickables,
     applyPreset,
+    setSelectedEntity,
     dispose,
   };
 }

@@ -1,0 +1,332 @@
+[
+  {
+    "text": "Mnrddroom",
+    "confidence": 0.5752,
+    "center_px": [
+      917.5,
+      394.32
+    ],
+    "bbox_px": [
+      [
+        854.8,
+        380.9
+      ],
+      [
+        980.2,
+        383
+      ],
+      [
+        980.2,
+        407.7
+      ],
+      [
+        854.8,
+        405.7
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "plan.I",
+    "confidence": 0.8741,
+    "center_px": [
+      333.78,
+      462.45
+    ],
+    "bbox_px": [
+      [
+        282.9,
+        440.8
+      ],
+      [
+        385.7,
+        443.9
+      ],
+      [
+        384.7,
+        484.1
+      ],
+      [
+        281.8,
+        481
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "Balcoy",
+    "confidence": 0.6793,
+    "center_px": [
+      399.61,
+      576.52
+    ],
+    "bbox_px": [
+      [
+        369.3,
+        559.5
+      ],
+      [
+        432,
+        564.6
+      ],
+      [
+        430,
+        593.5
+      ],
+      [
+        367.2,
+        588.4
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "Cogbveo",
+    "confidence": 0.5907,
+    "center_px": [
+      929.85,
+      571.35
+    ],
+    "bbox_px": [
+      [
+        886.6,
+        557.4
+      ],
+      [
+        973,
+        557.4
+      ],
+      [
+        973,
+        585.3
+      ],
+      [
+        886.6,
+        585.3
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "Mnbed",
+    "confidence": 0.5415,
+    "center_px": [
+      529.72,
+      616.26
+    ],
+    "bbox_px": [
+      [
+        484.5,
+        603.9
+      ],
+      [
+        575,
+        603.9
+      ],
+      [
+        575,
+        628.6
+      ],
+      [
+        484.5,
+        628.6
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "DIn",
+    "confidence": 0.6124,
+    "center_px": [
+      382.12,
+      821.68
+    ],
+    "bbox_px": [
+      [
+        352.8,
+        809.3
+      ],
+      [
+        412.5,
+        811.4
+      ],
+      [
+        411.4,
+        834.1
+      ],
+      [
+        351.8,
+        832
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "UD",
+    "confidence": 0.5276,
+    "center_px": [
+      516.87,
+      1171.61
+    ],
+    "bbox_px": [
+      [
+        499.9,
+        1159.2
+      ],
+      [
+        533.8,
+        1159.2
+      ],
+      [
+        533.8,
+        1184
+      ],
+      [
+        499.9,
+        1184
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "Degrcoe",
+    "confidence": 0.5026,
+    "center_px": [
+      517.38,
+      1191.23
+    ],
+    "bbox_px": [
+      [
+        469,
+        1173.7
+      ],
+      [
+        567.8,
+        1179.9
+      ],
+      [
+        565.7,
+        1208.8
+      ],
+      [
+        467,
+        1202.6
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "D/eMan",
+    "confidence": 0.7645,
+    "center_px": [
+      768.36,
+      1191.23
+    ],
+    "bbox_px": [
+      [
+        722.1,
+        1174.7
+      ],
+      [
+        815.7,
+        1178.8
+      ],
+      [
+        814.6,
+        1207.7
+      ],
+      [
+        721,
+        1203.6
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "To&et",
+    "confidence": 0.5456,
+    "center_px": [
+      375.95,
+      1459.1
+    ],
+    "bbox_px": [
+      [
+        350.7,
+        1446.2
+      ],
+      [
+        401.2,
+        1446.2
+      ],
+      [
+        401.2,
+        1472
+      ],
+      [
+        350.7,
+        1472
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "Tolan",
+    "confidence": 0.7307,
+    "center_px": [
+      522.52,
+      1484.9
+    ],
+    "bbox_px": [
+      [
+        499.9,
+        1469.9
+      ],
+      [
+        548.2,
+        1474.1
+      ],
+      [
+        545.2,
+        1499.9
+      ],
+      [
+        496.8,
+        1495.7
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  }
+]

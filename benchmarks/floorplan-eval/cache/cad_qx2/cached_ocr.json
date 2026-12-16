@@ -1,0 +1,1022 @@
+[
+  {
+    "text": "24B00",
+    "confidence": 0.8687,
+    "center_px": [
+      357,
+      28.5
+    ],
+    "bbox_px": [
+      [
+        344,
+        22
+      ],
+      [
+        370,
+        22
+      ],
+      [
+        370,
+        35
+      ],
+      [
+        344,
+        35
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "6300",
+    "confidence": 0.9933,
+    "center_px": [
+      203.5,
+      41
+    ],
+    "bbox_px": [
+      [
+        194,
+        36
+      ],
+      [
+        213,
+        36
+      ],
+      [
+        213,
+        46
+      ],
+      [
+        194,
+        46
+      ]
+    ],
+    "parsed_kind": "dimension_mm",
+    "numeric_value": 6300,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "2700",
+    "confidence": 0.9909,
+    "center_px": [
+      290,
+      41.5
+    ],
+    "bbox_px": [
+      [
+        281,
+        36
+      ],
+      [
+        299,
+        36
+      ],
+      [
+        299,
+        47
+      ],
+      [
+        281,
+        47
+      ]
+    ],
+    "parsed_kind": "dimension_mm",
+    "numeric_value": 2700,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "1800",
+    "confidence": 0.9815,
+    "center_px": [
+      332.5,
+      42
+    ],
+    "bbox_px": [
+      [
+        323,
+        37
+      ],
+      [
+        342,
+        37
+      ],
+      [
+        342,
+        47
+      ],
+      [
+        323,
+        47
+      ]
+    ],
+    "parsed_kind": "dimension_mm",
+    "numeric_value": 1800,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "900",
+    "confidence": 0.965,
+    "center_px": [
+      358.5,
+      42
+    ],
+    "bbox_px": [
+      [
+        351,
+        38
+      ],
+      [
+        366,
+        38
+      ],
+      [
+        366,
+        46
+      ],
+      [
+        351,
+        46
+      ]
+    ],
+    "parsed_kind": "dimension_mm",
+    "numeric_value": 900,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "150D",
+    "confidence": 0.7593,
+    "center_px": [
+      381.5,
+      41.5
+    ],
+    "bbox_px": [
+      [
+        373,
+        38
+      ],
+      [
+        390,
+        38
+      ],
+      [
+        390,
+        45
+      ],
+      [
+        373,
+        45
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "900,900",
+    "confidence": 0.9698,
+    "center_px": [
+      412,
+      42
+    ],
+    "bbox_px": [
+      [
+        395,
+        37
+      ],
+      [
+        429,
+        37
+      ],
+      [
+        429,
+        47
+      ],
+      [
+        395,
+        47
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "3900",
+    "confidence": 0.9643,
+    "center_px": [
+      467.5,
+      41.5
+    ],
+    "bbox_px": [
+      [
+        458,
+        36
+      ],
+      [
+        477,
+        36
+      ],
+      [
+        477,
+        47
+      ],
+      [
+        458,
+        47
+      ]
+    ],
+    "parsed_kind": "dimension_mm",
+    "numeric_value": 3900,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "+700",
+    "confidence": 0.8768,
+    "center_px": [
+      549.5,
+      41.5
+    ],
+    "bbox_px": [
+      [
+        540,
+        36
+      ],
+      [
+        559,
+        36
+      ],
+      [
+        559,
+        47
+      ],
+      [
+        540,
+        47
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "01.900",
+    "confidence": 0.8226,
+    "center_px": [
+      57.5,
+      188
+    ],
+    "bbox_px": [
+      [
+        49,
+        183
+      ],
+      [
+        66,
+        183
+      ],
+      [
+        66,
+        193
+      ],
+      [
+        49,
+        193
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "069",
+    "confidence": 0.9617,
+    "center_px": [
+      76.5,
+      206
+    ],
+    "bbox_px": [
+      [
+        73,
+        196
+      ],
+      [
+        80,
+        196
+      ],
+      [
+        80,
+        216
+      ],
+      [
+        73,
+        216
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "车库",
+    "confidence": 0.939,
+    "center_px": [
+      202.5,
+      202
+    ],
+    "bbox_px": [
+      [
+        190,
+        194
+      ],
+      [
+        215,
+        194
+      ],
+      [
+        215,
+        210
+      ],
+      [
+        190,
+        210
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "0,.750",
+    "confidence": 0.8474,
+    "center_px": [
+      248,
+      192
+    ],
+    "bbox_px": [
+      [
+        237,
+        187
+      ],
+      [
+        259,
+        187
+      ],
+      [
+        259,
+        197
+      ],
+      [
+        237,
+        197
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "0.050",
+    "confidence": 0.9421,
+    "center_px": [
+      549,
+      198
+    ],
+    "bbox_px": [
+      [
+        539,
+        193
+      ],
+      [
+        559,
+        193
+      ],
+      [
+        559,
+        203
+      ],
+      [
+        539,
+        203
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "0.050",
+    "confidence": 0.8815,
+    "center_px": [
+      357,
+      261
+    ],
+    "bbox_px": [
+      [
+        347,
+        256
+      ],
+      [
+        367,
+        256
+      ],
+      [
+        367,
+        266
+      ],
+      [
+        347,
+        266
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "±0000",
+    "confidence": 0.8668,
+    "center_px": [
+      440,
+      258
+    ],
+    "bbox_px": [
+      [
+        428,
+        253
+      ],
+      [
+        452,
+        253
+      ],
+      [
+        452,
+        263
+      ],
+      [
+        428,
+        263
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "0O02",
+    "confidence": 0.5553,
+    "center_px": [
+      77,
+      307
+    ],
+    "bbox_px": [
+      [
+        72,
+        296
+      ],
+      [
+        82,
+        296
+      ],
+      [
+        82,
+        318
+      ],
+      [
+        72,
+        318
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "玄关",
+    "confidence": 0.8461,
+    "center_px": [
+      223,
+      309
+    ],
+    "bbox_px": [
+      [
+        210,
+        301
+      ],
+      [
+        236,
+        301
+      ],
+      [
+        236,
+        317
+      ],
+      [
+        210,
+        317
+      ]
+    ],
+    "parsed_kind": "room_name",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": "entry"
+  },
+  {
+    "text": "40:000",
+    "confidence": 0.7831,
+    "center_px": [
+      292,
+      303
+    ],
+    "bbox_px": [
+      [
+        279,
+        296
+      ],
+      [
+        306,
+        298
+      ],
+      [
+        305,
+        310
+      ],
+      [
+        278,
+        308
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "0.600",
+    "confidence": 0.8719,
+    "center_px": [
+      408,
+      318
+    ],
+    "bbox_px": [
+      [
+        397,
+        313
+      ],
+      [
+        419,
+        313
+      ],
+      [
+        419,
+        323
+      ],
+      [
+        397,
+        323
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "客厅",
+    "confidence": 0.9496,
+    "center_px": [
+      408,
+      338.5
+    ],
+    "bbox_px": [
+      [
+        396,
+        330
+      ],
+      [
+        420,
+        330
+      ],
+      [
+        420,
+        347
+      ],
+      [
+        396,
+        347
+      ]
+    ],
+    "parsed_kind": "room_name",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": "living"
+  },
+  {
+    "text": "工人房",
+    "confidence": 0.8981,
+    "center_px": [
+      206.5,
+      377.75
+    ],
+    "bbox_px": [
+      [
+        189,
+        369
+      ],
+      [
+        225,
+        371
+      ],
+      [
+        224,
+        386
+      ],
+      [
+        188,
+        385
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "豆",
+    "confidence": 0.6011,
+    "center_px": [
+      322.5,
+      381.5
+    ],
+    "bbox_px": [
+      [
+        315,
+        376
+      ],
+      [
+        330,
+        376
+      ],
+      [
+        330,
+        387
+      ],
+      [
+        315,
+        387
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "卫生闯",
+    "confidence": 0.8826,
+    "center_px": [
+      304.5,
+      398
+    ],
+    "bbox_px": [
+      [
+        291,
+        392
+      ],
+      [
+        318,
+        392
+      ],
+      [
+        318,
+        404
+      ],
+      [
+        291,
+        404
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "5",
+    "confidence": 0.9523,
+    "center_px": [
+      436,
+      419.5
+    ],
+    "bbox_px": [
+      [
+        430,
+        416
+      ],
+      [
+        442,
+        416
+      ],
+      [
+        442,
+        423
+      ],
+      [
+        430,
+        423
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "090",
+    "confidence": 0.6082,
+    "center_px": [
+      391,
+      441
+    ],
+    "bbox_px": [
+      [
+        382,
+        436
+      ],
+      [
+        400,
+        436
+      ],
+      [
+        400,
+        446
+      ],
+      [
+        382,
+        446
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "1800",
+    "confidence": 0.9929,
+    "center_px": [
+      161,
+      467.5
+    ],
+    "bbox_px": [
+      [
+        151,
+        462
+      ],
+      [
+        171,
+        462
+      ],
+      [
+        171,
+        473
+      ],
+      [
+        151,
+        473
+      ]
+    ],
+    "parsed_kind": "dimension_mm",
+    "numeric_value": 1800,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "4000",
+    "confidence": 0.9654,
+    "center_px": [
+      216.5,
+      467.5
+    ],
+    "bbox_px": [
+      [
+        206,
+        462
+      ],
+      [
+        227,
+        462
+      ],
+      [
+        227,
+        473
+      ],
+      [
+        206,
+        473
+      ]
+    ],
+    "parsed_kind": "dimension_mm",
+    "numeric_value": 4000,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "1300",
+    "confidence": 0.9961,
+    "center_px": [
+      266,
+      467
+    ],
+    "bbox_px": [
+      [
+        255,
+        461
+      ],
+      [
+        277,
+        461
+      ],
+      [
+        277,
+        473
+      ],
+      [
+        255,
+        473
+      ]
+    ],
+    "parsed_kind": "dimension_mm",
+    "numeric_value": 1300,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "2800",
+    "confidence": 0.9655,
+    "center_px": [
+      306,
+      467
+    ],
+    "bbox_px": [
+      [
+        295,
+        461
+      ],
+      [
+        317,
+        461
+      ],
+      [
+        317,
+        473
+      ],
+      [
+        295,
+        473
+      ]
+    ],
+    "parsed_kind": "dimension_mm",
+    "numeric_value": 2800,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "7200",
+    "confidence": 0.9992,
+    "center_px": [
+      401.5,
+      467
+    ],
+    "bbox_px": [
+      [
+        391,
+        461
+      ],
+      [
+        412,
+        461
+      ],
+      [
+        412,
+        473
+      ],
+      [
+        391,
+        473
+      ]
+    ],
+    "parsed_kind": "dimension_mm",
+    "numeric_value": 7200,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "1800",
+    "confidence": 0.95,
+    "center_px": [
+      487,
+      467
+    ],
+    "bbox_px": [
+      [
+        477,
+        461
+      ],
+      [
+        497,
+        461
+      ],
+      [
+        497,
+        473
+      ],
+      [
+        477,
+        473
+      ]
+    ],
+    "parsed_kind": "dimension_mm",
+    "numeric_value": 1800,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "4700",
+    "confidence": 0.9913,
+    "center_px": [
+      549,
+      467.5
+    ],
+    "bbox_px": [
+      [
+        539,
+        462
+      ],
+      [
+        559,
+        462
+      ],
+      [
+        559,
+        473
+      ],
+      [
+        539,
+        473
+      ]
+    ],
+    "parsed_kind": "dimension_mm",
+    "numeric_value": 4700,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "23600",
+    "confidence": 0.9402,
+    "center_px": [
+      369,
+      485.5
+    ],
+    "bbox_px": [
+      [
+        356,
+        479
+      ],
+      [
+        382,
+        479
+      ],
+      [
+        382,
+        492
+      ],
+      [
+        356,
+        492
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  }
+]

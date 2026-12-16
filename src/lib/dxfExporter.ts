@@ -241,11 +241,18 @@ function clipVerticalLineToPolygon(x: number, poly: Point2D[]): [number, number]
   return segs;
 }
 
+export interface DxfExportAuditSummary {
+  redCount: number;
+  yellowActiveCount: number;
+  yellowWaivedCount: number;
+}
+
 export interface DxfExportOptions {
   sheets: ExportSheetId[];
   includeDimensions: boolean;
   includeRoomTags: boolean;
   includeTitleBlocks: boolean;
+  auditSummary?: DxfExportAuditSummary;
 }
 
 export const DEFAULT_DXF_OPTIONS: DxfExportOptions = {
@@ -529,7 +536,7 @@ export function exportBimToDxf(
     const angleDeg = (Math.atan2(cEnd[1] - cStart[1], cEnd[0] - cStart[0]) * 180) / Math.PI;
     const scaleX = op.width / 1000;
 
-    if (op.type === 'window' || op.type === 'bay_window') {
+    if (op.type === 'window' || op.type === 'bay_window' || op.type === 'french_window') {
       dxf.insert('06_DOOR_WIN', 'BLK_WINDOW_STD', cStart[0], cStart[1], scaleX, wall.thickness / 200, angleDeg);
       if (options.includeDimensions) {
         const midX = (cStart[0] + cEnd[0]) / 2;
@@ -542,6 +549,8 @@ export function exportBimToDxf(
           `CK${op.width} CH${op.height} LD${op.sill_height_ld}`
         );
       }
+    } else if (op.type === 'archway') {
+      // Open archway: leave clear structural opening without swing arc block
     } else {
       const flipY = op.swing_dir === 'right_in' || op.swing_dir === 'left_out' ? -scaleX : scaleX;
       dxf.insert('06_DOOR_WIN', 'BLK_DOOR_SWING', cStart[0], cStart[1], scaleX, flipY, angleDeg);
@@ -562,12 +571,19 @@ export function exportBimToDxf(
       const frameH = maxY + pad * 2 + 700;
       dxf.rect('09_DIM_ANNO', frameX, frameY, frameW, frameH);
       dxf.line('09_DIM_ANNO', frameX, frameY + 600, frameX + frameW, frameY + 600);
+      const modeStamp =
+        doc.meta.measurement_mode === 'measured'
+          ? '[实测精准施工版]'
+          : '[估算草案 - 严禁直接用于施工]';
+      const auditStamp = options.auditSummary
+        ? ` | 红灯:${options.auditSummary.redCount} 已豁免黄灯:${options.auditSummary.yellowWaivedCount}`
+        : '';
       dxf.text(
         '09_DIM_ANNO',
         frameX + 240,
         frameY + 210,
         240,
-        `${sheetCode} ${sheetTitle} | ${doc.meta.project_name || 'AI 住宅平面方案'} | 1:50 | UNIT: mm | ${doc.meta.usable_area_m2}m2`
+        `${sheetCode} ${sheetTitle} | ${doc.meta.project_name || 'AI 住宅平面方案'} | ${modeStamp}${auditStamp} | 1:50 | UNIT: mm | ${doc.meta.usable_area_m2}m2`
       );
       dxf.insert(
         '09_DIM_ANNO',
@@ -702,6 +718,7 @@ export function exportBimToDxf(
       );
     }
     for (const node of base.mep_nodes) {
+      if (node.is_suggested_ghost) continue;
       const c = toCad(node.center, offsetX);
       const blk = node.type === 'flue' ? 'BLK_FLUE_SHAFT' : 'BLK_SEWAGE_STACK';
       dxf.insert('05_BEAM_MEP', blk, c[0], c[1], 1, 1, 0);

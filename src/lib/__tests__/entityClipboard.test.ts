@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { buildSample88BimDocument } from '../../dev/sampleFloorplan88';
+import { createTestBimDocument } from './fixtures/testBimDocument';
 import { enrichProposalWithConstructionPlans } from '../constructionSync';
 import {
   buildClipboardPayload,
@@ -10,7 +10,7 @@ import {
 import type { BimDocument } from '../../shared/bimSchema';
 
 function cloneSampleDoc(): BimDocument {
-  const raw: BimDocument = buildSample88BimDocument(true);
+  const raw: BimDocument = createTestBimDocument();
   raw.meta.baseline_locked = false;
   raw.design_proposals = raw.design_proposals.map(
     (p) =>

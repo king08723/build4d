@@ -1,15 +1,20 @@
 {
-  "name": "react-example",
+  "name": "topogen-ai",
   "private": true,
   "version": "0.0.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
+    "dev:cv": "uv run --directory services/cv-vectorizer uvicorn app.main:app --host 127.0.0.1 --port 8100",
     "start": "node server.ts",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:cv": "uv run --directory services/cv-vectorizer pytest -v",
+    "test:pipeline": "npx tsx src/lib/__tests__/floorplanPipeline.test.ts",
+    "test:floorplan:cv": "npx tsx scripts/floorplan-eval-cv.ts",
+    "test:floorplan:e2e": "npx tsx scripts/floorplan-eval-e2e.ts"
   },
   "dependencies": {
     "@flatten-js/core": "^1.7.1",

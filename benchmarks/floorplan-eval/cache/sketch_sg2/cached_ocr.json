@@ -1,0 +1,332 @@
+[
+  {
+    "text": "北",
+    "confidence": 0.9595,
+    "center_px": [
+      821.08,
+      184.52
+    ],
+    "bbox_px": [
+      [
+        783.5,
+        165.2
+      ],
+      [
+        856.1,
+        160
+      ],
+      [
+        858.2,
+        204.4
+      ],
+      [
+        786.6,
+        208.5
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "3.1",
+    "confidence": 0.9101,
+    "center_px": [
+      346.23,
+      620.9
+    ],
+    "bbox_px": [
+      [
+        317.1,
+        594.6
+      ],
+      [
+        375.4,
+        594.6
+      ],
+      [
+        375.4,
+        647.2
+      ],
+      [
+        317.1,
+        647.2
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "—",
+    "confidence": 0.5919,
+    "center_px": [
+      1257.58,
+      785.55
+    ],
+    "bbox_px": [
+      [
+        1185.5,
+        768
+      ],
+      [
+        1329.7,
+        768
+      ],
+      [
+        1329.7,
+        803.1
+      ],
+      [
+        1185.5,
+        803.1
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "东",
+    "confidence": 0.9984,
+    "center_px": [
+      1632.96,
+      835.1
+    ],
+    "bbox_px": [
+      [
+        1602.8,
+        799
+      ],
+      [
+        1663.1,
+        799
+      ],
+      [
+        1663.1,
+        871.2
+      ],
+      [
+        1602.8,
+        871.2
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "2.2",
+    "confidence": 0.9463,
+    "center_px": [
+      345.21,
+      869.16
+    ],
+    "bbox_px": [
+      [
+        314,
+        847.5
+      ],
+      [
+        376.4,
+        847.5
+      ],
+      [
+        376.4,
+        890.8
+      ],
+      [
+        314,
+        890.8
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "4.28",
+    "confidence": 0.9867,
+    "center_px": [
+      322.7,
+      1196.39
+    ],
+    "bbox_px": [
+      [
+        279.2,
+        1171.6
+      ],
+      [
+        366.2,
+        1171.6
+      ],
+      [
+        366.2,
+        1221.2
+      ],
+      [
+        279.2,
+        1221.2
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "——1.5",
+    "confidence": 0.7663,
+    "center_px": [
+      870.43,
+      1374.97
+    ],
+    "bbox_px": [
+      [
+        811.1,
+        1353.3
+      ],
+      [
+        928.7,
+        1350.2
+      ],
+      [
+        929.8,
+        1396.6
+      ],
+      [
+        812.1,
+        1399.7
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "3、4",
+    "confidence": 0.8287,
+    "center_px": [
+      542.1,
+      1428.65
+    ],
+    "bbox_px": [
+      [
+        506.3,
+        1403.9
+      ],
+      [
+        581,
+        1410.1
+      ],
+      [
+        577.9,
+        1453.4
+      ],
+      [
+        503.2,
+        1447.2
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "3.4",
+    "confidence": 0.9108,
+    "center_px": [
+      1229.45,
+      1424
+    ],
+    "bbox_px": [
+      [
+        1185.5,
+        1396.6
+      ],
+      [
+        1276.5,
+        1401.8
+      ],
+      [
+        1273.4,
+        1451.4
+      ],
+      [
+        1182.4,
+        1446.2
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "3.5",
+    "confidence": 0.979,
+    "center_px": [
+      885.27,
+      1493.16
+    ],
+    "bbox_px": [
+      [
+        851,
+        1468.9
+      ],
+      [
+        919.5,
+        1468.9
+      ],
+      [
+        919.5,
+        1517.4
+      ],
+      [
+        851,
+        1517.4
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "南",
+    "confidence": 0.9998,
+    "center_px": [
+      910.84,
+      1897.81
+    ],
+    "bbox_px": [
+      [
+        881.7,
+        1860.1
+      ],
+      [
+        940,
+        1860.1
+      ],
+      [
+        940,
+        1935.5
+      ],
+      [
+        881.7,
+        1935.5
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  }
+]

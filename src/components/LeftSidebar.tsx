@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Database,
+  Circle,
   DoorOpen,
   Eye,
   EyeOff,
@@ -12,7 +13,10 @@ import {
   Hammer,
   Layers,
   Lightbulb,
+  Loader2,
   Lock,
+  Maximize2,
+  Minus,
   MousePointer2,
   PenLine,
   PlusCircle,
@@ -51,11 +55,13 @@ import {
 } from '../shared/bimSchema';
 import { CAD_BLOCK_LIBRARY } from '../shared/cadBlocks';
 import type { CvPreAnalysisResult } from '../lib/cvPreAnalyzer';
+import type { JobStageSnapshot } from '../shared/jobProgress';
+import type { ParsePipelineMeta } from '../store/useWorkflowStore';
 import type { RectificationStats } from '../lib/floorplanRectifier';
 import type { SyncTargetSheet } from '../lib/constructionSync';
 import type { DxfExportOptions } from '../lib/dxfExporter';
 import type { BoqCalculationSettings, BoqPricingTier } from '../lib/boqCalculator';
-import type { BimQuickFix, BimVerifyAction } from '../lib/rules';
+import type { BimIssue, BimQuickFix, BimVerifyAction } from '../lib/rules';
 import { DEFAULT_OPENING_SPECS, OPENING_TYPE_LIST } from '../lib/baseEditorHelpers';
 import type { ProofingTool } from './CadCanvas';
 import { TriColorAuditPanel } from './TriColorAuditPanel';
@@ -80,18 +86,14 @@ interface LeftSidebarProps {
   onToggleBaselineLock: () => void;
   // Stage 1 CV + Gemini Vision props
   cvResult: CvPreAnalysisResult | null;
-  targetWidthMm: string;
-  onTargetWidthChange: (val: string) => void;
   isParsing: boolean;
   parseProgress?: string | null;
+  parseStages?: JobStageSnapshot[];
+  parseMeta?: ParsePipelineMeta | null;
   parseError: string | null;
   rectificationStats: RectificationStats | null;
   onUploadFile: (file: File) => void;
   onRunHybridParse: () => Promise<boolean>;
-  // Dev zero-token fixture & snapshot props
-  onLoadSample88?: (includeProposals: boolean) => void;
-  onImportBimJson?: (file: File) => void;
-  onResetWorkspace?: () => void;
   // Stage 2 AI Spatial Planning props
   clientBrief: string;
   onClientBriefChange: (val: string) => void;
@@ -110,6 +112,8 @@ interface LeftSidebarProps {
     itemId: string,
     patch: { checked?: boolean; verifiedNote?: string }
   ) => void;
+  onWaiveIssue?: (issue: BimIssue, reason: string) => void;
+  onUnwaiveIssue?: (issueId: string) => void;
   showRenovationOverlay: boolean;
   onToggleRenovationOverlay: (val: boolean) => void;
   showMepOverlay: boolean;
@@ -240,17 +244,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onSelectTool,
   onToggleBaselineLock,
   cvResult,
-  targetWidthMm,
-  onTargetWidthChange,
   isParsing,
   parseProgress,
+  parseStages = [],
+  parseMeta,
   parseError,
   rectificationStats,
   onUploadFile,
   onRunHybridParse,
-  onLoadSample88,
-  onImportBimJson,
-  onResetWorkspace,
   clientBrief,
   onClientBriefChange,
   isGeneratingProposals,
@@ -264,6 +265,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onExecuteQuickFix,
   onVerifyMeasurement,
   onToggleChecklistItem,
+  onWaiveIssue,
+  onUnwaiveIssue,
   showRenovationOverlay,
   onToggleRenovationOverlay,
   showMepOverlay,
@@ -299,7 +302,21 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onToggleQuadPreview,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const jsonInputRef = useRef<HTMLInputElement | null>(null);
+  const [semanticLightboxOpen, setSemanticLightboxOpen] = useState(false);
+
+  const liveSemanticPreviewUrl =
+    parseMeta?.semanticPreviewDataUrl ||
+    parseStages.find((st) => st.previewDataUrl)?.previewDataUrl ||
+    null;
+
+  useEffect(() => {
+    if (!semanticLightboxOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSemanticLightboxOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [semanticLightboxOpen]);
 
   const isLocked = Boolean(document.meta.baseline_locked);
   const hasWalls = document.base_structure.walls.length > 0;
@@ -319,7 +336,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const complianceAlerts = (complianceReport?.failCount || 0) + (complianceReport?.warnCount || 0);
   const totalAlerts = complianceAlerts + crossClashes.length;
 
-  const [devFixtureOpen, setDevFixtureOpen] = useState(!hasWalls);
   const [generatorOpen, setGeneratorOpen] = useState(!hasProposals);
   const [furnCategory, setFurnCategory] = useState<'all' | 'living' | 'bedroom' | 'wet' | 'storage'>('all');
   const [toolPopoverDismissed, setToolPopoverDismissed] = useState(false);
@@ -573,55 +589,65 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   // =========================================================================
   // STAGE 1 & STAGE 2: FLOATING SLIM ICON RAIL + CONTEXTUAL PICKER + DRAWER
   // =========================================================================
-  const designTools: { id: ProofingTool; label: string; icon: React.ComponentType<{ className?: string }> }[] =
+  const designTools: {
+    id: ProofingTool;
+    label: string;
+    shortcut?: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }[] =
     designSheet === 'demolition'
       ? [
           { id: 'toggle_demolish', label: '拆墙/恢复', icon: Hammer },
-          { id: 'select', label: '选择', icon: MousePointer2 },
+          { id: 'select', label: '选择', shortcut: 'V', icon: MousePointer2 },
         ]
       : designSheet === 'construction'
         ? [
-            { id: 'select', label: '选择/调端点', icon: MousePointer2 },
-            { id: 'draw_new_wall', label: '画新建墙', icon: PenLine },
-            { id: 'add_door', label: '开新门洞', icon: DoorOpen },
+            { id: 'select', label: '选择/调端点', shortcut: 'V', icon: MousePointer2 },
+            { id: 'draw_new_wall', label: '画新建墙', shortcut: 'W', icon: PenLine },
+            { id: 'add_door', label: '开新门洞', shortcut: 'D', icon: DoorOpen },
           ]
         : designSheet === 'mep'
           ? [
-              { id: 'select', label: '选择/移点位', icon: MousePointer2 },
-              { id: 'place_mep_point', label: '水电配点', icon: Zap },
+              { id: 'select', label: '选择/移点位', shortcut: 'V', icon: MousePointer2 },
+              { id: 'place_mep_point', label: '水电配点', shortcut: 'E', icon: Zap },
               { id: 'add_mep', label: '标管井/空调孔', icon: PlusCircle },
             ]
           : designSheet === 'ceiling'
             ? [
-                { id: 'select', label: '选择/移风口', icon: MousePointer2 },
-                { id: 'draw_beam', label: '补充画横梁', icon: Wrench },
+                { id: 'select', label: '选择/移风口', shortcut: 'V', icon: MousePointer2 },
+                { id: 'draw_beam', label: '补充画横梁', shortcut: 'B', icon: Wrench },
                 { id: 'place_hvac_vent', label: '风口/检修口', icon: Wind },
               ]
             : designSheet === 'lighting'
               ? [
-                  { id: 'select', label: '选择/移灯位', icon: MousePointer2 },
+                  { id: 'select', label: '选择/移灯位', shortcut: 'V', icon: MousePointer2 },
                   { id: 'place_luminaire', label: '布置灯具', icon: Lightbulb },
                 ]
               : designSheet === 'paving'
-                ? [{ id: 'select', label: '选区/拖起铺点', icon: MousePointer2 }]
+                ? [{ id: 'select', label: '选区/拖起铺点', shortcut: 'V', icon: MousePointer2 }]
                 : [
-                    { id: 'select', label: '选择/移家具', icon: MousePointer2 },
-                    { id: 'place_furniture', label: '添家具', icon: Sofa },
+                    { id: 'select', label: '选择/移家具', shortcut: 'V', icon: MousePointer2 },
+                    { id: 'place_furniture', label: '添家具', shortcut: 'F', icon: Sofa },
                     { id: 'toggle_demolish', label: '点选拆墙', icon: Hammer },
-                    { id: 'draw_new_wall', label: '画新建墙', icon: PenLine },
-                    { id: 'add_door', label: '开新门洞', icon: DoorOpen },
-                    { id: 'draw_beam', label: '补充画横梁', icon: Wrench },
+                    { id: 'draw_new_wall', label: '画新建墙', shortcut: 'W', icon: PenLine },
+                    { id: 'add_door', label: '开新门洞', shortcut: 'D', icon: DoorOpen },
+                    { id: 'draw_beam', label: '补充画横梁', shortcut: 'B', icon: Wrench },
                     { id: 'add_mep', label: '标管井/空调孔', icon: PlusCircle },
-                    { id: 'place_mep_point', label: '水电配点', icon: Zap },
+                    { id: 'place_mep_point', label: '水电配点', shortcut: 'E', icon: Zap },
                   ];
 
-  const baseTools: { id: ProofingTool; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-    { id: 'select', label: '选择/拖拽', icon: MousePointer2 },
+  const baseTools: {
+    id: ProofingTool;
+    label: string;
+    shortcut?: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }[] = [
+    { id: 'select', label: '选择/拖拽', shortcut: 'V', icon: MousePointer2 },
     { id: 'toggle_load', label: '切承重墙', icon: ShieldAlert },
-    { id: 'draw_wall', label: '正交绘墙', icon: PenLine },
-    { id: 'add_opening', label: '添门窗', icon: DoorOpen },
-    { id: 'draw_beam', label: '补充画横梁', icon: Wrench },
-    { id: 'add_mep', label: '标管井/空调孔', icon: PlusCircle },
+    { id: 'draw_wall', label: '绘墙（支持斜墙与折线）', shortcut: 'W', icon: PenLine },
+    { id: 'add_opening', label: '添门窗', shortcut: 'D', icon: DoorOpen },
+    { id: 'draw_beam', label: '补充画横梁', shortcut: 'B', icon: Wrench },
+    { id: 'add_mep', label: '标管井/空调孔', shortcut: 'E', icon: PlusCircle },
     { id: 'add_room', label: '添房间', icon: Square },
   ];
 
@@ -653,20 +679,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             onSelectTab('import');
             onToggleOpen(true);
             onUploadFile(file);
-          }
-          e.target.value = '';
-        }}
-      />
-      <input
-        ref={jsonInputRef}
-        type="file"
-        accept="application/json,.json"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file && onImportBimJson) {
-            onImportBimJson(file);
-            onToggleOpen(false);
           }
           e.target.value = '';
         }}
@@ -751,6 +763,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     <RailIconButton
                       key={tool.id}
                       label={disabled ? `${tool.label}（底图已锁定）` : tool.label}
+                      shortcut={disabled ? undefined : tool.shortcut}
                       active={active}
                       disabled={disabled}
                       onClick={() => handleRailToolClick(tool.id)}
@@ -789,6 +802,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     <RailIconButton
                       key={tool.id}
                       label={tool.label}
+                      shortcut={tool.shortcut}
                       active={active}
                       onClick={() => handleRailToolClick(tool.id)}
                     >
@@ -1169,29 +1183,22 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
                 {cvResult && (
                   <div className="space-y-2.5 pt-2.5 border-t border-slate-200/80">
-                    <div className="rounded-md overflow-hidden border border-slate-200/80 bg-white">
+                    <div className="relative rounded-md overflow-hidden border border-slate-200/80 bg-white">
                       <img
                         src={cvResult.previewDataUrl}
                         alt="户型预览"
                         referrerPolicy="no-referrer"
-                        className="w-full h-24 object-contain bg-white"
+                        className="w-full h-28 object-contain bg-white"
                       />
-                    </div>
-
-                    <div className="flex items-center justify-between text-[11px] text-slate-500 font-mono tabular-nums">
-                      <span>{cvResult.widthPx}×{cvResult.heightPx}px</span>
-                      <span>承重 {(cvResult.solidBlackRatio * 100).toFixed(1)}%</span>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <label className="text-[11px] text-slate-500 shrink-0">外宽(mm)</label>
-                      <input
-                        type="number"
-                        value={targetWidthMm}
-                        onChange={(e) => onTargetWidthChange(e.target.value)}
-                        placeholder="自动"
-                        className="flex-1 h-7 px-2 text-xs font-mono tabular-nums bg-slate-50/70 border border-slate-200 rounded-md focus:bg-white focus:outline-none focus:border-blue-600"
-                      />
+                      <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-slate-900/75 text-white text-[10px] font-medium">
+                        {cvResult.sourceType === 'marketing_color'
+                          ? '营销彩平'
+                          : cvResult.sourceType === 'photo'
+                            ? '拍照图'
+                            : cvResult.sourceType === 'sketch'
+                              ? '手绘草稿'
+                              : '电子线稿'}
+                      </span>
                     </div>
 
                     <button
@@ -1215,6 +1222,137 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                         </>
                       )}
                     </button>
+
+                    {parseStages.length > 0 && (
+                      <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 space-y-1.5">
+                        <div className="space-y-1">
+                          {parseStages.map((st) => (
+                            <div key={st.id} className="space-y-0.5">
+                              <div className="flex items-center justify-between gap-2 text-[11px] leading-tight">
+                                <span
+                                  className={`flex items-center gap-1.5 min-w-0 truncate ${
+                                    st.status === 'completed'
+                                      ? 'text-emerald-700'
+                                      : st.status === 'running'
+                                        ? 'text-blue-700 font-medium'
+                                        : st.status === 'failed'
+                                          ? 'text-red-700 font-medium'
+                                          : 'text-slate-500'
+                                  }`}
+                                  title={st.detail || st.label}
+                                >
+                                  {st.status === 'completed' ? (
+                                    <Check className="w-3 h-3 text-emerald-600 shrink-0" />
+                                  ) : st.status === 'running' ? (
+                                    <Loader2 className="w-3 h-3 text-blue-600 animate-spin shrink-0" />
+                                  ) : st.status === 'skipped' ? (
+                                    <Minus className="w-3 h-3 text-slate-400 shrink-0" />
+                                  ) : st.status === 'failed' ? (
+                                    <AlertTriangle className="w-3 h-3 text-red-600 shrink-0" />
+                                  ) : (
+                                    <Circle className="w-2.5 h-2.5 text-slate-300 shrink-0" />
+                                  )}
+                                  <span className="truncate">{st.label}</span>
+                                </span>
+                                {typeof st.durationMs === 'number' && (
+                                  <span className="font-mono tabular-nums text-[10px] text-slate-500 shrink-0">
+                                    {(st.durationMs / 1000).toFixed(1)}s
+                                  </span>
+                                )}
+                              </div>
+                              {st.detail && (st.status === 'running' || st.status === 'completed' || st.status === 'failed') && (
+                                <div className="pl-[18px] text-[10px] text-slate-500 truncate" title={st.detail}>
+                                  {st.detail}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+
+                        {parseMeta?.translatorModel && (
+                          <div className="pt-1.5 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-600">
+                            <span className="font-mono truncate" title={`语义翻译模型: ${parseMeta.translatorModel}`}>
+                              {parseMeta.translatorModel}
+                              {typeof parseMeta.ocrItemCount === 'number'
+                                ? ` · OCR ${parseMeta.ocrItemCount}项`
+                                : ''}
+                              {typeof parseMeta.cvLatencyMs === 'number'
+                                ? ` · CV ${parseMeta.cvLatencyMs}ms`
+                                : ''}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {liveSemanticPreviewUrl && (
+                      <div className="space-y-1">
+                        <div className="text-[10px] text-slate-600 flex items-center justify-between">
+                          <span className="font-medium">5 色语义结构图</span>
+                          <button
+                            type="button"
+                            onClick={() => setSemanticLightboxOpen(true)}
+                            className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-700 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-blue-500 rounded px-1 py-0.5 transition-colors cursor-pointer"
+                          >
+                            <Maximize2 className="w-2.5 h-2.5" />
+                            放大对照
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSemanticLightboxOpen(true)}
+                          className="group relative block w-full rounded-md overflow-hidden border border-slate-200/90 bg-white hover:border-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors cursor-pointer"
+                          title="点击放大查看 5 色语义结构底图"
+                        >
+                          <img
+                            src={liveSemanticPreviewUrl}
+                            alt="5 色语义结构图预览"
+                            className="w-full h-24 object-contain bg-white"
+                          />
+                        </button>
+                      </div>
+                    )}
+
+                    {semanticLightboxOpen && liveSemanticPreviewUrl && (
+                      <div
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label="5 色语义结构图全图预览"
+                        className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-6"
+                        onClick={() => setSemanticLightboxOpen(false)}
+                      >
+                        <div
+                          className="max-w-4xl w-full bg-white rounded-xl border border-slate-200 shadow-2xl overflow-hidden"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="px-4 py-2.5 border-b border-slate-200 flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-slate-900">
+                                5 色正交语义结构底图（与原图像素对齐）
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                黑 = 承重/柱 · 蓝 = 隔墙 · 红 = 门洞 · 绿 = 窗/飘窗 · 黄 = 烟道/立管
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setSemanticLightboxOpen(false)}
+                              className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors cursor-pointer"
+                              aria-label="关闭预览"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          </div>
+                          <div className="p-4 bg-slate-50 flex items-center justify-center max-h-[78vh] overflow-auto">
+                            <img
+                              src={liveSemanticPreviewUrl}
+                              alt="5 色语义结构放大视图"
+                              className="max-w-full max-h-[70vh] object-contain rounded border border-slate-200 bg-white"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1276,70 +1414,21 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                         </>
                       )}
                     </button>
-                  </div>
-                )}
 
-                {/* Quiet Collapsible Sample & Local JSON Loader */}
-                {onLoadSample88 && (
-                  <div className="pt-3 border-t border-slate-200/80 space-y-2">
-                    <button
-                      type="button"
-                      onClick={() => setDevFixtureOpen((v) => !v)}
-                      className="w-full flex items-center justify-between text-[11px] font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
-                    >
-                      <span className="flex items-center gap-1.5">
-                        <Database className="w-3 h-3" />
-                        样板与本地工程
-                      </span>
-                      {devFixtureOpen ? (
-                        <ChevronDown className="w-3.5 h-3.5" />
-                      ) : (
-                        <ChevronRight className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-
-                    {devFixtureOpen && (
-                      <div className="space-y-1.5">
+                    {!isLocked && cvResult && parseMeta && (
+                      <div className="flex items-center justify-between pt-0.5 text-[11px] text-slate-500">
+                        <span>底图识别有偏差？</span>
                         <button
                           type="button"
-                          onClick={() => {
-                            onLoadSample88(true);
-                            onToggleOpen(false);
+                          disabled={isParsing}
+                          onClick={async () => {
+                            const ok = await onRunHybridParse();
+                            if (ok) onToggleOpen(false);
                           }}
-                          className="w-full h-7 px-2.5 text-[11px] font-medium text-slate-800 bg-slate-100 hover:bg-slate-200/80 rounded-md transition-colors cursor-pointer"
+                          className="text-blue-600 hover:text-blue-700 disabled:opacity-50 font-medium cursor-pointer transition-colors"
                         >
-                          88.7㎡ 样板（含 3 方案）
+                          重新解析底图
                         </button>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onLoadSample88(false);
-                              onToggleOpen(false);
-                            }}
-                            className="h-7 px-2 text-[11px] text-slate-600 bg-white hover:bg-slate-50 border border-slate-200 rounded-md transition-colors cursor-pointer"
-                          >
-                            仅载入底图
-                          </button>
-                          {onImportBimJson && (
-                            <button
-                              type="button"
-                              onClick={() => jsonInputRef.current?.click()}
-                              className="h-7 px-2 text-[11px] text-slate-600 bg-white hover:bg-slate-50 border border-slate-200 rounded-md transition-colors cursor-pointer"
-                            >
-                              导入 JSON
-                            </button>
-                          )}
-                        </div>
-                        {hasWalls && onResetWorkspace && (
-                          <button
-                            type="button"
-                            onClick={onResetWorkspace}
-                            className="w-full h-7 text-[11px] text-slate-400 hover:text-red-600 transition-colors cursor-pointer"
-                          >
-                            清空缓存重置
-                          </button>
-                        )}
                       </div>
                     )}
                   </div>
@@ -1640,6 +1729,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       onToggleChecklistItem={(allItems, id, patch) =>
                         onToggleChecklistItem?.(allItems, id, patch)
                       }
+                      onWaiveIssue={onWaiveIssue}
+                      onUnwaiveIssue={onUnwaiveIssue}
                     />
                   </div>
                 ) : complianceReport ? (

@@ -453,8 +453,70 @@ function runSelfCheck() {
       assert.ok(s.bimContext.luminaires.length > 0, `Slot ${s.slotId} must have auto-generated luminaires`);
     }
 
+    // 14. Advanced slot fallback resolution & independent override
+    const fallbackPurifier = resolveSlotRuntimeConfig(db, userA.id, 'purifier');
+    assert.equal(fallbackPurifier.resolvedFromFallback, 'render', 'Disabled purifier must fall back to render');
+    assert.equal(fallbackPurifier.model, 'gpt-image-1');
+    const fallbackQa = resolveSlotRuntimeConfig(db, userA.id, 'qa_vision');
+    assert.equal(fallbackQa.resolvedFromFallback, 'vision', 'Disabled qa_vision must fall back to vision');
+    assert.equal(fallbackQa.model, 'gpt-4o');
+
+    db.saveUserModelConfig(userA.id, {
+      shared: { protocol: 'openai', baseUrl: 'https://relay.example.com/v1' },
+      slots: {
+        vision: { useShared: true, protocol: 'openai', baseUrl: '', model: 'gpt-4o' },
+        planning: { useShared: false, protocol: 'openai', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+        render: { useShared: true, protocol: 'openai', baseUrl: '', model: 'gpt-image-1', imageEndpointMode: 'images_api' },
+      },
+      advancedSlots: {
+        floorplan_render: {
+          enabled: true,
+          useShared: true,
+          protocol: 'openai',
+          baseUrl: '',
+          model: 'flux-kontext-pro',
+          capabilityOverrides: { supportsMultiRef: false, maxResolution: '2K' },
+        },
+        purifier: {
+          enabled: true,
+          useShared: true,
+          protocol: 'openai',
+          baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+          model: 'doubao-seedream-5-0-260128',
+        },
+      },
+    });
+    const activeFpRender = resolveSlotRuntimeConfig(db, userA.id, 'floorplan_render');
+    assert.equal(activeFpRender.resolvedFromFallback, undefined);
+    assert.equal(activeFpRender.model, 'flux-kontext-pro');
+    assert.equal(activeFpRender.capabilityOverrides?.supportsMultiRef, false);
+    const activePurifier = resolveSlotRuntimeConfig(db, userA.id, 'purifier');
+    assert.equal(activePurifier.resolvedFromFallback, undefined);
+    assert.equal(activePurifier.model, 'doubao-seedream-5-0-260128');
+
+    // 15. AI Pipeline observability metrics persistence
+    const metricId = db.recordPipelineMetric(userA.id, {
+      jobKind: 'generate-design-plans',
+      sourceType: 'marketing_color',
+      model: 'flux-kontext-pro',
+      purifierApplied: true,
+      wallRecall: 0.89,
+      outlineDrift: 0.04,
+      qaScore: 91,
+      qaPassed: true,
+      retryCount: 1,
+      degradationApplied: ['single_ref_composite_guide'],
+      durationMs: 18500,
+    });
+    assert.ok(metricId);
+    const metrics = db.listPipelineMetrics(userA.id, 10);
+    assert.equal(metrics.length, 1);
+    assert.equal(metrics[0].qaScore, 91);
+    assert.equal(metrics[0].qaPassed, true);
+    assert.deepEqual(metrics[0].degradationApplied, ['single_ref_composite_guide']);
+
     db.close();
-    console.log('ALL SELF-CHECKS PASSED (13/13)');
+    console.log('ALL SELF-CHECKS PASSED (15/15)');
   } finally {
     process.env.APP_ENCRYPTION_KEY = prevEnvEnc;
     process.env.SESSION_SECRET = prevEnvSes;

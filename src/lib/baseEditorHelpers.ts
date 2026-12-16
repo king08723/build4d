@@ -20,9 +20,11 @@ export interface OpeningPresetSpec {
 export const OPENING_TYPE_LIST: OpeningType[] = [
   'window',
   'bay_window',
+  'french_window',
   'door',
   'entry_door',
   'sliding_door',
+  'archway',
 ];
 
 export const DEFAULT_OPENING_SPECS: Record<OpeningType, OpeningPresetSpec> = {
@@ -37,11 +39,20 @@ export const DEFAULT_OPENING_SPECS: Record<OpeningType, OpeningPresetSpec> = {
   },
   bay_window: {
     type: 'bay_window',
-    label: '飘窗 / 落地窗',
+    label: '飘窗',
     shortLabel: '飘窗 1800',
     width: 1800,
-    height: 1500,
-    sill_height_ld: 450,
+    height: 1600,
+    sill_height_ld: 500,
+    swing_dir: null,
+  },
+  french_window: {
+    type: 'french_window',
+    label: '落地窗',
+    shortLabel: '落地 2200',
+    width: 2200,
+    height: 2100,
+    sill_height_ld: 100,
     swing_dir: null,
   },
   door: {
@@ -67,6 +78,15 @@ export const DEFAULT_OPENING_SPECS: Record<OpeningType, OpeningPresetSpec> = {
     label: '推拉门',
     shortLabel: '推拉 1500',
     width: 1500,
+    height: 2100,
+    sill_height_ld: 0,
+    swing_dir: null,
+  },
+  archway: {
+    type: 'archway',
+    label: '垭口',
+    shortLabel: '垭口 1200',
+    width: 1200,
     height: 2100,
     sill_height_ld: 0,
     swing_dir: null,

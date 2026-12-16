@@ -1,3 +1,4 @@
+export type ClientFloorplanSourceType = 'cad' | 'marketing_color' | 'photo' | 'sketch';
 
 export interface CvPreAnalysisResult {
   widthPx: number;
@@ -11,7 +12,12 @@ export interface CvPreAnalysisResult {
   previewDataUrl: string;
   base64Payload: string;
   mimeType: string;
-  sourceType?: 'cad' | 'photo' | 'sketch';
+  /** High-resolution upload payload (up to 2400px) so server preprocessing preserves thin lines & labels */
+  originalBase64Payload: string;
+  originalMimeType: string;
+  originalWidthPx: number;
+  originalHeightPx: number;
+  sourceType?: ClientFloorplanSourceType;
 }
 
 function computeLocalIntegral(gray: Uint8Array, w: number, h: number) {
@@ -37,9 +43,9 @@ function computeLocalIntegral(gray: Uint8Array, w: number, h: number) {
 
 /**
  * Runs deterministic client-side computer vision pre-analysis on an uploaded floorplan bitmap:
- * 1. Local adaptive illumination normalization & Sauvola-style thresholding (handles CAD, photos, sketches);
- * 2. Morphological 5x5 erosion approximation to isolate solid filled shear walls;
- * 3. Horizontal & vertical ink projection histograms to detect dominant Manhattan grid axes.
+ * - Preserves a high-res payload (up to 2400px) for server-side preprocessing & purification
+ * - Classifies input into cad / marketing_color / photo / sketch
+ * - Runs local Sauvola thresholding & Manhattan grid axis projection on a 1024px working copy
  */
 export async function analyzeFloorplanBitmap(file: File): Promise<CvPreAnalysisResult> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -56,7 +62,37 @@ export async function analyzeFloorplanBitmap(file: File): Promise<CvPreAnalysisR
     image.src = dataUrl;
   });
 
-  // Downsample to working analysis resolution (max 1024px) while keeping crisp detail
+  // 1. Prepare high-resolution upload payload (cap longest edge at 2400px, preserve crisp lines)
+  const origMaxDim = 2400;
+  const origScale = Math.min(1, origMaxDim / Math.max(img.width, img.height));
+  const origW = Math.max(64, Math.round(img.width * origScale));
+  const origH = Math.max(64, Math.round(img.height * origScale));
+  let originalBase64Payload = '';
+  let originalMimeType = file.type || 'image/jpeg';
+
+  if (origScale >= 1 && (originalMimeType === 'image/png' || originalMimeType === 'image/jpeg' || originalMimeType === 'image/webp')) {
+    const m = /^data:([^;,]+);base64,(.*)$/i.exec(dataUrl);
+    if (m?.[2]) {
+      originalMimeType = m[1].toLowerCase();
+      originalBase64Payload = m[2];
+    }
+  }
+  if (!originalBase64Payload) {
+    const hiCanvas = document.createElement('canvas');
+    hiCanvas.width = origW;
+    hiCanvas.height = origH;
+    const hiCtx = hiCanvas.getContext('2d');
+    if (hiCtx) {
+      hiCtx.fillStyle = '#FFFFFF';
+      hiCtx.fillRect(0, 0, origW, origH);
+      hiCtx.drawImage(img, 0, 0, origW, origH);
+      const hiDataUrl = hiCanvas.toDataURL('image/jpeg', 0.94);
+      originalBase64Payload = hiDataUrl.split(',')[1] || '';
+      originalMimeType = 'image/jpeg';
+    }
+  }
+
+  // 2. Downsample working analysis copy (max 1024px) for fast client stats & preview
   const maxDim = 1024;
   const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
   const w = Math.max(64, Math.round(img.width * scale));
@@ -75,10 +111,10 @@ export async function analyzeFloorplanBitmap(file: File): Promise<CvPreAnalysisR
   const imageData = ctx.getImageData(0, 0, w, h);
   const data = imageData.data;
 
-  // Compute grayscale & 4-quadrant illumination range for input type hint
   const gray = new Uint8Array(w * h);
   let whiteBgCount = 0;
   let midToneCount = 0;
+  let highSatCount = 0;
   const quadSum = [0, 0, 0, 0];
   const quadCnt = [0, 0, 0, 0];
   const halfW = w >> 1;
@@ -89,10 +125,20 @@ export async function analyzeFloorplanBitmap(file: File): Promise<CvPreAnalysisR
     for (let x = 0; x < w; x++) {
       const idx = y * w + x;
       const off = idx * 4;
-      const lum = Math.round(0.299 * data[off] + 0.587 * data[off + 1] + 0.114 * data[off + 2]);
+      const r = data[off];
+      const gg = data[off + 1];
+      const b = data[off + 2];
+      const lum = Math.round(0.299 * r + 0.587 * gg + 0.114 * b);
       gray[idx] = lum;
       if (lum >= 235) whiteBgCount++;
       else if (lum >= 90 && lum <= 215) midToneCount++;
+
+      const maxC = Math.max(r, gg, b);
+      const minC = Math.min(r, gg, b);
+      if (maxC > 40 && (maxC - minC) / maxC > 0.18) {
+        highSatCount++;
+      }
+
       const qi = qy + (x < halfW ? 0 : 1);
       quadSum[qi] += lum;
       quadCnt[qi]++;
@@ -104,14 +150,19 @@ export async function analyzeFloorplanBitmap(file: File): Promise<CvPreAnalysisR
   const totalPx = Math.max(1, w * h);
   const whiteRatio = whiteBgCount / totalPx;
   const midRatio = midToneCount / totalPx;
-  const sourceType: 'cad' | 'photo' | 'sketch' =
-    lightingRange > 16 || (whiteRatio < 0.52 && midRatio > 0.25)
-      ? 'photo'
-      : whiteRatio >= 0.76 && midRatio < 0.14 && lightingRange <= 10
-        ? 'cad'
-        : 'sketch';
+  const satRatio = highSatCount / totalPx;
 
-  // Local adaptive brightness normalization + Sauvola thresholding (replaces fixed lum < 145)
+  let sourceType: ClientFloorplanSourceType;
+  if (lightingRange <= 14 && (satRatio >= 0.08 || (midRatio >= 0.18 && whiteRatio < 0.78))) {
+    sourceType = 'marketing_color';
+  } else if (lightingRange > 16 || (whiteRatio < 0.52 && midRatio > 0.25) || (satRatio > 0.16 && whiteRatio < 0.72)) {
+    sourceType = 'photo';
+  } else if (whiteRatio >= 0.76 && midRatio < 0.14 && lightingRange <= 10) {
+    sourceType = 'cad';
+  } else {
+    sourceType = 'sketch';
+  }
+
   const { sum, sumSq, stride } = computeLocalIntegral(gray, w, h);
   const winRadius = Math.max(10, Math.min(28, Math.round(Math.min(w, h) * 0.028)));
   const ink = new Uint8Array(w * h);
@@ -137,7 +188,6 @@ export async function analyzeFloorplanBitmap(file: File): Promise<CvPreAnalysisR
 
       const idx = y * w + x;
       const lum = gray[idx];
-      // Normalize local brightness against local paper background before Sauvola decision
       const localBg = Math.max(70, Math.min(255, mean + std * 0.4));
       const normLum = Math.min(255, (lum * 250) / localBg);
       const sauvolaT = mean * (1 + 0.22 * (std / 128 - 1));
@@ -154,7 +204,6 @@ export async function analyzeFloorplanBitmap(file: File): Promise<CvPreAnalysisR
     }
   }
 
-  // Approximate 5x5 morphological erosion to identify solid-filled load-bearing wall interiors
   let solidInteriorCount = 0;
   const colHist = new Float32Array(w);
   const rowHist = new Float32Array(h);
@@ -164,7 +213,6 @@ export async function analyzeFloorplanBitmap(file: File): Promise<CvPreAnalysisR
       if (ink[y * w + x] === 1) {
         colHist[x] += 1;
         rowHist[y] += 1;
-        // Check 5-pixel cross neighborhood for solid fill
         if (
           ink[(y - 2) * w + x] &&
           ink[(y + 2) * w + x] &&
@@ -204,6 +252,10 @@ export async function analyzeFloorplanBitmap(file: File): Promise<CvPreAnalysisR
 
   const normalizedDataUrl = canvas.toDataURL('image/jpeg', 0.88);
   const base64Payload = normalizedDataUrl.split(',')[1] || '';
+  if (!originalBase64Payload) {
+    originalBase64Payload = base64Payload;
+    originalMimeType = 'image/jpeg';
+  }
 
   const hasInk = darkCount > 0 && minX < maxX && minY < maxY;
   return {
@@ -225,6 +277,10 @@ export async function analyzeFloorplanBitmap(file: File): Promise<CvPreAnalysisR
     previewDataUrl: normalizedDataUrl,
     base64Payload,
     mimeType: 'image/jpeg',
+    originalBase64Payload,
+    originalMimeType,
+    originalWidthPx: origW,
+    originalHeightPx: origH,
     sourceType,
   };
 }

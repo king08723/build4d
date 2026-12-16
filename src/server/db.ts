@@ -3,16 +3,23 @@ import fs from 'fs';
 import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
 import type { BimDocument, DesignPlanAsset } from '../shared/bimSchema';
+import { normalizeBimDocument } from '../shared/bimNormalizer';
 import {
+  ADVANCED_SLOT_FALLBACK,
+  type AdvancedModelSlotId,
   type AuthUser,
+  type CoreModelSlotId,
   type ModelProtocol,
   type ModelSlotId,
   type ProjectSummary,
+  type PublicAdvancedSlotConfig,
   type PublicUserModelConfig,
   type RenderEndpointMode,
+  type UpdateAdvancedSlotConfigInput,
   type UpdateUserModelConfigPayload,
   defaultModelForSlot,
 } from '../shared/modelConfig';
+import type { ImageProviderCapabilities } from '../shared/providerCapabilities';
 import type {
   GeneratedRenderItem,
   RenderAspectRatio,
@@ -36,11 +43,17 @@ export interface StoredSlotModelConfig {
   model: string;
   encryptedApiKey: string;
   imageEndpointMode?: RenderEndpointMode;
+  capabilityOverrides?: Partial<ImageProviderCapabilities>;
+}
+
+export interface StoredAdvancedSlotModelConfig extends StoredSlotModelConfig {
+  enabled: boolean;
 }
 
 export interface StoredUserModelConfig {
   shared: StoredSharedModelConfig;
-  slots: Record<ModelSlotId, StoredSlotModelConfig>;
+  slots: Record<CoreModelSlotId, StoredSlotModelConfig>;
+  advancedSlots?: Record<AdvancedModelSlotId, StoredAdvancedSlotModelConfig>;
 }
 
 export interface DecryptedUserModelConfig {
@@ -50,7 +63,7 @@ export interface DecryptedUserModelConfig {
     apiKey: string;
   };
   slots: Record<
-    ModelSlotId,
+    CoreModelSlotId,
     {
       useShared: boolean;
       protocol: ModelProtocol;
@@ -58,8 +71,52 @@ export interface DecryptedUserModelConfig {
       model: string;
       apiKey: string;
       imageEndpointMode?: RenderEndpointMode;
+      capabilityOverrides?: Partial<ImageProviderCapabilities>;
     }
   >;
+  advancedSlots?: Record<
+    AdvancedModelSlotId,
+    {
+      enabled: boolean;
+      useShared: boolean;
+      protocol: ModelProtocol;
+      baseUrl: string;
+      model: string;
+      apiKey: string;
+      imageEndpointMode?: RenderEndpointMode;
+      capabilityOverrides?: Partial<ImageProviderCapabilities>;
+    }
+  >;
+}
+
+export interface PipelineMetricInput {
+  jobKind: string;
+  sourceType?: string | null;
+  model?: string | null;
+  purifierApplied?: boolean;
+  wallRecall?: number | null;
+  outlineDrift?: number | null;
+  qaScore?: number | null;
+  qaPassed?: boolean | null;
+  retryCount?: number;
+  degradationApplied?: string[];
+  durationMs?: number;
+}
+
+export interface PipelineMetricRecord {
+  id: string;
+  jobKind: string;
+  sourceType: string | null;
+  model: string | null;
+  purifierApplied: boolean;
+  wallRecall: number | null;
+  outlineDrift: number | null;
+  qaScore: number | null;
+  qaPassed: boolean | null;
+  retryCount: number;
+  degradationApplied: string[];
+  durationMs: number;
+  createdAt: number;
 }
 
 export interface SaveProjectDesignPlanInput {
@@ -224,7 +281,43 @@ function normalizeBaseUrl(val: unknown): string {
   return typeof val === 'string' ? val.trim() : '';
 }
 
+function normalizeCapabilityOverrides(
+  raw: unknown
+): Partial<ImageProviderCapabilities> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: Partial<ImageProviderCapabilities> = {};
+  if (obj.maxResolution === '1K' || obj.maxResolution === '2K' || obj.maxResolution === '4K') {
+    out.maxResolution = obj.maxResolution;
+  }
+  if (typeof obj.maxReferenceImages === 'number' && Number.isFinite(obj.maxReferenceImages)) {
+    out.maxReferenceImages = Math.max(1, Math.min(8, Math.round(obj.maxReferenceImages)));
+  }
+  for (const flag of [
+    'supportsMultiRef',
+    'supportsInpaintMask',
+    'supportsStyleMoodboard',
+    'supportsLayerDecompose',
+    'supportsNegativePrompt',
+    'supportsAspectRatioParam',
+  ] as const) {
+    if (typeof obj[flag] === 'boolean') {
+      out[flag] = obj[flag] as boolean;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function buildDefaultStoredConfig(): StoredUserModelConfig {
+  const mkAdv = (slot: AdvancedModelSlotId): StoredAdvancedSlotModelConfig => ({
+    enabled: false,
+    useShared: true,
+    protocol: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com',
+    model: defaultModelForSlot('gemini', ADVANCED_SLOT_FALLBACK[slot]),
+    encryptedApiKey: '',
+    ...(ADVANCED_SLOT_FALLBACK[slot] === 'render' ? { imageEndpointMode: 'auto' as RenderEndpointMode } : {}),
+  });
   return {
     shared: {
       protocol: 'gemini',
@@ -254,6 +347,12 @@ function buildDefaultStoredConfig(): StoredUserModelConfig {
         encryptedApiKey: '',
         imageEndpointMode: 'auto',
       },
+    },
+    advancedSlots: {
+      purifier: mkAdv('purifier'),
+      floorplan_render: mkAdv('floorplan_render'),
+      qa_vision: mkAdv('qa_vision'),
+      vision_fast: mkAdv('vision_fast'),
     },
   };
 }
@@ -413,6 +512,26 @@ export class AppDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_design_plans_user
         ON project_design_plans(user_id);
+
+      CREATE TABLE IF NOT EXISTS ai_pipeline_metrics (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        job_kind TEXT NOT NULL,
+        source_type TEXT,
+        model TEXT,
+        purifier_applied INTEGER NOT NULL DEFAULT 0,
+        wall_recall REAL,
+        outline_drift REAL,
+        qa_score REAL,
+        qa_passed INTEGER,
+        retry_count INTEGER NOT NULL DEFAULT 0,
+        degradation_json TEXT NOT NULL DEFAULT '[]',
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_ai_metrics_user_created
+        ON ai_pipeline_metrics(user_id, created_at DESC);
     `);
 
     this.deduplicateProjectRendersBySlot();
@@ -592,9 +711,10 @@ export class AppDatabase {
     try {
       const parsed = JSON.parse(row.config_json) as Partial<StoredUserModelConfig>;
       const sharedProtocol = normalizeProtocol(parsed.shared?.protocol);
-      const mergeSlot = (slot: ModelSlotId): StoredSlotModelConfig => {
+      const mergeSlot = (slot: CoreModelSlotId): StoredSlotModelConfig => {
         const raw = parsed.slots?.[slot];
         const proto = normalizeProtocol(raw?.protocol ?? sharedProtocol);
+        const capOverrides = normalizeCapabilityOverrides(raw?.capabilityOverrides);
         return {
           useShared: raw?.useShared !== false,
           protocol: proto,
@@ -604,6 +724,26 @@ export class AppDatabase {
           ...(slot === 'render'
             ? { imageEndpointMode: normalizeEndpointMode(raw?.imageEndpointMode) }
             : {}),
+          ...(capOverrides ? { capabilityOverrides: capOverrides } : {}),
+        };
+      };
+
+      const mergeAdvSlot = (slot: AdvancedModelSlotId): StoredAdvancedSlotModelConfig => {
+        const raw = parsed.advancedSlots?.[slot];
+        const fallback = ADVANCED_SLOT_FALLBACK[slot];
+        const proto = normalizeProtocol(raw?.protocol ?? sharedProtocol);
+        const capOverrides = normalizeCapabilityOverrides(raw?.capabilityOverrides);
+        return {
+          enabled: Boolean(raw?.enabled),
+          useShared: raw?.useShared !== false,
+          protocol: proto,
+          baseUrl: normalizeBaseUrl(raw?.baseUrl),
+          model: typeof raw?.model === 'string' && raw.model.trim() ? raw.model.trim() : defaultModelForSlot(proto, fallback),
+          encryptedApiKey: typeof raw?.encryptedApiKey === 'string' ? raw.encryptedApiKey : '',
+          ...(fallback === 'render'
+            ? { imageEndpointMode: normalizeEndpointMode(raw?.imageEndpointMode) }
+            : {}),
+          ...(capOverrides ? { capabilityOverrides: capOverrides } : {}),
         };
       };
 
@@ -618,6 +758,12 @@ export class AppDatabase {
           vision: mergeSlot('vision'),
           planning: mergeSlot('planning'),
           render: mergeSlot('render'),
+        },
+        advancedSlots: {
+          purifier: mergeAdvSlot('purifier'),
+          floorplan_render: mergeAdvSlot('floorplan_render'),
+          qa_vision: mergeAdvSlot('qa_vision'),
+          vision_fast: mergeAdvSlot('vision_fast'),
         },
       };
     } catch {
@@ -634,6 +780,22 @@ export class AppDatabase {
       } catch {
         return '';
       }
+    };
+
+    const decAdv = (slot: AdvancedModelSlotId) => {
+      const s = stored.advancedSlots?.[slot] || buildDefaultStoredConfig().advancedSlots![slot];
+      return {
+        enabled: Boolean(s.enabled),
+        useShared: s.useShared,
+        protocol: s.protocol,
+        baseUrl: s.baseUrl,
+        model: s.model,
+        apiKey: safeDecrypt(s.encryptedApiKey),
+        ...(ADVANCED_SLOT_FALLBACK[slot] === 'render'
+          ? { imageEndpointMode: s.imageEndpointMode || ('auto' as RenderEndpointMode) }
+          : {}),
+        ...(s.capabilityOverrides ? { capabilityOverrides: s.capabilityOverrides } : {}),
+      };
     };
 
     return {
@@ -664,7 +826,16 @@ export class AppDatabase {
           model: stored.slots.render.model,
           apiKey: safeDecrypt(stored.slots.render.encryptedApiKey),
           imageEndpointMode: stored.slots.render.imageEndpointMode || 'auto',
+          ...(stored.slots.render.capabilityOverrides
+            ? { capabilityOverrides: stored.slots.render.capabilityOverrides }
+            : {}),
         },
+      },
+      advancedSlots: {
+        purifier: decAdv('purifier'),
+        floorplan_render: decAdv('floorplan_render'),
+        qa_vision: decAdv('qa_vision'),
+        vision_fast: decAdv('vision_fast'),
       },
     };
   }
@@ -676,7 +847,28 @@ export class AppDatabase {
       hasSharedKey ||
       Boolean(dec.slots.vision.apiKey) ||
       Boolean(dec.slots.planning.apiKey) ||
-      Boolean(dec.slots.render.apiKey);
+      Boolean(dec.slots.render.apiKey) ||
+      Boolean(dec.advancedSlots?.purifier.apiKey) ||
+      Boolean(dec.advancedSlots?.floorplan_render.apiKey) ||
+      Boolean(dec.advancedSlots?.qa_vision.apiKey) ||
+      Boolean(dec.advancedSlots?.vision_fast.apiKey);
+
+    const toPublicAdv = (slot: AdvancedModelSlotId): PublicAdvancedSlotConfig => {
+      const s = dec.advancedSlots![slot];
+      return {
+        enabled: s.enabled,
+        useShared: s.useShared,
+        protocol: s.protocol,
+        baseUrl: s.baseUrl,
+        model: s.model,
+        hasApiKey: Boolean(s.apiKey),
+        apiKeyHint: maskApiKey(s.apiKey),
+        ...(ADVANCED_SLOT_FALLBACK[slot] === 'render'
+          ? { imageEndpointMode: s.imageEndpointMode || ('auto' as RenderEndpointMode) }
+          : {}),
+        ...(s.capabilityOverrides ? { capabilityOverrides: s.capabilityOverrides } : {}),
+      };
+    };
 
     return {
       shared: {
@@ -710,7 +902,16 @@ export class AppDatabase {
           hasApiKey: Boolean(dec.slots.render.apiKey),
           apiKeyHint: maskApiKey(dec.slots.render.apiKey),
           imageEndpointMode: dec.slots.render.imageEndpointMode || 'auto',
+          ...(dec.slots.render.capabilityOverrides
+            ? { capabilityOverrides: dec.slots.render.capabilityOverrides }
+            : {}),
         },
+      },
+      advancedSlots: {
+        purifier: toPublicAdv('purifier'),
+        floorplan_render: toPublicAdv('floorplan_render'),
+        qa_vision: toPublicAdv('qa_vision'),
+        vision_fast: toPublicAdv('vision_fast'),
       },
       hasAnyConfiguredKey,
     };
@@ -734,6 +935,7 @@ export class AppDatabase {
     };
 
     const nextSharedProtocol = normalizeProtocol(payload.shared?.protocol);
+    const prevAdv = prev.advancedSlots || buildDefaultStoredConfig().advancedSlots!;
     const nextConfig: StoredUserModelConfig = {
       shared: {
         protocol: nextSharedProtocol,
@@ -748,6 +950,12 @@ export class AppDatabase {
         vision: this.mergeUpdatedSlot('vision', prev.slots.vision, payload.slots?.vision, nextSharedProtocol, resolveEncryptedKey),
         planning: this.mergeUpdatedSlot('planning', prev.slots.planning, payload.slots?.planning, nextSharedProtocol, resolveEncryptedKey),
         render: this.mergeUpdatedSlot('render', prev.slots.render, payload.slots?.render, nextSharedProtocol, resolveEncryptedKey),
+      },
+      advancedSlots: {
+        purifier: this.mergeUpdatedAdvancedSlot('purifier', prevAdv.purifier, payload.advancedSlots?.purifier, nextSharedProtocol, resolveEncryptedKey),
+        floorplan_render: this.mergeUpdatedAdvancedSlot('floorplan_render', prevAdv.floorplan_render, payload.advancedSlots?.floorplan_render, nextSharedProtocol, resolveEncryptedKey),
+        qa_vision: this.mergeUpdatedAdvancedSlot('qa_vision', prevAdv.qa_vision, payload.advancedSlots?.qa_vision, nextSharedProtocol, resolveEncryptedKey),
+        vision_fast: this.mergeUpdatedAdvancedSlot('vision_fast', prevAdv.vision_fast, payload.advancedSlots?.vision_fast, nextSharedProtocol, resolveEncryptedKey),
       },
     };
 
@@ -766,9 +974,9 @@ export class AppDatabase {
   }
 
   private mergeUpdatedSlot(
-    slot: ModelSlotId,
+    slot: CoreModelSlotId,
     prevSlot: StoredSlotModelConfig,
-    input: UpdateUserModelConfigPayload['slots'][ModelSlotId] | undefined,
+    input: UpdateUserModelConfigPayload['slots'][CoreModelSlotId] | undefined,
     sharedProtocol: ModelProtocol,
     resolveKey: (existing: string, newPlain?: string, clear?: boolean) => string
   ): StoredSlotModelConfig {
@@ -776,6 +984,10 @@ export class AppDatabase {
     const useShared = input.useShared !== false;
     const protocol = useShared ? sharedProtocol : normalizeProtocol(input.protocol);
     const modelTrimmed = typeof input.model === 'string' ? input.model.trim() : '';
+    const capOverrides =
+      input.capabilityOverrides === undefined
+        ? prevSlot.capabilityOverrides
+        : normalizeCapabilityOverrides(input.capabilityOverrides);
     return {
       useShared,
       protocol,
@@ -785,7 +997,124 @@ export class AppDatabase {
       ...(slot === 'render'
         ? { imageEndpointMode: normalizeEndpointMode(input.imageEndpointMode) }
         : {}),
+      ...(capOverrides ? { capabilityOverrides: capOverrides } : {}),
     };
+  }
+
+  private mergeUpdatedAdvancedSlot(
+    slot: AdvancedModelSlotId,
+    prevSlot: StoredAdvancedSlotModelConfig,
+    input: UpdateAdvancedSlotConfigInput | undefined,
+    sharedProtocol: ModelProtocol,
+    resolveKey: (existing: string, newPlain?: string, clear?: boolean) => string
+  ): StoredAdvancedSlotModelConfig {
+    if (!input) return prevSlot;
+    const fallback = ADVANCED_SLOT_FALLBACK[slot];
+    const useShared = input.useShared !== false;
+    const protocol = useShared ? sharedProtocol : normalizeProtocol(input.protocol);
+    const modelTrimmed = typeof input.model === 'string' ? input.model.trim() : '';
+    const capOverrides =
+      input.capabilityOverrides === undefined
+        ? prevSlot.capabilityOverrides
+        : normalizeCapabilityOverrides(input.capabilityOverrides);
+    return {
+      enabled: Boolean(input.enabled),
+      useShared,
+      protocol,
+      baseUrl: normalizeBaseUrl(input.baseUrl),
+      model: modelTrimmed || defaultModelForSlot(protocol, fallback),
+      encryptedApiKey: resolveKey(prevSlot.encryptedApiKey, input.apiKey, input.clearApiKey),
+      ...(fallback === 'render'
+        ? { imageEndpointMode: normalizeEndpointMode(input.imageEndpointMode) }
+        : {}),
+      ...(capOverrides ? { capabilityOverrides: capOverrides } : {}),
+    };
+  }
+
+  // ---- AI Pipeline Observability Metrics ----
+
+  recordPipelineMetric(userId: string, input: PipelineMetricInput): string {
+    const id = crypto.randomUUID();
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO ai_pipeline_metrics (
+           id, user_id, job_kind, source_type, model, purifier_applied,
+           wall_recall, outline_drift, qa_score, qa_passed, retry_count,
+           degradation_json, duration_ms, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        userId,
+        input.jobKind,
+        input.sourceType ?? null,
+        input.model ?? null,
+        input.purifierApplied ? 1 : 0,
+        typeof input.wallRecall === 'number' ? input.wallRecall : null,
+        typeof input.outlineDrift === 'number' ? input.outlineDrift : null,
+        typeof input.qaScore === 'number' ? input.qaScore : null,
+        typeof input.qaPassed === 'boolean' ? (input.qaPassed ? 1 : 0) : null,
+        Math.max(0, Math.round(input.retryCount ?? 0)),
+        JSON.stringify(input.degradationApplied || []),
+        Math.max(0, Math.round(input.durationMs ?? 0)),
+        now
+      );
+    return id;
+  }
+
+  listPipelineMetrics(userId: string, limit = 50): PipelineMetricRecord[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.round(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT id, job_kind, source_type, model, purifier_applied,
+                wall_recall, outline_drift, qa_score, qa_passed, retry_count,
+                degradation_json, duration_ms, created_at
+         FROM ai_pipeline_metrics
+         WHERE user_id = ?
+         ORDER BY created_at DESC
+         LIMIT ?`
+      )
+      .all(userId, safeLimit) as Array<{
+      id: string;
+      job_kind: string;
+      source_type: string | null;
+      model: string | null;
+      purifier_applied: number;
+      wall_recall: number | null;
+      outline_drift: number | null;
+      qa_score: number | null;
+      qa_passed: number | null;
+      retry_count: number;
+      degradation_json: string;
+      duration_ms: number;
+      created_at: number;
+    }>;
+
+    return rows.map((r) => {
+      let deg: string[] = [];
+      try {
+        const parsed = JSON.parse(r.degradation_json || '[]');
+        if (Array.isArray(parsed)) deg = parsed.map(String);
+      } catch {
+        deg = [];
+      }
+      return {
+        id: r.id,
+        jobKind: r.job_kind,
+        sourceType: r.source_type,
+        model: r.model,
+        purifierApplied: Boolean(r.purifier_applied),
+        wallRecall: r.wall_recall,
+        outlineDrift: r.outline_drift,
+        qaScore: r.qa_score,
+        qaPassed: r.qa_passed === null ? null : Boolean(r.qa_passed),
+        retryCount: r.retry_count,
+        degradationApplied: deg,
+        durationMs: r.duration_ms,
+        createdAt: r.created_at,
+      };
+    });
   }
 
   // ---- Projects ----
@@ -995,7 +1324,7 @@ export class AppDatabase {
         renderCount: renders.length,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
-        doc: JSON.parse(row.doc_json) as BimDocument,
+        doc: normalizeBimDocument(JSON.parse(row.doc_json) as BimDocument),
         workspaceMeta: JSON.parse(row.workspace_meta_json || '{}') as Record<string, unknown>,
       },
       renders,

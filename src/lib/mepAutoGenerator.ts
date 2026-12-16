@@ -810,7 +810,7 @@ export function generateMepPointsForProposal(
   const activeWindows = base.openings.filter(
     (o) =>
       !isOpeningDemolished(o, wallLookup.get(o.wall_id), proposal) &&
-      (o.type === 'window' || o.type === 'bay_window') &&
+      (o.type === 'window' || o.type === 'bay_window' || o.type === 'french_window') &&
       o.width >= 1800
   );
   for (const win of activeWindows) {

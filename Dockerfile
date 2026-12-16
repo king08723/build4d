@@ -28,7 +28,7 @@ COPY --from=builder /app/src/shared ./src/shared
 COPY --from=builder /app/src/lib ./src/lib
 COPY --from=builder /app/src/server ./src/server
 
-RUN mkdir -p /app/data
+RUN apk add --no-cache fontconfig ttf-dejavu && mkdir -p /app/data
 
 EXPOSE 3000
 

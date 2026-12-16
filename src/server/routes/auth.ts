@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import {
+  type AdvancedModelSlotId,
   type AuthUser,
+  type CoreModelSlotId,
   type ModelProtocol,
   type RenderEndpointMode,
   type TestModelConnectionPayload,
@@ -141,7 +143,8 @@ export function createAuthRouter(appDb: AppDatabase): Router {
     try {
       const body = req.body as TestModelConnectionPayload;
       const slot = body?.slot;
-      if (slot !== 'vision' && slot !== 'planning' && slot !== 'render') {
+      const validSlots = new Set(['vision', 'planning', 'render', 'purifier', 'floorplan_render', 'qa_vision', 'vision_fast']);
+      if (!slot || !validSlots.has(slot)) {
         throw new HttpTaskError(400, '无效的模型槽位标识');
       }
       const protocol: ModelProtocol = body.protocol === 'openai' ? 'openai' : 'gemini';
@@ -158,8 +161,12 @@ export function createAuthRouter(appDb: AppDatabase): Router {
       let apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
       if (!apiKey) {
         const dec = appDb.getDecryptedUserModelConfig(req.authUser!.id);
-        if (body.useSavedKey) {
-          apiKey = dec.slots[slot].apiKey || (protocol === dec.shared.protocol ? dec.shared.apiKey : '');
+        const slotSaved =
+          slot === 'vision' || slot === 'planning' || slot === 'render'
+            ? dec.slots[slot as CoreModelSlotId]
+            : dec.advancedSlots?.[slot as AdvancedModelSlotId];
+        if (body.useSavedKey && slotSaved) {
+          apiKey = slotSaved.apiKey || (protocol === dec.shared.protocol ? dec.shared.apiKey : '');
         } else if (body.useSavedSharedKey) {
           apiKey = dec.shared.apiKey;
         }

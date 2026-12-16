@@ -1,0 +1,278 @@
+{
+  "version": 1,
+  "description": "Build4D parse-floorplan 跨类别黄金回归清单（gate 强阻断 / watchlist 追踪观察）",
+  "cases": [
+    {
+      "id": "cad_qx1",
+      "category": "cad",
+      "imagePath": "pic/cad/qx1.png",
+      "expectedSourceType": "cad",
+      "tier": "watchlist",
+      "excluded": true,
+      "excludeReason": "室外新中式庭院景观平面图，非室内住宅户型",
+      "expect": {
+        "requireGatePass": false,
+        "minRooms": 1,
+        "maxRooms": 20,
+        "minAreaSqm": 20,
+        "maxAreaSqm": 500,
+        "maxFloatingOpenings": 0
+      }
+    },
+    {
+      "id": "cad_qx2",
+      "category": "cad",
+      "imagePath": "pic/cad/qx2.png",
+      "expectedSourceType": "cad",
+      "tier": "watchlist",
+      "expect": {
+        "requireGatePass": true,
+        "minRooms": 2,
+        "maxRooms": 16,
+        "minAreaSqm": 25,
+        "maxAreaSqm": 300,
+        "maxFloatingOpenings": 0
+      }
+    },
+    {
+      "id": "cad_qx3",
+      "category": "cad",
+      "imagePath": "pic/cad/qx3.png",
+      "expectedSourceType": "cad",
+      "tier": "gate",
+      "expect": {
+        "requireGatePass": true,
+        "minRooms": 2,
+        "maxRooms": 16,
+        "minAreaSqm": 25,
+        "maxAreaSqm": 300,
+        "maxFloatingOpenings": 0
+      }
+    },
+    {
+      "id": "marketing_cp1",
+      "category": "marketing_color",
+      "imagePath": "pic/marketing_color/cp1.jpeg",
+      "expectedSourceType": "marketing_color",
+      "tier": "gate",
+      "expect": {
+        "requireGatePass": true,
+        "minRooms": 2,
+        "maxRooms": 16,
+        "minAreaSqm": 25,
+        "maxAreaSqm": 300,
+        "maxFloatingOpenings": 0
+      }
+    },
+    {
+      "id": "marketing_cp2",
+      "category": "marketing_color",
+      "imagePath": "pic/marketing_color/cp2.jpeg",
+      "expectedSourceType": "marketing_color",
+      "tier": "gate",
+      "expect": {
+        "requireGatePass": true,
+        "minRooms": 2,
+        "maxRooms": 16,
+        "minAreaSqm": 25,
+        "maxAreaSqm": 300,
+        "maxFloatingOpenings": 0
+      }
+    },
+    {
+      "id": "marketing_cp3",
+      "category": "marketing_color",
+      "imagePath": "pic/marketing_color/cp3.png",
+      "expectedSourceType": "marketing_color",
+      "tier": "gate",
+      "expect": {
+        "requireGatePass": true,
+        "minRooms": 4,
+        "maxRooms": 14,
+        "minAreaSqm": 50,
+        "maxAreaSqm": 220,
+        "maxFloatingOpenings": 0
+      }
+    },
+    {
+      "id": "marketing_cp4",
+      "category": "marketing_color",
+      "imagePath": "pic/marketing_color/cp4.jpeg",
+      "expectedSourceType": "marketing_color",
+      "tier": "gate",
+      "expect": {
+        "requireGatePass": true,
+        "minRooms": 2,
+        "maxRooms": 16,
+        "minAreaSqm": 25,
+        "maxAreaSqm": 300,
+        "maxFloatingOpenings": 0
+      }
+    },
+    {
+      "id": "photo_ps2",
+      "category": "photo",
+      "imagePath": "pic/photo/ps2.jpeg",
+      "expectedSourceType": "photo",
+      "tier": "gate",
+      "expect": {
+        "requireGatePass": true,
+        "minRooms": 2,
+        "maxRooms": 16,
+        "minAreaSqm": 25,
+        "maxAreaSqm": 300,
+        "maxFloatingOpenings": 0
+      }
+    },
+    {
+      "id": "photo_ps3",
+      "category": "photo",
+      "imagePath": "pic/photo/ps3.jpeg",
+      "expectedSourceType": "photo",
+      "tier": "gate",
+      "expect": {
+        "requireGatePass": true,
+        "minRooms": 3,
+        "maxRooms": 16,
+        "minAreaSqm": 40,
+        "maxAreaSqm": 240,
+        "maxFloatingOpenings": 0
+      }
+    },
+    {
+      "id": "sketch_sg1",
+      "category": "sketch",
+      "imagePath": "pic/sketch/sg1.jpeg",
+      "expectedSourceType": "sketch",
+      "tier": "gate",
+      "expect": {
+        "requireGatePass": true,
+        "minRooms": 4,
+        "maxRooms": 14,
+        "minAreaSqm": 40,
+        "maxAreaSqm": 240,
+        "maxFloatingOpenings": 0
+      }
+    },
+    {
+      "id": "sketch_sg2",
+      "category": "sketch",
+      "imagePath": "pic/sketch/sg2.jpeg",
+      "expectedSourceType": "sketch",
+      "tier": "gate",
+      "expect": {
+        "requireGatePass": true,
+        "minRooms": 2,
+        "maxRooms": 16,
+        "minAreaSqm": 25,
+        "maxAreaSqm": 300,
+        "maxFloatingOpenings": 0
+      }
+    },
+    {
+      "id": "sketch_sg3",
+      "category": "sketch",
+      "imagePath": "pic/sketch/sg3.jpeg",
+      "expectedSourceType": "cad",
+      "tier": "gate",
+      "expect": {
+        "requireGatePass": true,
+        "minRooms": 2,
+        "maxRooms": 16,
+        "minAreaSqm": 25,
+        "maxAreaSqm": 300,
+        "maxFloatingOpenings": 0
+      }
+    },
+    {
+      "id": "irregular_yx1",
+      "category": "异形图",
+      "imagePath": "pic/异形图/yx1.jpg",
+      "expectedSourceType": "cad",
+      "tier": "watchlist",
+      "expect": {
+        "requireGatePass": true,
+        "minRooms": 4,
+        "maxRooms": 16,
+        "minAreaSqm": 50,
+        "maxAreaSqm": 260,
+        "maxFloatingOpenings": 0
+      }
+    },
+    {
+      "id": "irregular_yx2",
+      "category": "异形图",
+      "imagePath": "pic/异形图/yx2.jpg",
+      "expectedSourceType": "cad",
+      "tier": "watchlist",
+      "expect": {
+        "requireGatePass": true,
+        "minRooms": 3,
+        "maxRooms": 16,
+        "minAreaSqm": 35,
+        "maxAreaSqm": 260,
+        "maxFloatingOpenings": 0
+      }
+    },
+    {
+      "id": "irregular_yx3",
+      "category": "异形图",
+      "imagePath": "pic/异形图/yx3.jpeg",
+      "expectedSourceType": "cad",
+      "tier": "gate",
+      "expect": {
+        "requireGatePass": true,
+        "minRooms": 3,
+        "maxRooms": 16,
+        "minAreaSqm": 35,
+        "maxAreaSqm": 260,
+        "maxFloatingOpenings": 0
+      }
+    },
+    {
+      "id": "beike_jt1",
+      "category": "贝壳链家截图",
+      "imagePath": "pic/贝壳链家截图/jt1.png",
+      "expectedSourceType": "cad",
+      "tier": "gate",
+      "expect": {
+        "requireGatePass": true,
+        "minRooms": 4,
+        "maxRooms": 10,
+        "minAreaSqm": 40,
+        "maxAreaSqm": 220,
+        "maxFloatingOpenings": 0
+      }
+    },
+    {
+      "id": "beike_jt2",
+      "category": "贝壳链家截图",
+      "imagePath": "pic/贝壳链家截图/jt2.png",
+      "expectedSourceType": "cad",
+      "tier": "gate",
+      "expect": {
+        "requireGatePass": true,
+        "minRooms": 3,
+        "maxRooms": 18,
+        "minAreaSqm": 35,
+        "maxAreaSqm": 250,
+        "maxFloatingOpenings": 0
+      }
+    },
+    {
+      "id": "beike_jt3",
+      "category": "贝壳链家截图",
+      "imagePath": "pic/贝壳链家截图/jt3.jpg",
+      "expectedSourceType": "cad",
+      "tier": "gate",
+      "expect": {
+        "requireGatePass": true,
+        "minRooms": 3,
+        "maxRooms": 14,
+        "minAreaSqm": 35,
+        "maxAreaSqm": 240,
+        "maxFloatingOpenings": 0
+      }
+    }
+  ]
+}

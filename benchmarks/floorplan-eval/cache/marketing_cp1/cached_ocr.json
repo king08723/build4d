@@ -1,0 +1,182 @@
+[
+  {
+    "text": "Kutet roa",
+    "confidence": 0.6772,
+    "center_px": [
+      151.5,
+      124.5
+    ],
+    "bbox_px": [
+      [
+        133,
+        119
+      ],
+      [
+        170,
+        119
+      ],
+      [
+        170,
+        130
+      ],
+      [
+        133,
+        130
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "X2",
+    "confidence": 0.502,
+    "center_px": [
+      424,
+      131.5
+    ],
+    "bbox_px": [
+      [
+        415,
+        126
+      ],
+      [
+        433,
+        126
+      ],
+      [
+        433,
+        137
+      ],
+      [
+        415,
+        137
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "Soelroa",
+    "confidence": 0.621,
+    "center_px": [
+      158,
+      255
+    ],
+    "bbox_px": [
+      [
+        139,
+        248
+      ],
+      [
+        177,
+        250
+      ],
+      [
+        177,
+        262
+      ],
+      [
+        139,
+        260
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "RERE",
+    "confidence": 0.5225,
+    "center_px": [
+      50.5,
+      320.5
+    ],
+    "bbox_px": [
+      [
+        33,
+        316
+      ],
+      [
+        68,
+        316
+      ],
+      [
+        68,
+        325
+      ],
+      [
+        33,
+        325
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "Kitchet roa",
+    "confidence": 0.8122,
+    "center_px": [
+      444,
+      352.5
+    ],
+    "bbox_px": [
+      [
+        424,
+        348
+      ],
+      [
+        464,
+        348
+      ],
+      [
+        464,
+        357
+      ],
+      [
+        424,
+        357
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "泉",
+    "confidence": 0.562,
+    "center_px": [
+      446.5,
+      344
+    ],
+    "bbox_px": [
+      [
+        437,
+        339
+      ],
+      [
+        456,
+        339
+      ],
+      [
+        456,
+        349
+      ],
+      [
+        437,
+        349
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  }
+]

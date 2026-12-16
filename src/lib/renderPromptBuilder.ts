@@ -22,6 +22,7 @@ export interface RenderStylePreset {
   swatch: [string, string, string];
   promptZh: string;
   promptEn: string;
+  floorplan2dPaletteEn: string;
   ceilingPromptZh: string;
   featureWallZh: string;
 }
@@ -89,6 +90,8 @@ export const RENDER_STYLE_PRESETS: RenderStylePreset[] = [
       '现代简约商业级精装风格，利落克制的建筑体块线条，浅暖灰哑光艺术漆与天然白橡木饰面，极简低饱和度质感软装，哑光枪灰/拉丝黑五金',
     promptEn:
       'Commercial modern minimalist luxury residential interior, warm greige matte plaster walls, natural white oak millwork, matte gunmetal hardware',
+    floorplan2dPaletteEn:
+      'Warm light-greige matte porcelain tile flooring in living/dining/corridor, natural pale white-oak wood plank flooring in bedrooms, soft charcoal-gray and oatmeal linen upholstery, matte white and pale oak built-in wardrobes, clean light-gray stone bathroom tiles, soft subtle ambient contact shadows',
     ceilingPromptZh:
       '分层双眼皮边吊与中央空调叠级悬浮吊顶，四周暗藏 3000K 暖白反光灯槽明显亮起洗墙光带，顶面均匀排布点亮的嵌入式防眩深杯射灯（在墙面洗出柔和光弧）与极窄黑色嵌入式磁吸线性轨道灯，边吊嵌入极窄黑框加长空调出风口',
     featureWallZh:
@@ -105,6 +108,8 @@ export const RENDER_STYLE_PRESETS: RenderStylePreset[] = [
       '法式奶油商业级精装风，温润奶白与燕麦色哑光乳胶漆，精致法式石膏线与柔弧建筑细节，羊羔绒/亚麻圆润家具，浅暖橡木人字拼地板，拉丝香槟金五金点缀',
     promptEn:
       'Commercial French cream luxury interior, warm ivory matte plaster walls, refined cornice molding, curved boucle and linen seating, light oak herringbone wood flooring, brushed champagne brass accents',
+    floorplan2dPaletteEn:
+      'Warm light-oak herringbone parquet flooring in living/bedrooms, cream travertine stone tile in dining/entry, soft ivory boucle and warm beige linen furniture upholstery, cream-white shaker cabinetry with subtle champagne brass accents',
     ceilingPromptZh:
       '精致双层法式石膏叠级边吊与微弧吊顶转角，暗藏 3000K 暖白发光灯槽，中央垂落一盏精致法式设计师造型艺术吊灯并搭配点亮的嵌入式防眩筒灯与洗墙射灯，边吊嵌入白色极窄线性空调出风口',
     featureWallZh:
@@ -121,6 +126,8 @@ export const RENDER_STYLE_PRESETS: RenderStylePreset[] = [
       '日式侘寂商业级精装风格，手工微水泥与莱姆石艺术漆自然肌理，温润胡桃木与原木定制柜体，亚麻透光窗纱与棉麻织物，自然陶艺与枯枝禅意',
     promptEn:
       'Commercial Japanese Wabi-Sabi luxury interior, hand-troweled limewash and travertine plaster textures, warm aged timber millwork, sheer linen drapery, organic ceramic decor',
+    floorplan2dPaletteEn:
+      'Matte warm travertine microcement flooring in common areas, natural warm aged timber planks in bedrooms, unbleached linen and earthy taupe seating, walnut wood millwork, serene organic beige-sand color palette',
     ceilingPromptZh:
       '微弧过渡叠级悬浮吊顶，内嵌柔和亮起的 3000K 暖白洗墙反光灯槽，搭配点亮的深杯防眩射灯与一盏手工宣纸/布艺侘寂造型主吊灯，边吊暗藏极窄线性空调风口',
     featureWallZh:
@@ -137,6 +144,8 @@ export const RENDER_STYLE_PRESETS: RenderStylePreset[] = [
       '当代东方新中式商业精装风格，温润黑胡桃木格栅与通顶定制护墙，宣纸暖白墙面与低饱和度青灰棉麻布艺，拉丝古铜金属细节与水墨东方意境',
     promptEn:
       'Commercial contemporary New Chinese luxury interior, black walnut wood slats and bespoke millwork, warm off-white walls, muted celadon linen textiles, matte antique bronze trim',
+    floorplan2dPaletteEn:
+      'Warm light-cream polished stone tile in living/dining, rich dark walnut wood flooring in bedrooms, muted celadon and warm gray linen seating, black walnut wood dining table and cabinetry, subtle zen courtyard stone accents',
     ceilingPromptZh:
       '规整叠级直线吊顶镶嵌极细哑光古铜与黑胡桃木装饰线条，暗藏 3000K 暖白反光灯槽明显亮起，中央搭配当代东方禅意金属/宣纸造型吊灯，四周点亮防眩洗墙射灯与极窄空调出风口',
     featureWallZh:
@@ -153,6 +162,8 @@ export const RENDER_STYLE_PRESETS: RenderStylePreset[] = [
       '意式现代轻奢商业豪宅风格，天然纹理大理石/岩板背景墙，深邃烟熏橡木护墙板与铝框玻璃展示柜，意式头层真皮与绒面家具，拉丝古铜金属线条点缀',
     promptEn:
       'Commercial Italian quiet luxury residence interior, natural vein sintered stone feature wall, smoked oak paneling, bronze-framed glass display cabinetry, supple Italian leather seating',
+    floorplan2dPaletteEn:
+      'Large-format warm gray veined marble tile in living/dining/kitchen, smoked dark-oak wood planks in bedrooms, cognac and charcoal Italian leather seating, dark bronze-tinted stone countertops and smoked oak millwork',
     ceilingPromptZh:
       '层次分明的悬浮叠级吊顶嵌极细拉丝古铜金属收边，四周暗藏 3000K 暖白灯带明显亮起，搭配意式极简设计师造型吊灯、点亮的嵌入式深杯洗墙射灯（墙面呈清晰光弧）与极窄黑框空调出风口',
     featureWallZh:
@@ -169,6 +180,8 @@ export const RENDER_STYLE_PRESETS: RenderStylePreset[] = [
       '北欧原木治愈商业精装风，干净暖白墙面搭配温润白橡木/樱桃木家具，通透亚麻窗帘、质感编织地毯与生机绿植点缀，明亮松弛的高级居住氛围',
     promptEn:
       'Commercial Scandinavian warm wood residential interior, crisp warm-white walls paired with natural white oak and cherry wood furniture, tactile wool rug, airy linen curtains, lush indoor greenery',
+    floorplan2dPaletteEn:
+      'Bright natural white-oak wood flooring throughout living and bedrooms, light matte gray hexagonal/square tiles in kitchen and bath, warm oatmeal fabric sofa, woven cream rugs, natural cherry and oak dining furniture, fresh indoor potted greenery accents',
     ceilingPromptZh:
       '简洁利落的双眼皮边吊与叠级空调边吊，内藏柔和亮起的 3000K 暖白反光灯槽，顶面清晰点缀一盏温馨北欧设计师造型吊灯与成排嵌入式防眩筒灯，边吊嵌入白色极窄空调出风口',
     featureWallZh:

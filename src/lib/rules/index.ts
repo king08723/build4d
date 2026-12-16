@@ -8,4 +8,7 @@ export * from './mepRules';
 export * from './beamRules';
 export * from './stepRules';
 export * from './siteChecklistRules';
+export * from './spatial3dRules';
+export * from './crossDisciplineRules';
 export * from './registry';
+export * from './unifiedAuditEngine';

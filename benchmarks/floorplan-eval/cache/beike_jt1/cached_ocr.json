@@ -1,0 +1,362 @@
+[
+  {
+    "text": "厨房",
+    "confidence": 0.9989,
+    "center_px": [
+      788.5,
+      225
+    ],
+    "bbox_px": [
+      [
+        755,
+        206
+      ],
+      [
+        822,
+        206
+      ],
+      [
+        822,
+        244
+      ],
+      [
+        755,
+        244
+      ]
+    ],
+    "parsed_kind": "room_name",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": "kitchen"
+  },
+  {
+    "text": "卧室",
+    "confidence": 0.9998,
+    "center_px": [
+      471,
+      462.5
+    ],
+    "bbox_px": [
+      [
+        435,
+        442
+      ],
+      [
+        507,
+        442
+      ],
+      [
+        507,
+        483
+      ],
+      [
+        435,
+        483
+      ]
+    ],
+    "parsed_kind": "room_name",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": "bedroom"
+  },
+  {
+    "text": "餐厅",
+    "confidence": 0.9994,
+    "center_px": [
+      695,
+      506.5
+    ],
+    "bbox_px": [
+      [
+        660,
+        486
+      ],
+      [
+        730,
+        486
+      ],
+      [
+        730,
+        527
+      ],
+      [
+        660,
+        527
+      ]
+    ],
+    "parsed_kind": "room_name",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": "dining"
+  },
+  {
+    "text": "DIfUDI",
+    "confidence": 0.8042,
+    "center_px": [
+      671,
+      627
+    ],
+    "bbox_px": [
+      [
+        499,
+        580
+      ],
+      [
+        844,
+        584
+      ],
+      [
+        843,
+        674
+      ],
+      [
+        498,
+        670
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "链",
+    "confidence": 0.709,
+    "center_px": [
+      884.5,
+      607.5
+    ],
+    "bbox_px": [
+      [
+        862,
+        592
+      ],
+      [
+        907,
+        592
+      ],
+      [
+        907,
+        623
+      ],
+      [
+        862,
+        623
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "com",
+    "confidence": 0.9936,
+    "center_px": [
+      901,
+      647
+    ],
+    "bbox_px": [
+      [
+        855,
+        631
+      ],
+      [
+        947,
+        631
+      ],
+      [
+        947,
+        663
+      ],
+      [
+        855,
+        663
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "卫生间",
+    "confidence": 0.9999,
+    "center_px": [
+      1147.5,
+      696.5
+    ],
+    "bbox_px": [
+      [
+        1128,
+        639
+      ],
+      [
+        1167,
+        639
+      ],
+      [
+        1167,
+        754
+      ],
+      [
+        1128,
+        754
+      ]
+    ],
+    "parsed_kind": "room_name",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": "bathroom"
+  },
+  {
+    "text": "卫生间",
+    "confidence": 0.9999,
+    "center_px": [
+      370,
+      714
+    ],
+    "bbox_px": [
+      [
+        323,
+        696
+      ],
+      [
+        417,
+        696
+      ],
+      [
+        417,
+        732
+      ],
+      [
+        323,
+        732
+      ]
+    ],
+    "parsed_kind": "room_name",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": "bathroom"
+  },
+  {
+    "text": "北",
+    "confidence": 1,
+    "center_px": [
+      193.5,
+      863
+    ],
+    "bbox_px": [
+      [
+        173,
+        843
+      ],
+      [
+        214,
+        843
+      ],
+      [
+        214,
+        883
+      ],
+      [
+        173,
+        883
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "客厅",
+    "confidence": 0.9997,
+    "center_px": [
+      757,
+      914
+    ],
+    "bbox_px": [
+      [
+        721,
+        894
+      ],
+      [
+        793,
+        894
+      ],
+      [
+        793,
+        934
+      ],
+      [
+        721,
+        934
+      ]
+    ],
+    "parsed_kind": "room_name",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": "living"
+  },
+  {
+    "text": "卧室",
+    "confidence": 0.9994,
+    "center_px": [
+      1066.5,
+      988.5
+    ],
+    "bbox_px": [
+      [
+        1031,
+        968
+      ],
+      [
+        1102,
+        968
+      ],
+      [
+        1102,
+        1009
+      ],
+      [
+        1031,
+        1009
+      ]
+    ],
+    "parsed_kind": "room_name",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": "bedroom"
+  },
+  {
+    "text": "卧室",
+    "confidence": 0.9998,
+    "center_px": [
+      426.5,
+      1001.5
+    ],
+    "bbox_px": [
+      [
+        391,
+        981
+      ],
+      [
+        462,
+        981
+      ],
+      [
+        462,
+        1022
+      ],
+      [
+        391,
+        1022
+      ]
+    ],
+    "parsed_kind": "room_name",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": "bedroom"
+  }
+]

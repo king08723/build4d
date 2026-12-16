@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import {
   AlertTriangle,
   ArrowRight,
@@ -29,6 +30,7 @@ import {
   type Beam,
   type BimDocument,
   type BimMeta,
+  type ConstructionPhase,
   type DesignProposal,
   type Opening,
   type Point2D,
@@ -43,9 +45,13 @@ import {
   type MaterialPreset3D,
   buildBim3dScene,
 } from '../lib/bim3dBuilder';
-import { detectSpatialIssues3D } from '../lib/bim3dClashDetector';
+import { selectUnifiedAudit } from '../store/useAuditStore';
 import { pointInPolygon2D } from '../lib/roomTopology';
+import { applyPhase4dVisibility } from '../lib/phase4dEngine';
+import { Timeline4dBar } from './Timeline4dBar';
 import { type CustomRenderCameraJob, useRenderStore } from '../store/useRenderStore';
+import { isSameSelectedEntity, useViewportStore } from '../store/useViewportStore';
+import { useBimStore } from '../store/useBimStore';
 import {
   captureViewportPng,
   downloadSketchUpHelperRuby,
@@ -77,7 +83,6 @@ interface Model3dWorkspaceProps {
   onGoToBaseStage: () => void;
   onGoToDesignStage: () => void;
   onGoToRenderStage?: () => void;
-  onLoadSample88?: () => void;
   onRegisterExporters?: (actions: Model3dExportActions | null) => void;
   onNotify?: (msg: string) => void;
 }
@@ -90,6 +95,7 @@ const LAYER_META: { key: LayerKey3D; label: string }[] = [
   { key: 'ceiling', label: '天花吊顶' },
   { key: 'furniture', label: '定制与家具' },
   { key: 'mep', label: '水电点位' },
+  { key: 'envelopes', label: '安全包络体' },
   { key: 'clashes', label: '防踩坑红框' },
 ];
 
@@ -114,7 +120,6 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
   onGoToBaseStage,
   onGoToDesignStage,
   onGoToRenderStage,
-  onLoadSample88,
   onRegisterExporters,
   onNotify,
 }) => {
@@ -138,14 +143,23 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
     ceiling: false, // Hidden by default so interior layout & beams are immediately clear
     furniture: true,
     mep: true,
+    envelopes: false,
     clashes: true,
   });
+
+  // 4D Construction Phase Timeline state (visibility-only, zero geometry rebuild)
+  const [activePhase4d, setActivePhase4d] = useState<ConstructionPhase | null>(null);
+  const [onlyCurrentPhase4d, setOnlyCurrentPhase4d] = useState(false);
 
   // Elevation section rail height (mm). Default = full height + 200 (no cut)
   const [sectionHeightMm, setSectionHeightMm] = useState<number>(slabHeightMm + 100);
   const [sectionEnabled, setSectionEnabled] = useState<boolean>(false);
 
-  const [selectedEntity, setSelectedEntity] = useState<SelectedEntity>(null);
+  // P0-6: Share selectedEntity with 2D & split-3D via useViewportStore
+  const selectedEntity = useViewportStore((s) => s.selectedEntity);
+  const setSelectedEntity = useViewportStore((s) => s.setSelectedEntity);
+  const selectedEntityRef = useRef(selectedEntity);
+  selectedEntityRef.current = selectedEntity;
   const [highlightedClashId, setHighlightedClashId] = useState<string | null>(null);
   const [activeElevation, setActiveElevation] = useState<{
     roomId: string;
@@ -156,12 +170,14 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
   // Clear stale proposal-specific selection when finalized proposal changes
   useEffect(() => {
     setHighlightedClashId(null);
-    setSelectedEntity((prev) =>
-      prev && (prev.kind === 'new_opening' || prev.kind === 'mep_point' || prev.kind === 'furniture')
-        ? null
-        : prev
-    );
-  }, [finalizedProposal?.proposal_id]);
+    const prev = useViewportStore.getState().selectedEntity;
+    if (
+      prev &&
+      (prev.kind === 'new_opening' || prev.kind === 'mep_point' || prev.kind === 'furniture')
+    ) {
+      setSelectedEntity(null);
+    }
+  }, [finalizedProposal?.proposal_id, setSelectedEntity]);
 
   // Sync section slider ceiling cap if slabHeightMm increases
   useEffect(() => {
@@ -170,24 +186,24 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
     }
   }, [slabHeightMm, sectionEnabled]);
 
-  const spatialReport = useMemo(
+  const unifiedAudit = useMemo(
     () =>
-      detectSpatialIssues3D(document, finalizedProposal, {
-        mode: 'proposal',
+      selectUnifiedAudit(document, finalizedProposal, {
+        mode: finalizedProposal ? 'proposal' : 'base',
         wardrobeHeightMm,
       }),
     [document, finalizedProposal, wardrobeHeightMm]
   );
 
-  // Strictly pass ONLY Red & Yellow 3D clashes to the Three.js scene builder (never Blue checklist items)
+  // Strictly pass ONLY active Red & Yellow 3D clashes to the Three.js scene builder (never Blue or waived)
   const clashes = useMemo(
-    () => spatialReport.clashes.filter((c) => c.triColorSeverity !== 'blue'),
-    [spatialReport.clashes]
+    () => unifiedAudit.clashes3d.filter((c) => c.triColorSeverity !== 'blue'),
+    [unifiedAudit.clashes3d]
   );
 
   const blueIssues = useMemo(
-    () => spatialReport.issues.filter((i) => i.severity === 'blue'),
-    [spatialReport.issues]
+    () => unifiedAudit.issues.filter((i) => i.severity === 'blue'),
+    [unifiedAudit.issues]
   );
 
   const redClashes = useMemo(
@@ -233,6 +249,11 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
   const perspCamRef = useRef<THREE.PerspectiveCamera | null>(null);
   const orthoCamRef = useRef<THREE.OrthographicCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
+  const transformControlsRef = useRef<TransformControls | null>(null);
+  const gizmoProxyRef = useRef<THREE.Object3D | null>(null);
+  const [gizmoMode, setGizmoMode] = useState<'translate' | 'rotate'>('translate');
+  const finalizedProposalRef = useRef(finalizedProposal);
+  finalizedProposalRef.current = finalizedProposal;
   const buildRef = useRef<Bim3dBuildResult | null>(null);
 
   // Shared clipping planes: [0] horizontal elevation cut, [1] front-wall elevation view cut
@@ -359,6 +380,140 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
     controls.maxDistance = 55;
     controlsRef.current = controls;
 
+    // P2-3: Persist 3D camera pose across 2D / Split / Full 3D switches
+    const saveCameraPose = () => {
+      if (cameraModeRef.current !== 'orbit') return;
+      useViewportStore.getState().setCamera3dPose({
+        pos: [perspCam.position.x, perspCam.position.y, perspCam.position.z],
+        target: [controls.target.x, controls.target.y, controls.target.z],
+      });
+    };
+    controls.addEventListener('end', saveCameraPose);
+
+    // P2-1: 3D TransformControls Spatial Gizmo
+    const gizmoProxy = new THREE.Object3D();
+    scene.add(gizmoProxy);
+    gizmoProxyRef.current = gizmoProxy;
+
+    const tc = new TransformControls(perspCam, renderer.domElement);
+    tc.setSize(0.75);
+    tc.setTranslationSnap(0.05);
+    tc.setRotationSnap(THREE.MathUtils.degToRad(15));
+    scene.add(tc.getHelper());
+    transformControlsRef.current = tc;
+
+    let gizmoStart: {
+      pos: THREE.Vector3;
+      rotY: number;
+      entity: SelectedEntity;
+      meshes: { obj: THREE.Object3D; basePos: THREE.Vector3; baseRotY: number }[];
+    } | null = null;
+
+    tc.addEventListener('dragging-changed', (ev) => {
+      const dragging = Boolean((ev as { value?: boolean }).value);
+      if (cameraModeRef.current === 'orbit') {
+        controls.enabled = !dragging;
+      }
+      if (dragging) {
+        const build = buildRef.current;
+        const sel = selectedEntityRef.current;
+        const meshes: { obj: THREE.Object3D; basePos: THREE.Vector3; baseRotY: number }[] = [];
+        if (build && sel) {
+          for (const obj of build.pickables) {
+            if (obj.userData?.entity && isSameSelectedEntity(obj.userData.entity, sel)) {
+              meshes.push({ obj, basePos: obj.position.clone(), baseRotY: obj.rotation.y });
+            }
+          }
+        }
+        gizmoStart = {
+          pos: gizmoProxy.position.clone(),
+          rotY: gizmoProxy.rotation.y,
+          entity: sel,
+          meshes,
+        };
+      } else if (gizmoStart && gizmoStart.entity && finalizedProposalRef.current) {
+        const dxMm = Math.round((gizmoProxy.position.x - gizmoStart.pos.x) / MM_TO_M);
+        const dzMm = Math.round((gizmoProxy.position.z - gizmoStart.pos.z) / MM_TO_M);
+        const dyMm = Math.round((gizmoProxy.position.y - gizmoStart.pos.y) / MM_TO_M);
+        const dRotDeg = Math.round(THREE.MathUtils.radToDeg(-(gizmoProxy.rotation.y - gizmoStart.rotY)));
+        const sel = gizmoStart.entity;
+        const propId = finalizedProposalRef.current.proposal_id;
+        gizmoStart = null;
+
+        if (dxMm !== 0 || dzMm !== 0 || dyMm !== 0 || dRotDeg !== 0) {
+          if (sel.kind === 'furniture') {
+            useBimStore.getState().commitDoc(
+              (prev) => ({
+                ...prev,
+                design_proposals: prev.design_proposals.map((p) =>
+                  p.proposal_id === propId
+                    ? {
+                        ...p,
+                        furniture_blocks: p.furniture_blocks.map((f, idx) =>
+                          idx === sel.index
+                            ? {
+                                ...f,
+                                insert_point: [
+                                  Math.round(f.insert_point[0] + dxMm),
+                                  Math.round(f.insert_point[1] + dzMm),
+                                ],
+                                rotation_deg: (((f.rotation_deg + dRotDeg) % 360) + 360) % 360,
+                              }
+                            : f
+                        ),
+                      }
+                    : p
+                ),
+              }),
+              '3D 变换家具'
+            );
+          } else if (sel.kind === 'mep_point') {
+            useBimStore.getState().commitDoc(
+              (prev) => ({
+                ...prev,
+                design_proposals: prev.design_proposals.map((p) =>
+                  p.proposal_id === propId
+                    ? {
+                        ...p,
+                        mep_points: (p.mep_points || []).map((mp, idx) =>
+                          idx === sel.index
+                            ? {
+                                ...mp,
+                                position: [
+                                  Math.round(mp.position[0] + dxMm),
+                                  Math.round(mp.position[1] + dzMm),
+                                ],
+                                elevation_mm: Math.max(
+                                  0,
+                                  Math.min(3000, Math.round(mp.elevation_mm + dyMm))
+                                ),
+                                source: 'manual',
+                              }
+                            : mp
+                        ),
+                      }
+                    : p
+                ),
+              }),
+              '3D 调整水电点位'
+            );
+          }
+        }
+      }
+    });
+
+    tc.addEventListener('objectChange', () => {
+      if (!gizmoStart) return;
+      const dx = gizmoProxy.position.x - gizmoStart.pos.x;
+      const dy = gizmoProxy.position.y - gizmoStart.pos.y;
+      const dz = gizmoProxy.position.z - gizmoStart.pos.z;
+      const dRot = gizmoProxy.rotation.y - gizmoStart.rotY;
+      for (const m of gizmoStart.meshes) {
+        m.obj.position.set(m.basePos.x + dx, m.basePos.y + dy, m.basePos.z + dz);
+        m.obj.rotation.y = m.baseRotY + dRot;
+      }
+    });
+
     // Resize handling
     const resizeObs = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -413,6 +568,7 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
       if (cameraModeRef.current === 'walk') {
         walkStateRef.current.dragging = false;
       }
+      if (e.target !== renderer.domElement) return;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
       const build = buildRef.current;
       if (!build) return;
@@ -446,22 +602,129 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (cameraModeRef.current !== 'walk') return;
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      walkStateRef.current.keys.add(e.key.toLowerCase());
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (e.key === 'Escape') {
+        if (cameraModeRef.current !== 'orbit') {
+          e.preventDefault();
+          resetOrbitCamera();
+        } else if (selectedEntityRef.current) {
+          e.preventDefault();
+          setSelectedEntity(null);
+        }
+        return;
+      }
+
+      if (cameraModeRef.current === 'walk') {
+        walkStateRef.current.keys.add(e.key.toLowerCase());
+        return;
+      }
+
+      // P1-7: 3D Camera preset shortcuts (1 Top / 2 Iso / F Focus Selected)
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const build = buildRef.current;
+        if (!build) return;
+        const { minX, maxX, minY, maxY, maxZ } = build.boundsMm;
+        const cx = ((minX + maxX) / 2) * MM_TO_M;
+        const cz = ((minY + maxY) / 2) * MM_TO_M;
+        const span = Math.max(maxX - minX, maxY - minY, 6000) * MM_TO_M;
+        if (e.key === '1') {
+          e.preventDefault();
+          elevationClipRef.current.constant = 500;
+          setActiveElevation(null);
+          setCameraMode('orbit');
+          controls.enabled = true;
+          camAnimRef.current = {
+            active: true,
+            endPos: new THREE.Vector3(cx, maxZ * MM_TO_M + span * 1.25, cz + 0.08),
+            endTarget: new THREE.Vector3(cx, 0, cz),
+          };
+          return;
+        }
+        if (e.key === '2') {
+          e.preventDefault();
+          resetOrbitCamera();
+          return;
+        }
+        if (e.key === 'g' || e.key === 'G') {
+          e.preventDefault();
+          setGizmoMode('translate');
+          return;
+        }
+        if (e.key === 'r' || e.key === 'R') {
+          if (selectedEntityRef.current?.kind === 'furniture') {
+            e.preventDefault();
+            setGizmoMode('rotate');
+          }
+          return;
+        }
+        if (e.key === 'f' || e.key === 'F') {
+          const sel = selectedEntityRef.current;
+          if (!sel) return;
+          const box = new THREE.Box3();
+          let matched = false;
+          for (const obj of build.pickables) {
+            if (obj.userData?.entity && isSameSelectedEntity(obj.userData.entity, sel)) {
+              box.expandByObject(obj);
+              matched = true;
+            }
+          }
+          if (matched && !box.isEmpty()) {
+            e.preventDefault();
+            const center = new THREE.Vector3();
+            const size = new THREE.Vector3();
+            box.getCenter(center);
+            box.getSize(size);
+            const radius = Math.max(size.length() * 0.85, 2.2);
+            elevationClipRef.current.constant = 500;
+            setActiveElevation(null);
+            setCameraMode('orbit');
+            controls.enabled = true;
+            camAnimRef.current = {
+              active: true,
+              endPos: new THREE.Vector3(center.x + radius, center.y + radius * 0.85, center.z + radius),
+              endTarget: center,
+            };
+          }
+        }
+      }
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
       walkStateRef.current.keys.delete(e.key.toLowerCase());
     };
 
+    const onWindowBlur = () => {
+      walkStateRef.current.keys.clear();
+      walkStateRef.current.dragging = false;
+    };
+
+    let lastHoverTs = 0;
+    const onCanvasHover = (e: PointerEvent) => {
+      if (cameraModeRef.current === 'walk') return;
+      const now = performance.now();
+      if (now - lastHoverTs < 60) return;
+      lastHoverTs = now;
+      const build = buildRef.current;
+      if (!build) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      const activeCam = cameraModeRef.current === 'elevation' ? orthoCam : perspCam;
+      raycaster.setFromCamera(pointer, activeCam);
+      const hits = raycaster.intersectObjects(build.pickables, false);
+      renderer.domElement.style.cursor = hits.length > 0 ? 'pointer' : 'grab';
+    };
+
     const dom = renderer.domElement;
     dom.addEventListener('pointerdown', onPointerDown);
+    dom.addEventListener('pointermove', onCanvasHover);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
 
     let rafId = 0;
     let prevTime = performance.now();
@@ -475,7 +738,7 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
 
       if (mode === 'walk') {
         const ws = walkStateRef.current;
-        const speed = 2.6 * dt;
+        const speed = (ws.keys.has('shift') ? 5.2 : 2.6) * dt;
         const forward = new THREE.Vector3(-Math.sin(ws.yaw), 0, -Math.cos(ws.yaw));
         const right = new THREE.Vector3(Math.cos(ws.yaw), 0, -Math.sin(ws.yaw));
 
@@ -528,10 +791,20 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
       cancelAnimationFrame(rafId);
       resizeObs.disconnect();
       dom.removeEventListener('pointerdown', onPointerDown);
+      dom.removeEventListener('pointermove', onCanvasHover);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
+      saveCameraPose();
+      controls.removeEventListener('end', saveCameraPose);
+      tc.detach();
+      scene.remove(tc.getHelper());
+      tc.dispose();
+      scene.remove(gizmoProxy);
+      transformControlsRef.current = null;
+      gizmoProxyRef.current = null;
       controls.dispose();
       if (buildRef.current) {
         scene.remove(buildRef.current.root);
@@ -562,11 +835,11 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
     }
 
     const nextBuild = buildBim3dScene(document, finalizedProposal, clashes, {
-      mode: 'proposal',
+      mode: finalizedProposal ? 'proposal' : 'base',
       wardrobeHeightMm,
       clippingPlanes: [horizontalClipRef.current, elevationClipRef.current],
       preset,
-      selectedEntity,
+      selectedEntity: selectedEntityRef.current,
       highlightedClashId,
     });
 
@@ -576,17 +849,25 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
 
     scene.add(nextBuild.root);
     buildRef.current = nextBuild;
+    applyPhase4dVisibility(nextBuild.root, activePhase4d, onlyCurrentPhase4d);
 
     if (!hasInitializedCameraRef.current) {
       hasInitializedCameraRef.current = true;
-      const { minX, maxX, minY, maxY, maxZ } = nextBuild.boundsMm;
-      const cx = ((minX + maxX) / 2) * MM_TO_M;
-      const cz = ((minY + maxY) / 2) * MM_TO_M;
-      const span = Math.max(maxX - minX, maxY - minY, 6000) * MM_TO_M;
-      if (perspCamRef.current && controlsRef.current) {
-        perspCamRef.current.position.set(cx + span * 0.72, maxZ * MM_TO_M + span * 0.68, cz + span * 0.78);
-        controlsRef.current.target.set(cx, (maxZ * MM_TO_M) * 0.35, cz);
+      const savedPose = useViewportStore.getState().camera3dPose;
+      if (savedPose && perspCamRef.current && controlsRef.current) {
+        perspCamRef.current.position.set(...savedPose.pos);
+        controlsRef.current.target.set(...savedPose.target);
         controlsRef.current.update();
+      } else {
+        const { minX, maxX, minY, maxY, maxZ } = nextBuild.boundsMm;
+        const cx = ((minX + maxX) / 2) * MM_TO_M;
+        const cz = ((minY + maxY) / 2) * MM_TO_M;
+        const span = Math.max(maxX - minX, maxY - minY, 6000) * MM_TO_M;
+        if (perspCamRef.current && controlsRef.current) {
+          perspCamRef.current.position.set(cx + span * 0.72, maxZ * MM_TO_M + span * 0.68, cz + span * 0.78);
+          controlsRef.current.target.set(cx, (maxZ * MM_TO_M) * 0.35, cz);
+          controlsRef.current.update();
+        }
       }
     }
   }, [
@@ -594,10 +875,56 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
     finalizedProposal,
     clashes,
     wardrobeHeightMm,
-    selectedEntity,
     highlightedClashId,
     hasFloorplan,
   ]);
+
+  // P0-6 + P2-1: Fast selection highlight update & attach 3D TransformControls Gizmo without geometry rebuild
+  useEffect(() => {
+    const build = buildRef.current;
+    build?.setSelectedEntity(selectedEntity);
+
+    const tc = transformControlsRef.current;
+    const proxy = gizmoProxyRef.current;
+    if (!tc || !proxy) return;
+
+    if (
+      cameraMode === 'orbit' &&
+      build &&
+      finalizedProposal &&
+      selectedEntity &&
+      (selectedEntity.kind === 'furniture' || selectedEntity.kind === 'mep_point')
+    ) {
+      const box = new THREE.Box3();
+      let matched = false;
+      for (const obj of build.pickables) {
+        if (obj.userData?.entity && isSameSelectedEntity(obj.userData.entity, selectedEntity)) {
+          box.expandByObject(obj);
+          matched = true;
+        }
+      }
+      if (matched && !box.isEmpty()) {
+        const center = new THREE.Vector3();
+        box.getCenter(center);
+        proxy.position.copy(center);
+        proxy.rotation.set(0, 0, 0);
+        const mode = selectedEntity.kind === 'mep_point' ? 'translate' : gizmoMode;
+        tc.setMode(mode);
+        if (mode === 'rotate') {
+          tc.showX = false;
+          tc.showY = true;
+          tc.showZ = false;
+        } else {
+          tc.showX = true;
+          tc.showY = selectedEntity.kind === 'mep_point';
+          tc.showZ = true;
+        }
+        tc.attach(proxy);
+        return;
+      }
+    }
+    tc.detach();
+  }, [selectedEntity, gizmoMode, cameraMode, finalizedProposal, document]);
 
   // Fast preset switch without rebuilding scene geometry
   useEffect(() => {
@@ -612,6 +939,13 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
       build.layerGroups[k].visible = layerVisible[k];
     });
   }, [layerVisible]);
+
+  // Fast 4D phase visibility toggle (zero geometry rebuild, 60fps)
+  useEffect(() => {
+    const build = buildRef.current;
+    if (!build) return;
+    applyPhase4dVisibility(build.root, activePhase4d, onlyCurrentPhase4d);
+  }, [activePhase4d, onlyCurrentPhase4d]);
 
   // Sync horizontal section clipping plane
   useEffect(() => {
@@ -1037,15 +1371,6 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
               {!hasFloorplan ? '前往 1. 户型底图' : '前往 2. AI 方案'}
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
-            {!hasFloorplan && onLoadSample88 && (
-              <button
-                type="button"
-                onClick={onLoadSample88}
-                className="h-8 px-3 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer"
-              >
-                加载 88㎡ 示例户型
-              </button>
-            )}
           </div>
         </div>
       </main>
@@ -1218,6 +1543,15 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
       {/* Main WebGL Viewport */}
       <div className="relative flex-1 min-w-0 h-full overflow-hidden">
         <div ref={containerRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
+
+        {/* 4D Construction Phase Timeline Bar (7-stage visibility-only playback) */}
+        <Timeline4dBar
+          activePhase={activePhase4d}
+          onlyCurrentPhase={onlyCurrentPhase4d}
+          issues={unifiedAudit.issues}
+          onChangePhase={setActivePhase4d}
+          onToggleOnlyCurrent={setOnlyCurrentPhase4d}
+        />
 
         {/* Collapsed Drawer Restore Buttons */}
         {!leftOpen && (

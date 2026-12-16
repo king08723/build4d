@@ -4,7 +4,9 @@ import {
   type FurnitureBlock,
   type Point2D,
   type PostRenovationRoom,
+  type Room,
   type RoomFunctionKind,
+  type Wall,
   polygonAreaM2,
   polygonCentroid,
 } from '../shared/bimSchema';
@@ -294,6 +296,7 @@ function fallbackFromBaseRooms(
       base_room_ids: [r.id],
       is_wet_zone: wet,
       source: 'fallback_base',
+      ...(r.finish_offset ? { finish_offset: { ...r.finish_offset } } : {}),
     };
   });
 }
@@ -432,6 +435,7 @@ export function reconstructPostRenovationRooms(
           weight: number;
           elevation_mm: number;
           elevation_source?: 'extracted' | 'estimated' | 'verified';
+          finish_offset?: BaseStructure['rooms'][number]['finish_offset'];
         }
       >();
       for (const [cx, cy] of cluster) {
@@ -446,6 +450,7 @@ export function reconstructPostRenovationRooms(
               weight: (prev?.weight || 0) + cellArea,
               elevation_mm: br.elevation_mm,
               elevation_source: br.elevation_source,
+              finish_offset: br.finish_offset,
             });
             break;
           }
@@ -514,6 +519,7 @@ export function reconstructPostRenovationRooms(
         base_room_ids: linkedBaseIds,
         is_wet_zone: wet,
         source: 'reconstructed',
+        ...(dominantHit?.finish_offset ? { finish_offset: { ...dominantHit.finish_offset } } : {}),
       });
     }
   }
@@ -581,4 +587,602 @@ export function findPostRoomAtPoint(
     }
   }
   return best;
+}
+
+// ---- Stage 1 Wall-Driven Planar Face Reconstruction (Orthogonal + Oblique Walls) ----
+
+export interface BaseRoomSeed {
+  id: string;
+  original_label: string;
+  anchor?: Point2D;
+  polygon?: Point2D[];
+  elevation_mm?: number;
+  elevation_source?: 'extracted' | 'estimated' | 'verified';
+  adjacent_room_ids?: string[];
+  finish_offset?: Room['finish_offset'];
+}
+
+function signedPolygonAreaMm2(pts: Point2D[]): number {
+  let sum = 0;
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const [x1, y1] = pts[i];
+    const [x2, y2] = pts[(i + 1) % n];
+    sum += x1 * y2 - x2 * y1;
+  }
+  return sum / 2;
+}
+
+function simplifyGeneralPolygon(pts: Point2D[]): Point2D[] {
+  if (pts.length <= 3) return pts;
+  const out: Point2D[] = [];
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const prev = pts[(i - 1 + n) % n];
+    const curr = pts[i];
+    const next = pts[(i + 1) % n];
+    const v1x = curr[0] - prev[0];
+    const v1y = curr[1] - prev[1];
+    const v2x = next[0] - curr[0];
+    const v2y = next[1] - curr[1];
+    const len1 = Math.hypot(v1x, v1y);
+    const len2 = Math.hypot(v2x, v2y);
+    if (len1 < 1e-3 || len2 < 1e-3) continue;
+    const crossSin = Math.abs(v1x * v2y - v1y * v2x) / (len1 * len2);
+    const dotCos = (v1x * v2x + v1y * v2y) / (len1 * len2);
+    // Drop collinear intermediate vertex (same direction)
+    if (crossSin < 0.015 && dotCos > 0) continue;
+    out.push(curr);
+  }
+  return out.length >= 3 ? out : pts;
+}
+
+function segmentIntersectionParams(
+  a1: Point2D,
+  a2: Point2D,
+  b1: Point2D,
+  b2: Point2D,
+  tolMm = 45
+): { ta: number; tb: number } | null {
+  const dax = a2[0] - a1[0];
+  const day = a2[1] - a1[1];
+  const dbx = b2[0] - b1[0];
+  const dby = b2[1] - b1[1];
+  const lenA = Math.hypot(dax, day);
+  const lenB = Math.hypot(dbx, dby);
+  if (lenA < 10 || lenB < 10) return null;
+
+  const denom = dax * dby - day * dbx;
+  if (Math.abs(denom) < 1e-4 * lenA * lenB) {
+    // Parallel / collinear: check endpoint projections handled separately
+    return null;
+  }
+
+  const dx = b1[0] - a1[0];
+  const dy = b1[1] - a1[1];
+  const ta = (dx * dby - dy * dbx) / denom;
+  const tb = (dx * day - dy * dax) / denom;
+  const epsA = tolMm / lenA;
+  const epsB = tolMm / lenB;
+  if (ta >= -epsA && ta <= 1 + epsA && tb >= -epsB && tb <= 1 + epsB) {
+    return {
+      ta: Math.max(0, Math.min(1, ta)),
+      tb: Math.max(0, Math.min(1, tb)),
+    };
+  }
+  return null;
+}
+
+function projectPointOnSegmentT(pt: Point2D, a: Point2D, b: Point2D, tolMm = 50): number | null {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 100) return null;
+  const t = ((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dy) / lenSq;
+  if (t <= 0.005 || t >= 0.995) return null;
+  const px = a[0] + t * dx;
+  const py = a[1] + t * dy;
+  if (Math.hypot(pt[0] - px, pt[1] - py) <= tolMm) {
+    return t;
+  }
+  return null;
+}
+
+/**
+ * Extracts all minimal enclosed interior polygons from a planar wall skeleton
+ * (supports both 90-degree orthogonal walls and oblique/45-degree walls).
+ */
+export function extractMinimalRoomPolygonsFromWalls(
+  walls: Wall[],
+  vertexMergeTolMm = 45
+): Point2D[][] {
+  if (walls.length < 3) return [];
+
+  const segs: Array<[Point2D, Point2D]> = walls
+    .map((w) => [w.start, w.end] as [Point2D, Point2D])
+    .filter(([a, b]) => Math.hypot(b[0] - a[0], b[1] - a[1]) >= 80);
+  if (segs.length < 3) return [];
+
+  // 1. Collect split parameters on each segment from intersections & T-junction endpoints
+  const splitTs: number[][] = segs.map(() => [0, 1]);
+  for (let i = 0; i < segs.length; i++) {
+    const [a1, a2] = segs[i];
+    for (let j = i + 1; j < segs.length; j++) {
+      const [b1, b2] = segs[j];
+      const hit = segmentIntersectionParams(a1, a2, b1, b2, vertexMergeTolMm);
+      if (hit) {
+        if (hit.ta > 0.005 && hit.ta < 0.995) splitTs[i].push(hit.ta);
+        if (hit.tb > 0.005 && hit.tb < 0.995) splitTs[j].push(hit.tb);
+      } else {
+        // Also check T-junction / collinear endpoint projections
+        for (const pt of [b1, b2]) {
+          const t = projectPointOnSegmentT(pt, a1, a2, vertexMergeTolMm);
+          if (t !== null) splitTs[i].push(t);
+        }
+        for (const pt of [a1, a2]) {
+          const t = projectPointOnSegmentT(pt, b1, b2, vertexMergeTolMm);
+          if (t !== null) splitTs[j].push(t);
+        }
+      }
+    }
+  }
+
+  // 2. Build merged vertex table & deduplicated undirected edges
+  const vertices: Point2D[] = [];
+  const getVertexId = (pt: Point2D): number => {
+    for (let i = 0; i < vertices.length; i++) {
+      if (Math.hypot(vertices[i][0] - pt[0], vertices[i][1] - pt[1]) <= vertexMergeTolMm) {
+        return i;
+      }
+    }
+    vertices.push([Math.round(pt[0]), Math.round(pt[1])]);
+    return vertices.length - 1;
+  };
+
+  const edgeKeySet = new Set<string>();
+  const undirectedEdges: Array<[number, number]> = [];
+  const addEdge = (u: number, v: number) => {
+    if (u === v) return;
+    const key = u < v ? `${u}:${v}` : `${v}:${u}`;
+    if (edgeKeySet.has(key)) return;
+    edgeKeySet.add(key);
+    undirectedEdges.push([u, v]);
+  };
+
+  for (let i = 0; i < segs.length; i++) {
+    const [a, b] = segs[i];
+    const ts = [...splitTs[i]].sort((x, y) => x - y);
+    const dedupTs: number[] = [ts[0]];
+    for (let k = 1; k < ts.length; k++) {
+      if (ts[k] - dedupTs[dedupTs.length - 1] > 1e-4) {
+        dedupTs.push(ts[k]);
+      }
+    }
+    for (let k = 0; k < dedupTs.length - 1; k++) {
+      const t0 = dedupTs[k];
+      const t1 = dedupTs[k + 1];
+      const p0: Point2D = [a[0] + (b[0] - a[0]) * t0, a[1] + (b[1] - a[1]) * t0];
+      const p1: Point2D = [a[0] + (b[0] - a[0]) * t1, a[1] + (b[1] - a[1]) * t1];
+      if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) < 20) continue;
+      addEdge(getVertexId(p0), getVertexId(p1));
+    }
+  }
+
+  // 3. Iteratively prune degree-1 dangling walls (e.g., partial divider stubs)
+  const adj = new Map<number, Set<number>>();
+  for (const [u, v] of undirectedEdges) {
+    if (!adj.has(u)) adj.set(u, new Set());
+    if (!adj.has(v)) adj.set(v, new Set());
+    adj.get(u)!.add(v);
+    adj.get(v)!.add(u);
+  }
+  let pruned = true;
+  while (pruned) {
+    pruned = false;
+    for (const [v, nbrs] of Array.from(adj.entries())) {
+      if (nbrs.size <= 1) {
+        for (const nb of nbrs) {
+          adj.get(nb)?.delete(v);
+        }
+        adj.delete(v);
+        pruned = true;
+      }
+    }
+  }
+
+  // 4. Build directed half-edges sorted by outgoing polar angle (Y-down screen coords)
+  interface HalfEdge {
+    id: number;
+    u: number;
+    v: number;
+    angle: number;
+  }
+  const halfEdges: HalfEdge[] = [];
+  const outgoing = new Map<number, HalfEdge[]>();
+  const halfEdgeLookup = new Map<string, HalfEdge>();
+
+  for (const [u, nbrs] of adj.entries()) {
+    const [ux, uy] = vertices[u];
+    const list: HalfEdge[] = [];
+    for (const v of nbrs) {
+      const [vx, vy] = vertices[v];
+      const he: HalfEdge = {
+        id: halfEdges.length,
+        u,
+        v,
+        angle: Math.atan2(vy - uy, vx - ux),
+      };
+      halfEdges.push(he);
+      list.push(he);
+      halfEdgeLookup.set(`${u}->${v}`, he);
+    }
+    list.sort((a, b) => a.angle - b.angle);
+    outgoing.set(u, list);
+  }
+
+  // 5. Trace minimal cycles; in Y-down coordinates, CW interior faces have positive signed area
+  const visitedHe = new Uint8Array(halfEdges.length);
+  const faces: Point2D[][] = [];
+
+  for (const startHe of halfEdges) {
+    if (visitedHe[startHe.id]) continue;
+    const loopVerts: number[] = [];
+    let cur: HalfEdge | undefined = startHe;
+    let guard = 0;
+    let closed = false;
+
+    while (cur && guard < 1000) {
+      guard++;
+      if (visitedHe[cur.id]) {
+        closed = cur.id === startHe.id;
+        break;
+      }
+      visitedHe[cur.id] = 1;
+      loopVerts.push(cur.u);
+
+      const nbrList = outgoing.get(cur.v);
+      const rev = halfEdgeLookup.get(`${cur.v}->${cur.u}`);
+      if (!nbrList || !rev || nbrList.length < 2) break;
+      const revIdx = nbrList.findIndex((e) => e.id === rev.id);
+      if (revIdx < 0) break;
+      const nextIdx = (revIdx - 1 + nbrList.length) % nbrList.length;
+      cur = nbrList[nextIdx];
+    }
+
+    if (!closed || loopVerts.length < 3) continue;
+    const rawPoly: Point2D[] = loopVerts.map((vid) => [vertices[vid][0], vertices[vid][1]]);
+    const signedAreaMm2 = signedPolygonAreaMm2(rawPoly);
+    // Only keep minimal interior faces (positive signed area >= 0.6 m2); outer unbounded loop has negative area
+    if (signedAreaMm2 <= 600_000) continue;
+
+    const simplified = simplifyGeneralPolygon(rawPoly);
+    if (simplified.length >= 3 && polygonAreaM2(simplified) >= 0.6) {
+      faces.push(simplified);
+    }
+  }
+
+  return faces;
+}
+
+function clipPolygonAxisHalfPlane(
+  poly: Point2D[],
+  axis: 'x' | 'y',
+  cutCoord: number,
+  side: 'le' | 'ge'
+): Point2D[] {
+  if (poly.length < 3) return [];
+  const idx = axis === 'x' ? 0 : 1;
+  const isInside = (p: Point2D) =>
+    side === 'le' ? p[idx] <= cutCoord + 1e-4 : p[idx] >= cutCoord - 1e-4;
+
+  const intersect = (a: Point2D, b: Point2D): Point2D => {
+    const da = a[idx] - cutCoord;
+    const db = b[idx] - cutCoord;
+    const denom = da - db;
+    if (Math.abs(denom) < 1e-6) return [a[0], a[1]];
+    const t = Math.max(0, Math.min(1, da / denom));
+    return [
+      axis === 'x' ? cutCoord : Math.round(a[0] + (b[0] - a[0]) * t),
+      axis === 'y' ? cutCoord : Math.round(a[1] + (b[1] - a[1]) * t),
+    ];
+  };
+
+  const out: Point2D[] = [];
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const curr = poly[i];
+    const prev = poly[(i - 1 + n) % n];
+    const currIn = isInside(curr);
+    const prevIn = isInside(prev);
+
+    if (currIn) {
+      if (!prevIn) {
+        out.push(intersect(prev, curr));
+      }
+      out.push(curr);
+    } else if (prevIn) {
+      out.push(intersect(prev, curr));
+    }
+  }
+
+  // Deduplicate adjacent identical vertices & simplify collinear points
+  const dedup: Point2D[] = [];
+  for (const pt of out) {
+    const prev = dedup[dedup.length - 1];
+    if (!prev || Math.hypot(prev[0] - pt[0], prev[1] - pt[1]) >= 2) {
+      dedup.push(pt);
+    }
+  }
+  if (dedup.length >= 2) {
+    const first = dedup[0];
+    const last = dedup[dedup.length - 1];
+    if (Math.hypot(first[0] - last[0], first[1] - last[1]) < 2) {
+      dedup.pop();
+    }
+  }
+  return dedup.length >= 3 ? simplifyGeneralPolygon(dedup) : [];
+}
+
+function splitOpenFaceByAnchors(
+  poly: Point2D[],
+  hits: Array<{ seed: BaseRoomSeed; pt: Point2D }>,
+  wallSnapXs: number[],
+  wallSnapYs: number[],
+  depth = 0
+): Array<{ poly: Point2D[]; hits: Array<{ seed: BaseRoomSeed; pt: Point2D }> }> {
+  if (hits.length <= 1 || depth > 8) {
+    return [{ poly, hits }];
+  }
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const h of hits) {
+    if (h.pt[0] < minX) minX = h.pt[0];
+    if (h.pt[0] > maxX) maxX = h.pt[0];
+    if (h.pt[1] < minY) minY = h.pt[1];
+    if (h.pt[1] > maxY) maxY = h.pt[1];
+  }
+  const spanX = maxX - minX;
+  const spanY = maxY - minY;
+  if (Math.max(spanX, spanY) < 150) {
+    return [{ poly, hits }];
+  }
+
+  const axesToTry: Array<'x' | 'y'> = spanX >= spanY ? ['x', 'y'] : ['y', 'x'];
+  const origAreaM2 = polygonAreaM2(poly);
+
+  for (const axis of axesToTry) {
+    const idx = axis === 'x' ? 0 : 1;
+    const sorted = [...hits].sort((a, b) => a.pt[idx] - b.pt[idx]);
+
+    // Find widest gap between consecutive anchors along this axis
+    let bestGap = -1;
+    let splitAfter = 0;
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const gap = sorted[i + 1].pt[idx] - sorted[i].pt[idx];
+      if (gap > bestGap) {
+        bestGap = gap;
+        splitAfter = i;
+      }
+    }
+    if (bestGap < 150) continue;
+
+    const loVal = sorted[splitAfter].pt[idx];
+    const hiVal = sorted[splitAfter + 1].pt[idx];
+    const mid = (loVal + hiVal) / 2;
+
+    // Prefer snapping the virtual partition line to an existing wall extension axis inside the gap
+    const snapAxes = axis === 'x' ? wallSnapXs : wallSnapYs;
+    const margin = Math.min(180, bestGap * 0.2);
+    let cutCoord = Math.round(mid / 10) * 10;
+    let bestDistToMid = Infinity;
+    for (const ax of snapAxes) {
+      if (ax > loVal + margin && ax < hiVal - margin) {
+        const d = Math.abs(ax - mid);
+        if (d < bestDistToMid) {
+          bestDistToMid = d;
+          cutCoord = Math.round(ax / 10) * 10;
+        }
+      }
+    }
+
+    const polyA = clipPolygonAxisHalfPlane(poly, axis, cutCoord, 'le');
+    const polyB = clipPolygonAxisHalfPlane(poly, axis, cutCoord, 'ge');
+    const areaA = polygonAreaM2(polyA);
+    const areaB = polygonAreaM2(polyB);
+    // Guard against degenerate cuts or area loss
+    if (
+      polyA.length < 3 ||
+      polyB.length < 3 ||
+      areaA < 0.5 ||
+      areaB < 0.5 ||
+      Math.abs(areaA + areaB - origAreaM2) > Math.max(0.5, origAreaM2 * 0.08)
+    ) {
+      continue;
+    }
+
+    const leftHits = sorted.slice(0, splitAfter + 1);
+    const rightHits = sorted.slice(splitAfter + 1);
+    return [
+      ...splitOpenFaceByAnchors(polyA, leftHits, wallSnapXs, wallSnapYs, depth + 1),
+      ...splitOpenFaceByAnchors(polyB, rightHits, wallSnapXs, wallSnapYs, depth + 1),
+    ];
+  }
+
+  return [{ poly, hits }];
+}
+
+/**
+ * Stage 1 Wall-Driven Room Polygon Reconstruction:
+ * Reconstructs exact enclosed room polygons directly from the rectified wall skeleton,
+ * binds semantic room labels via Stage-1 room anchors, and performs seamless axis-aligned
+ * virtual splitting (snapping to existing wall extension axes when available) whenever an
+ * open-plan zone contains multiple room anchors without solid partition walls.
+ */
+export function reconstructBaseRoomsFromWalls(
+  walls: Wall[],
+  roomSeeds: BaseRoomSeed[]
+): { rooms: Room[]; reconstructed: boolean } {
+  const faces = extractMinimalRoomPolygonsFromWalls(walls, 45);
+  if (faces.length === 0) {
+    return { rooms: [], reconstructed: false };
+  }
+
+  // Collect wall coordinate axes so virtual split lines snap cleanly to structural wall extensions
+  const rawXs: number[] = [];
+  const rawYs: number[] = [];
+  for (const w of walls) {
+    rawXs.push(w.start[0], w.end[0]);
+    rawYs.push(w.start[1], w.end[1]);
+  }
+  const wallSnapXs = clusterSortedCoords(rawXs, 80);
+  const wallSnapYs = clusterSortedCoords(rawYs, 80);
+
+  // Resolve anchor points for each seed (explicit anchor or fallback polygon centroid)
+  const seedsWithAnchor = roomSeeds
+    .map((s) => {
+      const pt =
+        s.anchor && Number.isFinite(s.anchor[0]) && Number.isFinite(s.anchor[1])
+          ? s.anchor
+          : s.polygon && s.polygon.length >= 3
+            ? polygonCentroid(s.polygon)
+            : null;
+      return pt ? { seed: s, pt } : null;
+    })
+    .filter((x): x is { seed: BaseRoomSeed; pt: Point2D } => Boolean(x));
+
+  const matchedSeedIds = new Set<string>();
+  const faceHits: Array<{
+    poly: Point2D[];
+    areaM2: number;
+    hits: Array<{ seed: BaseRoomSeed; pt: Point2D }>;
+  }> = faces.map((poly) => {
+    const hits: Array<{ seed: BaseRoomSeed; pt: Point2D }> = [];
+    for (const item of seedsWithAnchor) {
+      if (pointInPolygon2D(item.pt, poly)) {
+        hits.push(item);
+        matchedSeedIds.add(item.seed.id);
+      }
+    }
+    return {
+      poly,
+      areaM2: polygonAreaM2(poly),
+      hits,
+    };
+  });
+
+  // Rescue any unmatched seed whose anchor slightly missed due to 1~2% VLM jitter by assigning to nearest empty face
+  const unmatchedSeeds = seedsWithAnchor.filter((item) => !matchedSeedIds.has(item.seed.id));
+  for (const item of unmatchedSeeds) {
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let i = 0; i < faceHits.length; i++) {
+      if (faceHits[i].hits.length > 0) continue;
+      const c = polygonCentroid(faceHits[i].poly);
+      const d = Math.hypot(c[0] - item.pt[0], c[1] - item.pt[1]);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx >= 0 && bestDist <= 2800) {
+      faceHits[bestIdx].hits.push(item);
+      matchedSeedIds.add(item.seed.id);
+    }
+  }
+
+  // Apply seamless virtual splitting to open-plan faces with multiple room anchors
+  const finalPartitions: Array<{
+    poly: Point2D[];
+    areaM2: number;
+    hits: BaseRoomSeed[];
+  }> = [];
+
+  for (const fh of faceHits) {
+    if (fh.hits.length >= 2) {
+      const subParts = splitOpenFaceByAnchors(fh.poly, fh.hits, wallSnapXs, wallSnapYs);
+      for (const sp of subParts) {
+        finalPartitions.push({
+          poly: sp.poly,
+          areaM2: polygonAreaM2(sp.poly),
+          hits: sp.hits.map((h) => h.seed),
+        });
+      }
+    } else {
+      finalPartitions.push({
+        poly: fh.poly,
+        areaM2: fh.areaM2,
+        hits: fh.hits.map((h) => h.seed),
+      });
+    }
+  }
+
+  // Sort partitions deterministically (top-to-bottom, left-to-right by centroid)
+  finalPartitions.sort((a, b) => {
+    const ca = polygonCentroid(a.poly);
+    const cb = polygonCentroid(b.poly);
+    if (Math.abs(ca[1] - cb[1]) > 400) return ca[1] - cb[1];
+    return ca[0] - cb[0];
+  });
+
+  const usedRoomIds = new Set<string>();
+  const rooms: Room[] = [];
+  let unnamedSeq = 1;
+
+  for (let i = 0; i < finalPartitions.length; i++) {
+    const fh = finalPartitions[i];
+    if (fh.hits.length === 0 && fh.areaM2 < 1.2) {
+      // Skip tiny unlabeled structural chases / pipe shafts (< 1.2 m2)
+      continue;
+    }
+
+    const uniqueLabels = Array.from(
+      new Set(fh.hits.map((h) => h.original_label.trim()).filter(Boolean))
+    );
+    const label =
+      uniqueLabels.length > 0 ? uniqueLabels.join('/') : `独立空间${unnamedSeq++}`;
+
+    let id = fh.hits[0]?.id || `R${rooms.length + 1}`;
+    if (usedRoomIds.has(id)) {
+      id = `R${rooms.length + 1}`;
+    }
+    usedRoomIds.add(id);
+
+    // Elevation resolution: prefer explicit extracted/verified elevation, else semantic default
+    const explicitHit = fh.hits.find(
+      (h) =>
+        typeof h.elevation_mm === 'number' &&
+        Number.isFinite(h.elevation_mm) &&
+        (h.elevation_mm !== 0 || h.elevation_source === 'verified' || h.elevation_source === 'extracted')
+    );
+    const isBalcony = /阳|露台/.test(label);
+    const isBathroom = /卫|浴|厕/.test(label);
+    const elevationMm = explicitHit
+      ? Math.round(explicitHit.elevation_mm!)
+      : isBalcony
+        ? -30
+        : isBathroom
+          ? -20
+          : 0;
+    const elevationSource: 'extracted' | 'estimated' | 'verified' = explicitHit
+      ? explicitHit.elevation_source || 'extracted'
+      : 'estimated';
+
+    rooms.push({
+      id,
+      original_label: label,
+      polygon: fh.poly,
+      elevation_mm: elevationMm,
+      elevation_source: elevationSource,
+      adjacent_room_ids: [],
+      ...(fh.hits[0]?.finish_offset ? { finish_offset: { ...fh.hits[0].finish_offset } } : {}),
+    });
+  }
+
+  return {
+    rooms,
+    reconstructed: rooms.length > 0,
+  };
 }

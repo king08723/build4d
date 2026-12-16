@@ -1,0 +1,92 @@
+[
+  {
+    "text": "PLANEOPTIMIZATIONDIA",
+    "confidence": 0.9882,
+    "center_px": [
+      445,
+      329.75
+    ],
+    "bbox_px": [
+      [
+        406,
+        233
+      ],
+      [
+        499,
+        415
+      ],
+      [
+        489,
+        427
+      ],
+      [
+        386,
+        244
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "128户型平面布",
+    "confidence": 0.9885,
+    "center_px": [
+      473.5,
+      413
+    ],
+    "bbox_px": [
+      [
+        465,
+        378
+      ],
+      [
+        498,
+        439
+      ],
+      [
+        482,
+        448
+      ],
+      [
+        449,
+        387
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  },
+  {
+    "text": "建筑面积：",
+    "confidence": 0.9844,
+    "center_px": [
+      465,
+      427.5
+    ],
+    "bbox_px": [
+      [
+        461,
+        402
+      ],
+      [
+        484,
+        445
+      ],
+      [
+        469,
+        453
+      ],
+      [
+        446,
+        410
+      ]
+    ],
+    "parsed_kind": "other",
+    "numeric_value": null,
+    "dims_m": null,
+    "room_type": null
+  }
+]

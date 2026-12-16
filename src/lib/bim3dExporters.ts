@@ -293,13 +293,13 @@ export function exportBim3dToSketchUpDae(exportGroup: THREE.Group, baseName: str
 export function downloadSketchUpHelperRuby(projectName: string): void {
   const rb = `# encoding: UTF-8
 # ==============================================================================
-# 图构 CAD -> SketchUp 自动建图层(Tag)与标准审图场景脚本
+# 灵拓 AI -> SketchUp 自动建图层(Tag)与标准审图场景脚本
 # 使用方法：
 #   1. 在 SketchUp 中执行「文件 -> 导入」，选择 *_SketchUp.dae（单位选毫米）
 #   2. 打开「窗口 -> Ruby 控制台」，将本文件内容粘贴并回车运行
 # ==============================================================================
 model = Sketchup.active_model
-model.start_operation("图构 CAD BIM 图层整理", true)
+model.start_operation("灵拓 AI BIM 图层整理", true)
 
 layers = model.layers
 bim_tags = %w[

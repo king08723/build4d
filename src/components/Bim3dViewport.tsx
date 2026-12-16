@@ -57,6 +57,7 @@ export const Bim3dViewport: React.FC<Bim3dViewportProps> = ({
   const [showCeiling, setShowCeiling] = useState(false);
   const [showClashes, setShowClashes] = useState(true);
   const [gizmoMode, setGizmoMode] = useState<'translate' | 'rotate'>('translate');
+  const [isSpacePanning, setIsSpacePanning] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
@@ -74,6 +75,7 @@ export const Bim3dViewport: React.FC<Bim3dViewportProps> = ({
   proposalRef.current = proposal;
   const gizmoModeRef = useRef(gizmoMode);
   gizmoModeRef.current = gizmoMode;
+  const isSpacePanningRef = useRef(false);
   const camAnimRef = useRef<{
     active: boolean;
     endPos: THREE.Vector3;
@@ -215,6 +217,11 @@ export const Bim3dViewport: React.FC<Bim3dViewportProps> = ({
     controls.maxPolarAngle = Math.PI * 0.495;
     controls.minDistance = 1.2;
     controls.maxDistance = 42;
+    controls.mouseButtons = {
+      LEFT: THREE.MOUSE.ROTATE,
+      MIDDLE: THREE.MOUSE.PAN,
+      RIGHT: THREE.MOUSE.PAN,
+    };
     controlsRef.current = controls;
 
     // P2-3: Persist 3D camera pose when user finishes orbiting/panning
@@ -367,14 +374,50 @@ export const Bim3dViewport: React.FC<Bim3dViewportProps> = ({
     let downX = 0;
     let downY = 0;
 
+    const setSpacePanMode = (active: boolean) => {
+      if (isSpacePanningRef.current === active) return;
+      isSpacePanningRef.current = active;
+      setIsSpacePanning(active);
+      controls.mouseButtons.LEFT = active ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE;
+      dom.style.cursor = 'grab';
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      e.preventDefault();
+      setSpacePanMode(true);
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setSpacePanMode(false);
+      }
+    };
+
+    const onWindowBlur = () => {
+      setSpacePanMode(false);
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       downX = e.clientX;
       downY = e.clientY;
       camAnimRef.current = null;
+      if (isSpacePanningRef.current || e.button === 1 || e.button === 2) {
+        dom.style.cursor = 'grabbing';
+      }
     };
 
     let lastHoverTs = 0;
     const onPointerMove = (e: PointerEvent) => {
+      if (isSpacePanningRef.current) {
+        dom.style.cursor = e.buttons & 1 ? 'grabbing' : 'grab';
+        return;
+      }
       const now = performance.now();
       if (now - lastHoverTs < 60) return;
       lastHoverTs = now;
@@ -389,7 +432,14 @@ export const Bim3dViewport: React.FC<Bim3dViewportProps> = ({
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      if (e.button !== 0) return;
+      if (isSpacePanningRef.current) {
+        dom.style.cursor = 'grab';
+        return;
+      }
+      if (e.button !== 0) {
+        dom.style.cursor = 'grab';
+        return;
+      }
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
       const build = buildRef.current;
       if (!build) return;
@@ -420,6 +470,9 @@ export const Bim3dViewport: React.FC<Bim3dViewportProps> = ({
     dom.addEventListener('pointerdown', onPointerDown);
     dom.addEventListener('pointermove', onPointerMove);
     dom.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
 
     const resizeObs = new ResizeObserver(() => {
       if (!container) return;
@@ -460,6 +513,11 @@ export const Bim3dViewport: React.FC<Bim3dViewportProps> = ({
       dom.removeEventListener('pointerdown', onPointerDown);
       dom.removeEventListener('pointermove', onPointerMove);
       dom.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
+      isSpacePanningRef.current = false;
+      setIsSpacePanning(false);
       saveCameraPose();
       controls.removeEventListener('end', saveCameraPose);
       tc.detach();
@@ -810,6 +868,34 @@ export const Bim3dViewport: React.FC<Bim3dViewportProps> = ({
 
       {/* Three.js Canvas Mount */}
       <div ref={containerRef} className="relative flex-1 min-h-0 w-full" />
+
+      {/* Bottom-left subtle 3D navigation hint */}
+      <div
+        className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 px-2 py-1 rounded-md border text-[10px] backdrop-blur-sm transition-colors select-none"
+        style={
+          isSpacePanning
+            ? {
+                backgroundColor: 'rgba(37, 99, 235, 0.9)',
+                borderColor: 'rgba(59, 130, 246, 0.9)',
+                color: '#FFFFFF',
+              }
+            : darkCanvas
+              ? {
+                  backgroundColor: 'rgba(24, 24, 27, 0.72)',
+                  borderColor: 'rgba(255, 255, 255, 0.12)',
+                  color: 'rgba(228, 228, 231, 0.85)',
+                }
+              : {
+                  backgroundColor: 'rgba(255, 255, 255, 0.82)',
+                  borderColor: 'rgba(148, 163, 184, 0.35)',
+                  color: 'rgba(71, 85, 105, 0.9)',
+                }
+        }
+      >
+        {isSpacePanning
+          ? '平移模式：按住左键拖动平移模型'
+          : '左键旋转 · 空格+左键 / 右键 / 中键平移 · 滚轮缩放'}
+      </div>
 
       {/* Non-blocking corner micro-indicator during active 2D drag */}
       {isDragging2D && (

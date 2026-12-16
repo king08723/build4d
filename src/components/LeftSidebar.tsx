@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Check,
@@ -11,6 +12,7 @@ import {
   EyeOff,
   FileUp,
   Hammer,
+  HelpCircle,
   Layers,
   Lightbulb,
   Loader2,
@@ -53,6 +55,7 @@ import {
   type SiteChecklistItem,
   type WorkflowStage,
 } from '../shared/bimSchema';
+import { MAX_HISTORY_PROPOSALS } from '../hooks/useAiPipeline';
 import { CAD_BLOCK_LIBRARY } from '../shared/cadBlocks';
 import type { CvPreAnalysisResult } from '../lib/cvPreAnalyzer';
 import type { JobStageSnapshot } from '../shared/jobProgress';
@@ -76,9 +79,8 @@ interface LeftSidebarProps {
   onSelectTab: (tab: LeftDrawerTab) => void;
   document: BimDocument;
   activeProposalId: string | null;
-  finalizedProposalId?: string | null;
   onSelectProposal: (id: string) => void;
-  onToggleFinalizeProposal?: (id: string) => void;
+  onDeleteHistoryProposal?: (id: string) => void;
   visibleLayers: Record<CadLayerId, boolean>;
   onToggleLayer: (id: CadLayerId) => void;
   activeTool: ProofingTool;
@@ -235,9 +237,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onSelectTab,
   document,
   activeProposalId,
-  finalizedProposalId,
   onSelectProposal,
-  onToggleFinalizeProposal,
+  onDeleteHistoryProposal,
   visibleLayers,
   onToggleLayer,
   activeTool,
@@ -325,6 +326,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     document.design_proposals.find((p) => p.proposal_id === activeProposalId) ||
     document.design_proposals[0] ||
     null;
+  const historyProposals = activeProposal
+    ? document.design_proposals
+        .filter((p) => p.proposal_id !== activeProposal.proposal_id)
+        .slice(0, MAX_HISTORY_PROPOSALS)
+    : [];
+  const isHistoryFull = historyProposals.length >= MAX_HISTORY_PROPOSALS;
 
   const mepPoints = activeProposal?.mep_points || [];
   const elecCount = mepPoints.filter((p) => p.system === 'electrical').length;
@@ -336,19 +343,129 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const complianceAlerts = (complianceReport?.failCount || 0) + (complianceReport?.warnCount || 0);
   const totalAlerts = complianceAlerts + crossClashes.length;
 
-  const [generatorOpen, setGeneratorOpen] = useState(!hasProposals);
+  const [generatorOpen, setGeneratorOpen] = useState(true);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyFullModalOpen, setHistoryFullModalOpen] = useState(false);
+  const [pendingSwitchId, setPendingSwitchId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!historyFullModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setHistoryFullModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [historyFullModalOpen]);
+  const [infoPopover, setInfoPopover] = useState<{
+    proposalId: string;
+    displayTitle: string;
+    isCurrent: boolean;
+    top: number;
+    left: number;
+    pinned: boolean;
+  } | null>(null);
+  const infoPopoverRef = useRef<HTMLDivElement | null>(null);
+  const infoCloseTimerRef = useRef<number | null>(null);
   const [furnCategory, setFurnCategory] = useState<'all' | 'living' | 'bedroom' | 'wet' | 'storage'>('all');
   const [toolPopoverDismissed, setToolPopoverDismissed] = useState(false);
 
-  const prevHasProposalsRef = useRef(hasProposals);
-  useEffect(() => {
-    if (!prevHasProposalsRef.current && hasProposals) {
-      setGeneratorOpen(false);
-    } else if (prevHasProposalsRef.current && !hasProposals) {
-      setGeneratorOpen(true);
+  const clearInfoCloseTimer = () => {
+    if (infoCloseTimerRef.current !== null) {
+      window.clearTimeout(infoCloseTimerRef.current);
+      infoCloseTimerRef.current = null;
     }
-    prevHasProposalsRef.current = hasProposals;
-  }, [hasProposals]);
+  };
+
+  const scheduleCloseUnpinnedPopover = () => {
+    clearInfoCloseTimer();
+    infoCloseTimerRef.current = window.setTimeout(() => {
+      setInfoPopover((prev) => (prev && !prev.pinned ? null : prev));
+    }, 120);
+  };
+
+  const openProposalInfoPopover = (
+    el: HTMLElement,
+    prop: DesignProposal,
+    displayTitle: string,
+    isCurrent: boolean,
+    pinned: boolean
+  ) => {
+    clearInfoCloseTimer();
+    const rect = el.getBoundingClientRect();
+    const popoverWidth = 256;
+    const margin = 12;
+    const preferredLeft = rect.right + 10;
+    const left =
+      preferredLeft + popoverWidth <= window.innerWidth - margin
+        ? preferredLeft
+        : Math.max(margin, rect.left - popoverWidth - 10);
+    const estimatedHeight = 140;
+    const top = Math.min(
+      Math.max(margin, rect.top - 8),
+      Math.max(margin, window.innerHeight - estimatedHeight - margin)
+    );
+    setInfoPopover({
+      proposalId: prop.proposal_id,
+      displayTitle,
+      isCurrent,
+      top,
+      left,
+      pinned,
+    });
+  };
+
+  useEffect(() => {
+    return () => clearInfoCloseTimer();
+  }, []);
+
+  useEffect(() => {
+    if (!infoPopover && !pendingSwitchId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setInfoPopover(null);
+        setPendingSwitchId(null);
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (!infoPopover) return;
+      const target = e.target as Node | null;
+      if (infoPopoverRef.current && target && infoPopoverRef.current.contains(target)) {
+        return;
+      }
+      if (target instanceof Element && target.closest('[data-proposal-info-trigger="true"]')) {
+        return;
+      }
+      setInfoPopover(null);
+    };
+    const onScrollOrResize = () => {
+      if (infoPopover) setInfoPopover(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('scroll', onScrollOrResize, true);
+    window.addEventListener('resize', onScrollOrResize);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+      window.removeEventListener('resize', onScrollOrResize);
+    };
+  }, [infoPopover, pendingSwitchId]);
+
+  const activeInfoProposal = infoPopover
+    ? document.design_proposals.find((p) => p.proposal_id === infoPopover.proposalId) || null
+    : null;
+
+  const formatProposalTitle = (prop: DesignProposal, indexInDoc: number): string => {
+    const raw = (prop.proposal_name || '').trim();
+    const codeLetter = String.fromCharCode(65 + (indexInDoc % 26));
+    const fallbackPrefix = `方案${codeLetter}`;
+    if (!raw) return `${fallbackPrefix}：未命名方案`;
+    if (/^(方案\s*[A-Za-z0-9]+|[A-Z]\d*)[：:\s-]/.test(raw)) {
+      return raw;
+    }
+    return `${fallbackPrefix}：${raw}`;
+  };
 
   useEffect(() => {
     setToolPopoverDismissed(false);
@@ -398,7 +515,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           {/* Finalized Proposal (read-only in Stage 3) */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-[11px] text-slate-500">
-              <span>定案方案</span>
+              <span>当前方案</span>
               {onGoToDesignStage && (
                 <button
                   type="button"
@@ -409,23 +526,16 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 </button>
               )}
             </div>
-            {(() => {
-              const finalizedProp = finalizedProposalId
-                ? document.design_proposals.find((p) => p.proposal_id === finalizedProposalId)
-                : null;
-              return (
-                <div className="h-7 px-2 rounded border border-emerald-600/40 bg-emerald-50/40 text-[11px] flex items-center justify-between gap-1.5">
-                  <span className="font-medium text-slate-900 truncate">
-                    {finalizedProp ? finalizedProp.proposal_name : '未定案'}
-                  </span>
-                  {finalizedProp && (
-                    <span className="px-1 py-px text-[9px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-600/50 rounded-xs shrink-0">
-                      定案
-                    </span>
-                  )}
-                </div>
-              );
-            })()}
+            <div className="h-7 px-2 rounded border border-blue-600/35 bg-blue-50/40 text-[11px] flex items-center justify-between gap-1.5">
+              <span className="font-medium text-slate-900 truncate">
+                {activeProposal ? activeProposal.proposal_name : '尚未生成方案'}
+              </span>
+              {activeProposal && (
+                <span className="px-1 py-px text-[9px] font-semibold bg-blue-50 text-blue-700 border border-blue-600/40 rounded-xs shrink-0">
+                  当前
+                </span>
+              )}
+            </div>
           </div>
 
           {/* Geometry Parameters */}
@@ -1439,14 +1549,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             {/* TAB: AI PROPOSALS & BRIEF (STAGE 2) */}
             {activeTab === 'ai' && (
               <>
-                {/* Proposal Selector List */}
+                {/* Current Proposal */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-medium text-slate-500">方案比选</span>
+                    <span className="text-[11px] font-medium text-slate-500">当前方案</span>
                     <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-mono tabular-nums text-slate-400">
-                        {document.design_proposals.length} 套
-                      </span>
                       {canResetProposal && (
                         <button
                           type="button"
@@ -1459,70 +1566,83 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     </div>
                   </div>
 
-                  {document.design_proposals.length === 0 ? (
+                  {!activeProposal ? (
                     <div className="py-3 px-2.5 rounded-md bg-slate-50 text-[11px] text-slate-500 text-center">
                       尚未生成方案
                     </div>
                   ) : (
-                    <div className="space-y-1.5">
-                      {document.design_proposals.map((prop: DesignProposal) => {
-                        const active = prop.proposal_id === activeProposalId;
-                        const isFin = prop.proposal_id === finalizedProposalId;
-                        return (
-                          <div
-                            key={prop.proposal_id}
-                            className={`w-full text-left p-2.5 rounded-md border transition-colors ${
-                              active
-                                ? 'border-blue-600 bg-blue-50/40'
-                                : 'border-slate-200/80 bg-white hover:border-slate-300'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => onSelectProposal(prop.proposal_id)}
-                              className="w-full text-left cursor-pointer"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-xs font-semibold text-slate-900 truncate">
-                                  {prop.proposal_name}
-                                </span>
-                                {isFin && (
-                                  <span className="px-1.5 py-0.5 text-[9px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-600/60 ring-1 ring-emerald-600/15 rounded-xs shrink-0">
-                                    已定案
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-[11px] text-slate-500 mt-1 line-clamp-2 leading-snug">
-                                {prop.design_rationale}
-                              </p>
-                            </button>
-                            <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-slate-400">
-                              <span>
-                                拆 {prop.demolished_walls.length} · 建 {prop.new_walls.length} · 块{' '}
-                                {prop.furniture_blocks.length}
+                    (() => {
+                      const docIdx = Math.max(
+                        0,
+                        document.design_proposals.findIndex(
+                          (p) => p.proposal_id === activeProposal.proposal_id
+                        )
+                      );
+                      const displayTitle = formatProposalTitle(activeProposal, docIdx);
+                      const isPinned =
+                        infoPopover?.proposalId === activeProposal.proposal_id &&
+                        infoPopover.pinned;
+                      return (
+                        <div className="w-full text-left p-2.5 rounded-md border border-blue-600 bg-blue-50/40">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <div className="flex items-center gap-1 min-w-0">
+                              <span
+                                className="text-xs font-semibold text-slate-900 truncate"
+                                title={displayTitle}
+                              >
+                                {displayTitle}
                               </span>
-                              {onToggleFinalizeProposal && (
-                                <button
-                                  type="button"
-                                  onClick={() => onToggleFinalizeProposal(prop.proposal_id)}
-                                  className={`font-sans text-[10px] font-medium cursor-pointer ${
-                                    isFin
-                                      ? 'text-emerald-700 hover:text-emerald-900'
-                                      : 'text-slate-500 hover:text-blue-600'
-                                  }`}
-                                >
-                                  {isFin ? '解除定案' : '设为定案'}
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                data-proposal-info-trigger="true"
+                                aria-label="查看当前方案详情"
+                                onMouseEnter={(e) => {
+                                  if (infoPopover?.pinned && infoPopover.proposalId !== activeProposal.proposal_id) {
+                                    return;
+                                  }
+                                  openProposalInfoPopover(
+                                    e.currentTarget,
+                                    activeProposal,
+                                    displayTitle,
+                                    true,
+                                    Boolean(isPinned)
+                                  );
+                                }}
+                                onMouseLeave={scheduleCloseUnpinnedPopover}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (isPinned) {
+                                    setInfoPopover(null);
+                                  } else {
+                                    openProposalInfoPopover(
+                                      e.currentTarget,
+                                      activeProposal,
+                                      displayTitle,
+                                      true,
+                                      true
+                                    );
+                                  }
+                                }}
+                                className={`p-0.5 rounded-full transition-colors cursor-pointer shrink-0 ${
+                                  isPinned
+                                    ? 'text-blue-700 bg-blue-100'
+                                    : 'text-slate-400 hover:text-blue-600 hover:bg-blue-100/70'
+                                }`}
+                              >
+                                <HelpCircle className="w-3.5 h-3.5" />
+                              </button>
                             </div>
+                            <span className="px-1.5 py-0.5 text-[9px] font-semibold bg-blue-50 text-blue-700 border border-blue-600/40 rounded-xs shrink-0">
+                              当前
+                            </span>
                           </div>
-                        );
-                      })}
-                    </div>
+                        </div>
+                      );
+                    })()
                   )}
                 </div>
 
-                {/* Collapsible Client Brief & Generator */}
+                {/* Collapsible Client Brief & Generator (expanded by default) */}
                 <div className="pt-3 border-t border-slate-200/80 space-y-2.5">
                   <button
                     type="button"
@@ -1538,7 +1658,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       需求参数
                     </span>
                     {hasProposals && (
-                      <span className="text-blue-600">{generatorOpen ? '收起' : '重新生成'}</span>
+                      <span className="text-blue-600">{generatorOpen ? '收起' : '生成新方案'}</span>
                     )}
                   </button>
 
@@ -1574,8 +1694,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       <button
                         type="button"
                         disabled={isGeneratingProposals}
-                        onClick={onGenerateProposals}
-                        className="w-full h-8 px-3 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-md transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                        onClick={() => {
+                          if (isHistoryFull) {
+                            setHistoryFullModalOpen(true);
+                            return;
+                          }
+                          onGenerateProposals();
+                        }}
+                        className="w-full h-8 px-3 text-xs font-medium rounded-md transition-colors flex items-center justify-center gap-1.5 cursor-pointer text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50"
                       >
                         {isGeneratingProposals ? (
                           <>
@@ -1585,7 +1711,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                         ) : (
                           <>
                             <Sparkles className="w-3.5 h-3.5" />
-                            生成 3 套方案
+                            生成 AI 方案
                           </>
                         )}
                       </button>
@@ -1598,6 +1724,170 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     </div>
                   )}
                 </div>
+
+                {/* History Proposals (up to 5, collapsed by default, placed below generator) */}
+                {activeProposal && (
+                  <div className="pt-3 border-t border-slate-200/80 space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setHistoryOpen((v) => !v)}
+                      className="w-full flex items-center justify-between text-[11px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-1">
+                        {historyOpen ? (
+                          <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                        )}
+                        历史方案
+                      </span>
+                      <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                        {historyProposals.length}
+                      </span>
+                    </button>
+
+                    {historyOpen &&
+                      (historyProposals.length === 0 ? (
+                        <div className="py-2 px-2.5 rounded-md bg-slate-50 text-[11px] text-slate-400 text-center">
+                          暂无历史方案（再次生成后原方案将自动归档）
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {historyProposals.map((prop: DesignProposal) => {
+                            const docIdx = Math.max(
+                              0,
+                              document.design_proposals.findIndex(
+                                (p) => p.proposal_id === prop.proposal_id
+                              )
+                            );
+                            const displayTitle = formatProposalTitle(prop, docIdx);
+                            const isConfirming = pendingSwitchId === prop.proposal_id;
+                            const isPinned =
+                              infoPopover?.proposalId === prop.proposal_id && infoPopover.pinned;
+
+                            return (
+                              <div
+                                key={prop.proposal_id}
+                                className={`w-full text-left p-2 rounded-md border transition-colors ${
+                                  isConfirming
+                                    ? 'border-blue-400 bg-blue-50/30'
+                                    : 'border-slate-200/80 bg-white hover:border-blue-300 hover:bg-slate-50/60'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-1">
+                                  <div className="flex items-center gap-1 flex-1 min-w-0">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPendingSwitchId((prev) =>
+                                          prev === prop.proposal_id ? null : prop.proposal_id
+                                        )
+                                      }
+                                      className="text-xs font-medium text-slate-800 hover:text-blue-700 truncate text-left cursor-pointer"
+                                      title={`点击切换加载「${displayTitle}」`}
+                                    >
+                                      {displayTitle}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-proposal-info-trigger="true"
+                                      aria-label={`查看历史方案 ${displayTitle} 详情`}
+                                      onMouseEnter={(e) => {
+                                        if (infoPopover?.pinned && infoPopover.proposalId !== prop.proposal_id) {
+                                          return;
+                                        }
+                                        openProposalInfoPopover(
+                                          e.currentTarget,
+                                          prop,
+                                          displayTitle,
+                                          false,
+                                          Boolean(isPinned)
+                                        );
+                                      }}
+                                      onMouseLeave={scheduleCloseUnpinnedPopover}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (isPinned) {
+                                          setInfoPopover(null);
+                                        } else {
+                                          openProposalInfoPopover(
+                                            e.currentTarget,
+                                            prop,
+                                            displayTitle,
+                                            false,
+                                            true
+                                          );
+                                        }
+                                      }}
+                                      className={`p-0.5 rounded-full transition-colors cursor-pointer shrink-0 ${
+                                        isPinned
+                                          ? 'text-blue-700 bg-blue-100'
+                                          : 'text-slate-400 hover:text-blue-600 hover:bg-blue-50'
+                                      }`}
+                                    >
+                                      <HelpCircle className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                  {onDeleteHistoryProposal && (
+                                    <button
+                                      type="button"
+                                      title="删除该历史方案"
+                                      aria-label={`删除历史方案 ${displayTitle}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (pendingSwitchId === prop.proposal_id) {
+                                          setPendingSwitchId(null);
+                                        }
+                                        if (infoPopover?.proposalId === prop.proposal_id) {
+                                          setInfoPopover(null);
+                                        }
+                                        onDeleteHistoryProposal(prop.proposal_id);
+                                      }}
+                                      className="p-0.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer shrink-0"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+
+                                {isConfirming && (
+                                  <div className="mt-2 pt-2 border-t border-blue-200/70 flex items-center justify-between gap-2">
+                                    <span className="text-[11px] text-slate-600">
+                                      确认切换加载此方案？
+                                    </span>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setPendingSwitchId(null);
+                                        }}
+                                        className="px-2 py-0.5 text-[10px] font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-100 rounded cursor-pointer"
+                                      >
+                                        取消
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setPendingSwitchId(null);
+                                          setInfoPopover(null);
+                                          onSelectProposal(prop.proposal_id);
+                                        }}
+                                        className="px-2 py-0.5 text-[10px] font-medium text-white bg-blue-600 hover:bg-blue-700 rounded cursor-pointer"
+                                      >
+                                        确认切换
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ))}
+                  </div>
+                )}
               </>
             )}
 
@@ -1876,6 +2166,115 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           </div>
         </aside>
       )}
+      {infoPopover &&
+        activeInfoProposal &&
+        typeof window !== 'undefined' &&
+        createPortal(
+          <div
+            ref={infoPopoverRef}
+            role="tooltip"
+            onMouseEnter={clearInfoCloseTimer}
+            onMouseLeave={scheduleCloseUnpinnedPopover}
+            style={{
+              position: 'fixed',
+              top: infoPopover.top,
+              left: infoPopover.left,
+              width: 256,
+              zIndex: 70,
+            }}
+            className="rounded-lg border border-slate-200 bg-white/98 backdrop-blur-xs shadow-lg p-3 space-y-1.5 text-left"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-900 leading-snug">
+                {infoPopover.displayTitle}
+              </div>
+              {infoPopover.pinned && (
+                <button
+                  type="button"
+                  aria-label="关闭方案提示"
+                  onClick={() => setInfoPopover(null)}
+                  className="p-0.5 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            {activeInfoProposal.design_rationale && (
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                {activeInfoProposal.design_rationale}
+              </p>
+            )}
+            <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-slate-500">
+              <span>
+                拆 {activeInfoProposal.demolished_walls.length} · 建{' '}
+                {activeInfoProposal.new_walls.length} · 块{' '}
+                {activeInfoProposal.furniture_blocks.length}
+              </span>
+              {infoPopover.isCurrent && (
+                <span className="font-sans text-[10px] text-blue-600">
+                  3D / 算量 / 效果图同步
+                </span>
+              )}
+            </div>
+          </div>,
+          window.document.body
+        )}
+      {historyFullModalOpen &&
+        typeof window !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="history-full-modal-title"
+            onClick={() => setHistoryFullModalOpen(false)}
+            className="fixed inset-0 z-[80] bg-slate-950/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-xl bg-white border border-slate-200 shadow-2xl p-5 space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <h3
+                  id="history-full-modal-title"
+                  className="text-sm font-semibold text-slate-900"
+                >
+                  历史方案已满
+                </h3>
+                <button
+                  type="button"
+                  aria-label="关闭弹窗"
+                  onClick={() => setHistoryFullModalOpen(false)}
+                  className="p-1 -m-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                当前历史方案存储已满，请先删除部分历史方案后再生成新方案。
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setHistoryFullModalOpen(false)}
+                  className="h-8 px-3 rounded-md text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer"
+                >
+                  知道了
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHistoryFullModalOpen(false);
+                    setHistoryOpen(true);
+                  }}
+                  className="h-8 px-3 rounded-md text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 transition-colors cursor-pointer"
+                >
+                  去删除
+                </button>
+              </div>
+            </div>
+          </div>,
+          window.document.body
+        )}
     </>
   );
 };

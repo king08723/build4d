@@ -114,7 +114,8 @@ interface SseStreamResult {
 export async function readOpenAiSseStream(
   res: Response,
   progressLabel: string,
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  opts?: { idleTimeoutMs?: number; abortController?: AbortController }
 ): Promise<SseStreamResult> {
   if (!res.body) {
     const json = (await res.json()) as {
@@ -129,6 +130,7 @@ export async function readOpenAiSseStream(
     };
   }
 
+  const idleTimeoutMs = opts?.idleTimeoutMs ?? 45_000;
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -144,8 +146,39 @@ export async function readOpenAiSseStream(
     onProgress?.(msg);
   };
 
+  const readNextChunk = async (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+    if (!Number.isFinite(idleTimeoutMs) || idleTimeoutMs <= 0) {
+      return reader.read();
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    const timeoutErr = new ProviderLlmError(
+      504,
+      `上游模型流式输出空闲超过 ${Math.round(idleTimeoutMs / 1000)} 秒未收到数据，已主动中断`
+    );
+    try {
+      const result = await Promise.race([
+        reader.read(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            reject(timeoutErr);
+            opts?.abortController?.abort();
+            void reader.cancel().catch(() => {});
+          }, idleTimeoutMs);
+        }),
+      ]);
+      if (timedOut) {
+        throw timeoutErr;
+      }
+      return result;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
   while (true) {
-    const { done, value } = await reader.read();
+    const { done, value } = await readNextChunk();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
 
@@ -159,8 +192,8 @@ export async function readOpenAiSseStream(
       try {
         const parsed = JSON.parse(payload) as {
           choices?: Array<{
-            delta?: { content?: string; reasoning_content?: string };
-            message?: { content?: string };
+            delta?: { content?: string; reasoning_content?: string; reasoning?: string };
+            message?: { content?: string; reasoning_content?: string; reasoning?: string };
             finish_reason?: string | null;
           }>;
         };
@@ -168,7 +201,12 @@ export async function readOpenAiSseStream(
         if (choice?.finish_reason) {
           finishReason = choice.finish_reason;
         }
-        const reasoningPiece = choice?.delta?.reasoning_content ?? '';
+        const reasoningPiece =
+          choice?.delta?.reasoning_content ??
+          choice?.delta?.reasoning ??
+          choice?.message?.reasoning_content ??
+          choice?.message?.reasoning ??
+          '';
         if (reasoningPiece) {
           reasoningChars += reasoningPiece.length;
           if (!acc) {
@@ -239,14 +277,20 @@ export class UnifiedVisionAdapter implements VisionAdapter {
           : promptText;
 
       const thinkingLevel =
-        req.thinkingMode === 'low' ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM;
+        req.thinkingMode === 'low'
+          ? ThinkingLevel.LOW
+          : req.thinkingMode === 'high'
+            ? ThinkingLevel.HIGH
+            : ThinkingLevel.MEDIUM;
 
       const runStream = async (withThinking: boolean): Promise<string> => {
         const stream = await ai.models.generateContentStream({
           model: runtime.model,
           contents,
           config: {
+            ...(req.systemPrompt ? { systemInstruction: req.systemPrompt } : {}),
             ...(withThinking ? { thinkingConfig: { thinkingLevel } } : {}),
+            ...(req.maxTokens ? { maxOutputTokens: req.maxTokens } : {}),
             responseMimeType: 'application/json',
             ...(req.geminiSchema ? { responseSchema: req.geminiSchema } : {}),
           },
@@ -279,113 +323,216 @@ export class UnifiedVisionAdapter implements VisionAdapter {
 
     // OpenAI compatible
     const endpoint = `${normalizeOpenAiEndpointBase(runtime.baseUrl)}/chat/completions`;
-    const userContent =
-      images.length > 0
+    const textOnlyUserContent = `${promptText}\n\n${req.openaiJsonHint}`;
+    const buildUserContent = (includeImages: boolean) =>
+      includeImages && images.length > 0
         ? [
             ...images.map((img) => ({
               type: 'image_url',
               image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
             })),
-            { type: 'text', text: `${promptText}\n\n${req.openaiJsonHint}` },
+            { type: 'text', text: textOnlyUserContent },
           ]
-        : `${promptText}\n\n${req.openaiJsonHint}`;
+        : textOnlyUserContent;
 
-    const reasoningEffort =
+    type ReasoningEffortValue = 'minimal' | 'low' | 'medium' | 'high';
+    const initialReasoningEffort: ReasoningEffortValue | undefined =
       req.thinkingMode === 'off'
         ? 'minimal'
         : req.thinkingMode === 'low'
           ? 'low'
           : req.thinkingMode === 'medium'
             ? 'medium'
-            : undefined;
+            : req.thinkingMode === 'high'
+              ? 'high'
+              : undefined;
 
-    const doRequest = async (opts: {
+    const requestTimeoutMs = req.timeoutMs ?? 150_000;
+    const connectTimeoutMs = Math.min(60_000, requestTimeoutMs);
+    const streamIdleTimeoutMs = req.streamIdleTimeoutMs ?? 45_000;
+
+    const doSingleRequest = async (opts: {
       withResponseFormat: boolean;
-      withReasoningEffort: boolean;
+      reasoningEffort?: ReasoningEffortValue;
+      includeImages: boolean;
     }): Promise<SseStreamResult> => {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${runtime.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: runtime.model,
-          stream: true,
-          max_tokens: req.maxTokens ?? 8192,
-          ...(opts.withResponseFormat ? { response_format: { type: 'json_object' } } : {}),
-          ...(opts.withReasoningEffort && reasoningEffort
-            ? { reasoning_effort: reasoningEffort }
-            : {}),
-          messages: [
-            {
-              role: 'system',
-              content:
-                req.systemPrompt ||
-                '你是住宅建筑 BIM 与室内空间规划专家。请严格只输出合法的单个 JSON 对象，不要包含额外解释文本。',
-            },
-            { role: 'user', content: userContent },
-          ],
-        }),
-      });
+      const attemptStart = Date.now();
+      const controller = new AbortController();
+      let timeoutKind: 'connect' | 'total' | null = null;
 
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        throw new ProviderLlmError(res.status, `HTTP ${res.status}: ${errText.slice(0, 220)}`);
-      }
+      const totalTimer = setTimeout(() => {
+        timeoutKind = 'total';
+        controller.abort();
+      }, requestTimeoutMs);
 
-      const contentType = res.headers.get('content-type') || '';
-      if (contentType.includes('application/json')) {
-        const json = (await res.json()) as {
-          choices?: Array<{
-            message?: { content?: string; reasoning_content?: string };
-            finish_reason?: string | null;
-          }>;
-        };
-        const content = json.choices?.[0]?.message?.content || '';
-        const reasoning = json.choices?.[0]?.message?.reasoning_content || '';
-        return {
-          text: extractJsonFromModelText(content),
-          finishReason: json.choices?.[0]?.finish_reason ?? null,
-          reasoningChars: reasoning.length,
-          contentChars: content.length,
-        };
-      }
+      const connectTimer = setTimeout(() => {
+        timeoutKind = 'connect';
+        controller.abort();
+      }, connectTimeoutMs);
 
-      return readOpenAiSseStream(res, req.progressLabel, req.onProgress);
-    };
+      console.info(
+        `[visionAdapter] OpenAI request start: model=${runtime.model} effort=${opts.reasoningEffort ?? 'omitted'} responseFormat=${opts.withResponseFormat} images=${opts.includeImages ? images.length : 0} maxTokens=${req.maxTokens ?? 8192} timeoutMs=${requestTimeoutMs}`
+      );
 
-    const streamRes = await callWithRetry(async () => {
+      let res: Response;
       try {
-        const firstRes = await doRequest({
-          withResponseFormat: true,
-          withReasoningEffort: Boolean(reasoningEffort),
+        res = await fetch(endpoint, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${runtime.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: runtime.model,
+            stream: true,
+            max_tokens: req.maxTokens ?? 8192,
+            ...(opts.withResponseFormat ? { response_format: { type: 'json_object' } } : {}),
+            ...(opts.reasoningEffort ? { reasoning_effort: opts.reasoningEffort } : {}),
+            messages: [
+              {
+                role: 'system',
+                content:
+                  req.systemPrompt ||
+                  '你是住宅建筑 BIM 与室内空间规划专家。请严格只输出合法的单个 JSON 对象，不要包含额外解释文本。',
+              },
+              { role: 'user', content: buildUserContent(opts.includeImages) },
+            ],
+          }),
         });
-        // If hidden reasoning exhausted max_tokens before emitting any JSON content, retry without reasoning_effort
-        if (!firstRes.text && firstRes.finishReason === 'length' && reasoningEffort && reasoningEffort !== 'minimal') {
-          console.warn(
-            `[visionAdapter] Empty content with finish_reason=length (reasoningChars=${firstRes.reasoningChars}) for ${runtime.model}, retrying without reasoning_effort...`
-          );
-          return await doRequest({ withResponseFormat: true, withReasoningEffort: false });
-        }
-        return firstRes;
       } catch (err) {
-        if (err instanceof ProviderLlmError && err.status === 400) {
-          if (reasoningEffort) {
-            try {
-              return await doRequest({ withResponseFormat: true, withReasoningEffort: false });
-            } catch (err2) {
-              if (err2 instanceof ProviderLlmError && err2.status === 400) {
-                return await doRequest({ withResponseFormat: false, withReasoningEffort: false });
-              }
-              throw err2;
-            }
-          }
-          return await doRequest({ withResponseFormat: false, withReasoningEffort: false });
+        clearTimeout(connectTimer);
+        clearTimeout(totalTimer);
+        if (controller.signal.aborted) {
+          const reason =
+            timeoutKind === 'connect'
+              ? `上游模型首包响应超过 ${Math.round(connectTimeoutMs / 1000)} 秒未返回`
+              : `上游模型单次推理超过 ${Math.round(requestTimeoutMs / 1000)} 秒未完成`;
+          console.warn(
+            `[visionAdapter] OpenAI request aborted (${timeoutKind}): model=${runtime.model} effort=${opts.reasoningEffort ?? 'omitted'} elapsedMs=${Date.now() - attemptStart}`
+          );
+          throw new ProviderLlmError(504, `${reason}（model=${runtime.model}）`);
         }
         throw err;
       }
-    });
+
+      clearTimeout(connectTimer);
+
+      try {
+        if (!res.ok) {
+          const errText = await res.text().catch(() => '');
+          throw new ProviderLlmError(res.status, `HTTP ${res.status}: ${errText.slice(0, 220)}`);
+        }
+
+        const contentType = res.headers.get('content-type') || '';
+        let result: SseStreamResult;
+        if (contentType.includes('application/json')) {
+          const json = (await res.json()) as {
+            choices?: Array<{
+              message?: { content?: string; reasoning_content?: string; reasoning?: string };
+              finish_reason?: string | null;
+            }>;
+          };
+          const content = json.choices?.[0]?.message?.content || '';
+          const reasoning =
+            json.choices?.[0]?.message?.reasoning_content ??
+            json.choices?.[0]?.message?.reasoning ??
+            '';
+          result = {
+            text: extractJsonFromModelText(content),
+            finishReason: json.choices?.[0]?.finish_reason ?? null,
+            reasoningChars: reasoning.length,
+            contentChars: content.length,
+          };
+        } else {
+          result = await readOpenAiSseStream(res, req.progressLabel, req.onProgress, {
+            idleTimeoutMs: streamIdleTimeoutMs,
+            abortController: controller,
+          });
+        }
+
+        console.info(
+          `[visionAdapter] OpenAI request done: model=${runtime.model} effort=${opts.reasoningEffort ?? 'omitted'} elapsedMs=${Date.now() - attemptStart} finishReason=${result.finishReason ?? 'null'} reasoningChars=${result.reasoningChars} contentChars=${result.contentChars}`
+        );
+        return result;
+      } catch (err) {
+        if (controller.signal.aborted && !(err instanceof ProviderLlmError)) {
+          console.warn(
+            `[visionAdapter] OpenAI stream aborted (${timeoutKind ?? 'stream'}): model=${runtime.model} elapsedMs=${Date.now() - attemptStart}`
+          );
+          throw new ProviderLlmError(
+            504,
+            `上游模型单次推理超过 ${Math.round(requestTimeoutMs / 1000)} 秒未完成（model=${runtime.model}）`
+          );
+        }
+        throw err;
+      } finally {
+        clearTimeout(totalTimer);
+      }
+    };
+
+    // Only retry transient 500/503/network glitches at most once per attempt (never multiply with effort fallback)
+    const doRequest = (opts: {
+      withResponseFormat: boolean;
+      reasoningEffort?: ReasoningEffortValue;
+      includeImages: boolean;
+    }) => callWithRetry(() => doSingleRequest(opts), 2);
+
+    const hasImages = images.length > 0;
+    let streamRes: SseStreamResult;
+    try {
+      streamRes = await doRequest({
+        withResponseFormat: true,
+        reasoningEffort: initialReasoningEffort,
+        includeImages: hasImages,
+      });
+    } catch (err) {
+      if (!(err instanceof ProviderLlmError) || err.status !== 400) {
+        throw err;
+      }
+      // Fallback 1: drop reasoning_effort
+      let recovered: SseStreamResult | null = null;
+      if (initialReasoningEffort) {
+        try {
+          req.onProgress?.(`${req.progressLabel}（模型不兼容 reasoning_effort，自动兼容重试...）`);
+          recovered = await doRequest({
+            withResponseFormat: true,
+            reasoningEffort: undefined,
+            includeImages: hasImages,
+          });
+        } catch (err2) {
+          if (!(err2 instanceof ProviderLlmError) || err2.status !== 400) {
+            throw err2;
+          }
+        }
+      }
+      // Fallback 2: drop response_format
+      if (!recovered) {
+        try {
+          recovered = await doRequest({
+            withResponseFormat: false,
+            reasoningEffort: undefined,
+            includeImages: hasImages,
+          });
+        } catch (err3) {
+          if (hasImages && err3 instanceof ProviderLlmError && err3.status === 400) {
+            // Fallback 3: text-only degradation if endpoint rejects image_url
+            console.warn(
+              `[visionAdapter] Model ${runtime.model} rejected image_url with HTTP 400, falling back to text-only prompt...`
+            );
+            req.onProgress?.(`${req.progressLabel}（当前模型不支持视觉网格图，切换纯文本重试...）`);
+            recovered = await doRequest({
+              withResponseFormat: true,
+              reasoningEffort: undefined,
+              includeImages: false,
+            });
+          } else {
+            throw err3;
+          }
+        }
+      }
+      streamRes = recovered;
+    }
 
     return {
       rawText: streamRes.text,

@@ -9,6 +9,8 @@ import { useViewportStore } from '../store/useViewportStore';
 import { useWorkflowStore } from '../store/useWorkflowStore';
 import { useRenderStore } from '../store/useRenderStore';
 
+export const MAX_HISTORY_PROPOSALS = 5;
+
 export class ApiJobError extends Error {
   status: number;
   code?: string;
@@ -247,7 +249,6 @@ export function useAiPipeline({
   const commitDoc = useBimStore((s) => s.commitDoc);
   const setAiOriginalProposals = useBimStore((s) => s.setAiOriginalProposals);
   const setActiveProposalId = useBimStore((s) => s.setActiveProposalId);
-  const setFinalizedProposalId = useBimStore((s) => s.setFinalizedProposalId);
 
   const setSelectedEntity = useViewportStore((s) => s.setSelectedEntity);
 
@@ -362,7 +363,6 @@ export function useAiPipeline({
       resetDocument(payload.document, {
         originalsMap: {},
         activeProposalId: null,
-        finalizedProposalId: null,
       });
       setRectifiedOverlayUrl(payload.rectifiedImageDataUrl || null);
       setSemanticOverlayUrl(payload.semanticOverlayDataUrl || null);
@@ -447,6 +447,11 @@ export function useAiPipeline({
   ]);
 
   const handleGenerateProposals = useCallback(async () => {
+    const existingCount = (useBimStore.getState().doc.design_proposals || []).length;
+    if (existingCount >= MAX_HISTORY_PROPOSALS + 1) {
+      showToast('历史方案存储已满，请先删除部分历史方案后再生成');
+      return;
+    }
     setIsGeneratingProposals(true);
     setDesignProgress('正在提交 CoT AI 方案规划任务...');
     setDesignError(null);
@@ -467,22 +472,61 @@ export function useAiPipeline({
       if (nextProposals.length === 0) {
         throw new Error('模型未生成有效方案，请重试');
       }
-      const originalsMap: Record<string, DesignProposal> = {};
-      for (const p of nextProposals) {
-        originalsMap[p.proposal_id] = JSON.parse(JSON.stringify(p));
+      const rawGenerated = nextProposals[0];
+      const storeState = useBimStore.getState();
+      const existingProposals = storeState.doc.design_proposals || [];
+      const existingIds = new Set(existingProposals.map((p) => p.proposal_id));
+      const uniqueProposalId = existingIds.has(rawGenerated.proposal_id)
+        ? `${rawGenerated.proposal_id}_${Date.now().toString(36)}`
+        : rawGenerated.proposal_id;
+      const generatedProposal: DesignProposal = {
+        ...rawGenerated,
+        proposal_id: uniqueProposalId,
+      };
+
+      const prevActive =
+        existingProposals.find((p) => p.proposal_id === storeState.activeProposalId) ||
+        existingProposals[0] ||
+        null;
+      const otherHistory = existingProposals.filter(
+        (p) => !prevActive || p.proposal_id !== prevActive.proposal_id
+      );
+      const retainedHistory = (prevActive ? [prevActive, ...otherHistory] : otherHistory).slice(
+        0,
+        MAX_HISTORY_PROPOSALS
+      );
+      const mergedProposals = [generatedProposal, ...retainedHistory];
+
+      const prevOriginals = storeState.aiOriginalProposals || {};
+      const originalsMap: Record<string, DesignProposal> = {
+        [generatedProposal.proposal_id]: JSON.parse(JSON.stringify(generatedProposal)),
+      };
+      for (const p of retainedHistory) {
+        originalsMap[p.proposal_id] = prevOriginals[p.proposal_id]
+          ? prevOriginals[p.proposal_id]
+          : JSON.parse(JSON.stringify(p));
       }
       setAiOriginalProposals(originalsMap);
-      commitDoc((prev) => ({
-        ...prev,
-        meta: { ...prev.meta, baseline_locked: true },
-        design_proposals: nextProposals,
-      }));
-      setActiveProposalId(nextProposals[0].proposal_id);
-      setFinalizedProposalId(null);
-      setRenderGallery([]);
+      commitDoc(
+        (prev) => ({
+          ...prev,
+          meta: { ...prev.meta, baseline_locked: true },
+          design_proposals: mergedProposals,
+        }),
+        '生成新 AI 方案'
+      );
+      setActiveProposalId(generatedProposal.proposal_id);
+      const retainedIds = new Set(mergedProposals.map((p) => p.proposal_id));
+      setRenderGallery((prev) =>
+        prev.filter((r) => !r.proposalId || retainedIds.has(r.proposalId))
+      );
       setStage('design');
       setSelectedEntity(null);
-      showToast(`已生成 ${nextProposals.length} 套互斥平面方案并通过红线校验`);
+      showToast(
+        retainedHistory.length > 0
+          ? '已生成新 AI 方案，原方案已归档至历史方案'
+          : '已生成 AI 方案并通过红线校验'
+      );
     } catch (err) {
       setDesignError(err instanceof Error ? err.message : '方案生成请求失败');
       handleAiError(err);
@@ -500,7 +544,6 @@ export function useAiPipeline({
     setAiOriginalProposals,
     commitDoc,
     setActiveProposalId,
-    setFinalizedProposalId,
     setRenderGallery,
     setStage,
     setSelectedEntity,

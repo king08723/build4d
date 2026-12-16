@@ -357,7 +357,7 @@ export function exportBoqToExcel(
   if (allProposalReports && allProposalReports.length >= 2) {
     const minGrandTotal = Math.min(...allProposalReports.map((r) => r.grandTotal));
     const headerNames = allProposalReports.map((r) =>
-      r.proposalId && r.proposalId === finalizedProposalId ? `【已定案】${r.proposalName}` : r.proposalName
+      r.proposalId && r.proposalId === finalizedProposalId ? `【当前】${r.proposalName}` : r.proposalName
     );
     const compareRows: (string | number)[][] = [
       ['对比指标', '单位', ...headerNames],

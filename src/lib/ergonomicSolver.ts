@@ -660,13 +660,16 @@ function isBoxInsideRoom(box: RectBox, room: Room | null, base: BaseStructure, e
   return samplePts.every((pt) => pointInPolygon(pt, room.polygon));
 }
 
-interface DoorKeepOutZone {
+export interface DoorKeepOutZone {
   openingId: string;
   box: RectBox;
   center: Point2D;
 }
 
-function buildDoorKeepOutZones(base: BaseStructure, proposal: DesignProposal): DoorKeepOutZone[] {
+export function buildDoorKeepOutZones(
+  base: BaseStructure,
+  proposal: DesignProposal | null = null
+): DoorKeepOutZone[] {
   const activeOpenings = getActiveOpenings(base, proposal);
   const zones: DoorKeepOutZone[] = [];
 

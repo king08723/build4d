@@ -154,20 +154,20 @@ export function useExportPipeline({
 
   const handleDownloadBoqExcel = useCallback(() => {
     if (doc.base_structure.walls.length === 0 || !finalizedProposal) {
-      showToast('请先在「2. AI 方案」中设为定案，再导出 Excel 工程算量表');
+      showToast('请先在「2. AI 方案」中生成方案，再导出 Excel 工程算量表');
       return;
     }
     exportBoqToExcel(boqReport);
-    showToast(`已导出定案方案「${finalizedProposal.proposal_name}」Excel 预算底表 (.xlsx)`);
+    showToast(`已导出当前方案「${finalizedProposal.proposal_name}」Excel 预算底表 (.xlsx)`);
   }, [doc.base_structure.walls.length, finalizedProposal, boqReport, showToast]);
 
   const handleDownloadBoqCsv = useCallback(() => {
     if (doc.base_structure.walls.length === 0 || !finalizedProposal) {
-      showToast('请先在「2. AI 方案」中设为定案，再导出 CSV 工程量明细');
+      showToast('请先在「2. AI 方案」中生成方案，再导出 CSV 工程量明细');
       return;
     }
     exportBoqToCsv(boqReport);
-    showToast(`已导出定案方案「${finalizedProposal.proposal_name}」工程量明细 CSV`);
+    showToast(`已导出当前方案「${finalizedProposal.proposal_name}」工程量明细 CSV`);
   }, [doc.base_structure.walls.length, finalizedProposal, boqReport, showToast]);
 
   return {

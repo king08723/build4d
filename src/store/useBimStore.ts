@@ -58,14 +58,12 @@ export interface BimStoreState {
   debounceGroup: { key: string; expiresAt: number } | null;
   aiOriginalProposals: Record<string, DesignProposal>;
   activeProposalId: string | null;
-  finalizedProposalId: string | null;
 
   resetDocument: (
     nextDoc: BimDocument,
     opts?: {
       originalsMap?: Record<string, DesignProposal>;
       activeProposalId?: string | null;
-      finalizedProposalId?: string | null;
     }
   ) => void;
   commitDoc: (updater: (prev: BimDocument) => BimDocument, label?: string) => void;
@@ -84,7 +82,6 @@ export interface BimStoreState {
   redo: () => void;
   setAiOriginalProposals: (map: Record<string, DesignProposal>) => void;
   setActiveProposalId: (id: string | null) => void;
-  setFinalizedProposalId: (id: string | null) => void;
 }
 
 export const useBimStore = create<BimStoreState>((set) => ({
@@ -96,7 +93,6 @@ export const useBimStore = create<BimStoreState>((set) => ({
   debounceGroup: null,
   aiOriginalProposals: {},
   activeProposalId: null,
-  finalizedProposalId: null,
 
   resetDocument: (nextDoc, opts) => {
     const normalizedDoc = normalizeBimDocument(nextDoc);
@@ -109,9 +105,6 @@ export const useBimStore = create<BimStoreState>((set) => ({
       debounceGroup: null,
       aiOriginalProposals: opts?.originalsMap ?? buildOriginalsMap(normalizedDoc.design_proposals || []),
       ...(opts?.activeProposalId !== undefined ? { activeProposalId: opts.activeProposalId } : {}),
-      ...(opts?.finalizedProposalId !== undefined
-        ? { finalizedProposalId: opts.finalizedProposalId }
-        : {}),
     });
   },
 
@@ -260,5 +253,4 @@ export const useBimStore = create<BimStoreState>((set) => ({
 
   setAiOriginalProposals: (map) => set({ aiOriginalProposals: map }),
   setActiveProposalId: (id) => set({ activeProposalId: id }),
-  setFinalizedProposalId: (id) => set({ finalizedProposalId: id }),
 }));

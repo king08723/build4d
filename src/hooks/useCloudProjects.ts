@@ -69,7 +69,6 @@ export interface UseCloudProjectsParams {
   doc: BimDocument;
   stage: WorkflowStage;
   activeProposalId: string | null;
-  validFinalizedProposalId: string | null;
   boqSettings: BoqCalculationSettings;
   setBoqSettings: React.Dispatch<React.SetStateAction<BoqCalculationSettings>>;
   boqUnitPriceOverrides: Record<string, number>;
@@ -82,7 +81,6 @@ export function useCloudProjects({
   doc,
   stage,
   activeProposalId,
-  validFinalizedProposalId,
   boqSettings,
   setBoqSettings,
   boqUnitPriceOverrides,
@@ -152,7 +150,6 @@ export function useCloudProjects({
     () => ({
       stage,
       activeProposalId,
-      finalizedProposalId: validFinalizedProposalId,
       boqSettings,
       boqUnitPriceOverrides,
       clientBrief,
@@ -161,7 +158,6 @@ export function useCloudProjects({
     [
       stage,
       activeProposalId,
-      validFinalizedProposalId,
       boqSettings,
       boqUnitPriceOverrides,
       clientBrief,
@@ -215,8 +211,10 @@ export function useCloudProjects({
         resetDocument(loadedDoc, {
           originalsMap,
           activeProposalId:
-            meta.activeProposalId ?? loadedDoc.design_proposals?.[0]?.proposal_id ?? null,
-          finalizedProposalId: meta.finalizedProposalId ?? null,
+            meta.activeProposalId ??
+            meta.finalizedProposalId ??
+            loadedDoc.design_proposals?.[0]?.proposal_id ??
+            null,
         });
         setActiveProjectId(data.project.id);
         if (meta.boqSettings) {
@@ -571,7 +569,13 @@ export function useCloudProjects({
         const persistedRender = data.render;
         setRenderGallery((prev) => [
           persistedRender,
-          ...prev.filter((r) => r.slotId !== persistedRender.slotId),
+          ...prev.filter(
+            (r) =>
+              !(
+                r.slotId === persistedRender.slotId &&
+                (r.proposalId || '') === (persistedRender.proposalId || '')
+              )
+          ),
         ]);
         setRenderSyncStates((prev) => ({
           ...prev,
@@ -615,7 +619,13 @@ export function useCloudProjects({
         storageQuotaBytes?: number;
       }
     ) => {
-      setRenderGallery((prev) => [item, ...prev.filter((r) => r.slotId !== item.slotId)]);
+      setRenderGallery((prev) => [
+        item,
+        ...prev.filter(
+          (r) =>
+            !(r.slotId === item.slotId && (r.proposalId || '') === (item.proposalId || ''))
+        ),
+      ]);
 
       if (options?.alreadyPersisted) {
         setRenderSyncStates((prev) => ({
@@ -746,7 +756,6 @@ export function useCloudProjects({
     resetDocument(EMPTY_BIM_DOCUMENT, {
       originalsMap: {},
       activeProposalId: null,
-      finalizedProposalId: null,
     });
     setRectifiedOverlayUrl(null);
     setRenderGallery([]);

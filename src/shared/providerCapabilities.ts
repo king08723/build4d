@@ -28,6 +28,7 @@ export interface ImageProviderCapabilities {
 
 export interface VisionProviderCapabilities {
   supportsStrictJsonSchema: boolean;
+  supportsVision: boolean;
   supportsMultiImage: boolean;
   supportsThinking: boolean;
   maxImageEdgePx: number;
@@ -200,16 +201,49 @@ export function resolveVisionCapabilities(params: {
       lower.includes('gemini-4');
     return {
       supportsStrictJsonSchema: true,
+      supportsVision: true,
       supportsMultiImage: true,
       supportsThinking,
       maxImageEdgePx: 2048,
     };
   }
   const isSingleImageLegacy = lower.includes('deepseek-vl') || lower.includes('llava');
+  const supportsVision =
+    isSingleImageLegacy ||
+    lower.includes('gpt-4o') ||
+    lower.includes('gpt-4.1') ||
+    lower.includes('gpt-5') ||
+    lower.includes('claude-3') ||
+    lower.includes('claude-4') ||
+    lower.includes('gemini') ||
+    lower.includes('deepseek-v4') ||
+    lower.includes('-vl') ||
+    lower.includes('vision') ||
+    lower.includes('glm-4v') ||
+    lower.includes('glm-5') ||
+    lower.includes('qwen2.5-vl') ||
+    lower.includes('qwen3-vl') ||
+    lower.includes('doubao-1-5-vision') ||
+    lower.includes('doubao-seed-1-6') ||
+    lower.includes('kimi-k2.5') ||
+    lower.includes('pixtral');
+  const supportsThinking =
+    lower.includes('reasoner') ||
+    lower.includes('deepseek-r1') ||
+    lower.includes('deepseek-v4') ||
+    lower.includes('qwq') ||
+    lower.includes('thinking') ||
+    /\bo1\b/.test(lower) ||
+    /\bo3\b/.test(lower) ||
+    /\bo4\b/.test(lower) ||
+    lower.startsWith('o1-') ||
+    lower.startsWith('o3-') ||
+    lower.startsWith('o4-');
   return {
     supportsStrictJsonSchema: false,
-    supportsMultiImage: !isSingleImageLegacy,
-    supportsThinking: lower.includes('reasoner') || lower.includes('o1') || lower.includes('o3'),
+    supportsVision,
+    supportsMultiImage: supportsVision && !isSingleImageLegacy,
+    supportsThinking,
     maxImageEdgePx: 2048,
   };
 }

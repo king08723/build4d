@@ -252,6 +252,8 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
   const transformControlsRef = useRef<TransformControls | null>(null);
   const gizmoProxyRef = useRef<THREE.Object3D | null>(null);
   const [gizmoMode, setGizmoMode] = useState<'translate' | 'rotate'>('translate');
+  const [isSpacePanning, setIsSpacePanning] = useState(false);
+  const isSpacePanningRef = useRef(false);
   const finalizedProposalRef = useRef(finalizedProposal);
   finalizedProposalRef.current = finalizedProposal;
   const buildRef = useRef<Bim3dBuildResult | null>(null);
@@ -378,6 +380,11 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
     controls.maxPolarAngle = Math.PI * 0.495;
     controls.minDistance = 0.8;
     controls.maxDistance = 55;
+    controls.mouseButtons = {
+      LEFT: THREE.MOUSE.ROTATE,
+      MIDDLE: THREE.MOUSE.PAN,
+      RIGHT: THREE.MOUSE.PAN,
+    };
     controlsRef.current = controls;
 
     // P2-3: Persist 3D camera pose across 2D / Split / Full 3D switches
@@ -538,6 +545,16 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
     let downX = 0;
     let downY = 0;
 
+    const setSpacePanMode = (active: boolean) => {
+      if (isSpacePanningRef.current === active) return;
+      isSpacePanningRef.current = active;
+      setIsSpacePanning(active);
+      controls.mouseButtons.LEFT = active ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE;
+      if (cameraModeRef.current === 'orbit') {
+        renderer.domElement.style.cursor = 'grab';
+      }
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       downX = e.clientX;
       downY = e.clientY;
@@ -547,6 +564,11 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
         walkStateRef.current.lastX = e.clientX;
         walkStateRef.current.lastY = e.clientY;
         walkStateRef.current.movedDistance = 0;
+      } else if (
+        cameraModeRef.current === 'orbit' &&
+        (isSpacePanningRef.current || e.button === 1 || e.button === 2)
+      ) {
+        renderer.domElement.style.cursor = 'grabbing';
       }
     };
 
@@ -567,6 +589,16 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
     const onPointerUp = (e: PointerEvent) => {
       if (cameraModeRef.current === 'walk') {
         walkStateRef.current.dragging = false;
+      }
+      if (isSpacePanningRef.current) {
+        renderer.domElement.style.cursor = 'grab';
+        return;
+      }
+      if (e.button !== 0) {
+        if (cameraModeRef.current === 'orbit') {
+          renderer.domElement.style.cursor = 'grab';
+        }
+        return;
       }
       if (e.target !== renderer.domElement) return;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
@@ -602,8 +634,23 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+
+      if (
+        e.code === 'Space' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        cameraModeRef.current === 'orbit'
+      ) {
+        e.preventDefault();
+        setSpacePanMode(true);
+        return;
+      }
 
       if (e.key === 'Escape') {
         if (cameraModeRef.current !== 'orbit') {
@@ -693,16 +740,24 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
 
     const onKeyUp = (e: KeyboardEvent) => {
       walkStateRef.current.keys.delete(e.key.toLowerCase());
+      if (e.code === 'Space') {
+        setSpacePanMode(false);
+      }
     };
 
     const onWindowBlur = () => {
       walkStateRef.current.keys.clear();
       walkStateRef.current.dragging = false;
+      setSpacePanMode(false);
     };
 
     let lastHoverTs = 0;
     const onCanvasHover = (e: PointerEvent) => {
       if (cameraModeRef.current === 'walk') return;
+      if (isSpacePanningRef.current) {
+        renderer.domElement.style.cursor = e.buttons & 1 ? 'grabbing' : 'grab';
+        return;
+      }
       const now = performance.now();
       if (now - lastHoverTs < 60) return;
       lastHoverTs = now;
@@ -797,6 +852,8 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onWindowBlur);
+      isSpacePanningRef.current = false;
+      setIsSpacePanning(false);
       saveCameraPose();
       controls.removeEventListener('end', saveCameraPose);
       tc.detach();
@@ -1354,12 +1411,12 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
           </div>
           <div className="space-y-1">
             <h2 className="text-sm font-semibold text-slate-900">
-              {!hasFloorplan ? '暂无 3D 白模数据' : '尚未确定定案方案'}
+              {!hasFloorplan ? '暂无 3D 白模数据' : '尚未生成空间方案'}
             </h2>
             <p className="text-xs text-slate-500">
               {!hasFloorplan
-                ? '请先在「1. 户型底图」导入或绘制户型结构，并在「2. AI 方案」中确定定案方案'
-                : '请先在「2. AI 方案」中点击「设为定案」，3D 白模将仅展示定案方案'}
+                ? '请先在「1. 户型底图」导入或绘制户型结构，并在「2. AI 方案」中生成方案'
+                : '请先在「2. AI 方案」中生成方案，3D 白模将同步展示当前方案'}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -1772,10 +1829,23 @@ export const Model3dWorkspace: React.FC<Model3dWorkspaceProps> = ({
           </button>
         </div>
 
-        {/* Walk mode hint pill */}
+        {/* Orbit / Walk mode hint pill */}
         {cameraMode === 'walk' && (
           <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-10 px-3 py-1 rounded-full bg-slate-900/80 text-white text-[11px] pointer-events-none">
             WASD / 方向键行走 · 鼠标拖拽环顾 · 左侧点击房间名可瞬移
+          </div>
+        )}
+        {cameraMode === 'orbit' && (!activePhase4d || isSpacePanning) && (
+          <div
+            className={`absolute bottom-14 left-1/2 -translate-x-1/2 z-10 px-2.5 py-1 rounded-full border text-[11px] backdrop-blur-sm pointer-events-none select-none transition-colors whitespace-nowrap ${
+              isSpacePanning
+                ? 'bg-blue-600/90 border-blue-500 text-white shadow-xs'
+                : 'bg-white/82 border-slate-300/60 text-slate-600'
+            }`}
+          >
+            {isSpacePanning
+              ? '平移模式：按住左键拖动平移模型'
+              : '左键旋转 · 空格+左键 / 右键 / 中键平移 · 滚轮缩放 · F 聚焦'}
           </div>
         )}
       </div>

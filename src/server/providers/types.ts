@@ -79,8 +79,12 @@ export interface VisionJsonRequest {
   images?: TaggedImageInput[];
   geminiSchema?: Schema;
   openaiJsonHint: string;
-  thinkingMode?: 'off' | 'low' | 'medium';
+  thinkingMode?: 'off' | 'low' | 'medium' | 'high';
   maxTokens?: number;
+  /** Hard upper bound (ms) for a single upstream LLM attempt */
+  timeoutMs?: number;
+  /** Max idle gap (ms) between consecutive SSE stream chunks before aborting */
+  streamIdleTimeoutMs?: number;
   progressLabel: string;
   onProgress?: (msg: string) => void;
 }

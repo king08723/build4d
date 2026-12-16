@@ -485,7 +485,7 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
 
   const handleDownloadActiveClayPng = useCallback(() => {
     if (!finalizedProposal || (!focusedSlot && !focusedCustomJob)) {
-      onNotify?.('请先选定定案方案');
+      onNotify?.('请先在「2. AI 方案」中生成方案');
       return;
     }
     const existingClay = focusedRender?.clayDataUrl || focusedCustomJob?.clayDataUrl;
@@ -508,8 +508,8 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
     if (!onRegisterExporters) return;
     if (!finalizedProposal) {
       onRegisterExporters({
-        downloadActivePng: () => onNotify?.('请先在「2. AI 方案」中选定定案方案并生成效果图'),
-        downloadClayPng: () => onNotify?.('请先在「2. AI 方案」中选定定案方案'),
+        downloadActivePng: () => onNotify?.('请先在「2. AI 方案」中生成方案并渲染效果图'),
+        downloadClayPng: () => onNotify?.('请先在「2. AI 方案」中生成方案'),
       });
       return () => onRegisterExporters(null);
     }
@@ -563,7 +563,7 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
       isAnchorRole: boolean
     ): Promise<GeneratedRenderItem> => {
       if (!finalizedProposal) {
-        throw new Error('未锁定定案方案');
+        throw new Error('请先在「2. AI 方案」中生成方案');
       }
 
       const styleObj =
@@ -679,7 +679,7 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
   const renderCustomCameraJob = useCallback(
     async (job: CustomRenderCameraJob): Promise<GeneratedRenderItem> => {
       if (!finalizedProposal) {
-        throw new Error('未锁定定案方案');
+        throw new Error('请先在「2. AI 方案」中生成方案');
       }
       const styleObj =
         RENDER_STYLE_PRESETS.find((s) => s.id === styleId) || RENDER_STYLE_PRESETS[0];
@@ -1047,7 +1047,7 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
               style={{ color: 'var(--render-muted)' }}
             >
               <Lock className="w-3 h-3" />
-              仅支持已定案方案
+              需先生成空间方案
             </span>
           </div>
 
@@ -1055,14 +1055,14 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
             className="font-editorial text-2xl sm:text-[28px] font-semibold tracking-tight leading-snug mb-3"
             style={{ color: 'var(--render-ink)' }}
           >
-            请先选定您的定案空间方案
+            请先生成您的 AI 空间方案
           </h1>
 
           <p
             className="text-sm leading-relaxed mb-7"
             style={{ color: 'var(--render-ink-soft)' }}
           >
-            为确保面向客户汇报的全屋装修效果图与最终施工拆改格局、吊顶照明及铺装严格一致，系统仅针对已标记「定案」的方案开放一键出图工作台。
+            效果图工作台将基于「2. AI 方案」中的当前方案拆改格局、吊顶照明及铺装一键生成全屋套图；切换不同历史方案时，各自的效果图也将独立保留。
           </p>
 
           <div
@@ -1073,13 +1073,13 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
               <div className="font-mono text-[10px] mb-1" style={{ color: 'var(--render-accent)' }}>
                 STEP 01
               </div>
-              比选 AI 空间方案
+              生成 AI 空间方案
             </div>
             <div>
               <div className="font-mono text-[10px] mb-1" style={{ color: 'var(--render-accent)' }}>
                 STEP 02
               </div>
-              标记唯一「定案」
+              微调当前平面布局
             </div>
             <div>
               <div className="font-mono text-[10px] mb-1" style={{ color: 'var(--render-accent)' }}>
@@ -1098,7 +1098,7 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
               color: 'var(--render-accent-ink)',
             }}
           >
-            前往 2. AI 方案选定定案
+            前往 2. AI 方案生成方案
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>
@@ -2460,7 +2460,7 @@ export const RenderWorkspace: React.FC<RenderWorkspaceProps> = ({
                     color: 'var(--render-muted)',
                   }}
                 >
-                  当前定案方案未检测到可渲染的居室空间，请返回底图或方案阶段检查房间区域。
+                  当前方案未检测到可渲染的居室空间，请返回底图或方案阶段检查房间区域。
                 </div>
               ) : (
                 <>

@@ -544,7 +544,7 @@ async function runGenerateProposalsTask(
     document,
     clientBrief,
     runtime,
-    proposalCount: 3,
+    proposalCount: 1,
     onProgress,
   });
 
@@ -938,19 +938,43 @@ export function createAiTasksRouter(appDb: AppDatabase): Router {
       return;
     }
 
-    const job = createAsyncJob(userId, 'generate-proposals', 'AI 正在深度推理三套 CoT 空间布局方案...');
+    const job = createAsyncJob(userId, 'generate-proposals', 'AI 正在深度推理 CoT 空间布局方案...');
+    const PROPOSAL_JOB_TIMEOUT_MS = 6 * 60 * 1000;
+    let settled = false;
+    const jobTimeout = setTimeout(() => {
+      if (settled || job.status !== 'running') return;
+      settled = true;
+      console.error(
+        `[aiTasks] generate-proposals job ${job.id} exceeded ${PROPOSAL_JOB_TIMEOUT_MS}ms (model=${runtime.model}, lastProgress=${job.progress})`
+      );
+      attachJobError(
+        job,
+        new HttpTaskError(
+          504,
+          `方案生成超时（模型「${runtime.model}」响应超过 6 分钟，最后阶段：${job.progress}），请重试或切换更快的推理模型`
+        )
+      );
+    }, PROPOSAL_JOB_TIMEOUT_MS);
+
     void runGenerateProposalsTask(body, runtime, (msg) => {
+      if (settled) return;
       job.progress = msg;
       job.updatedAt = Date.now();
       notifyJobListeners(job);
     })
       .then((result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(jobTimeout);
         job.status = 'completed';
         job.result = result;
         job.updatedAt = Date.now();
         notifyJobListeners(job);
       })
       .catch((err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(jobTimeout);
         attachJobError(job, err);
       });
 

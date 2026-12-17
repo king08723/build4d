@@ -10,8 +10,24 @@ import {
 } from '../../lib/ergonomicSolver';
 import { enrichProposalWithConstructionPlans } from '../../lib/constructionSync';
 import { defaultVisionAdapter } from '../providers/visionAdapter';
-import type { ResolvedSlotRuntime, TaggedImageInput } from '../providers/types';
+import type { ResolvedSlotRuntime, TaggedImageInput, VisionAdapter } from '../providers/types';
 import { renderPlanningGridPng } from './planGridRenderer';
+import { runSpatialPlanningV2, type PlannerV2StageCallback } from './spatialPlannerV2';
+
+export type PlannerEngineVersion = 'v1' | 'v2';
+
+/**
+ * Resolves the spatial planner engine version (`v1` or `v2`).
+ * Explicit request parameter takes precedence over `SPATIAL_PLANNER_ENGINE` env var.
+ * Defaults to `'v1'` until PR #4 final cutover.
+ */
+export function resolvePlannerEngineVersion(
+  explicitEngine?: string | null,
+  envEngine: string | undefined = process.env.SPATIAL_PLANNER_ENGINE
+): PlannerEngineVersion {
+  const raw = (explicitEngine ?? envEngine ?? 'v1').trim().toLowerCase();
+  return raw === 'v2' ? 'v2' : 'v1';
+}
 
 const PROPOSAL_ITEM_GEMINI_SCHEMA: Schema = {
   type: Type.OBJECT,
@@ -619,9 +635,35 @@ export async function runCotSpatialPlanning(params: {
   clientBrief?: string;
   runtime: ResolvedSlotRuntime;
   proposalCount?: 1 | 3;
+  plannerEngine?: PlannerEngineVersion;
+  visionAdapter?: VisionAdapter;
   onProgress?: (msg: string) => void;
+  onStageChange?: PlannerV2StageCallback;
 }): Promise<DesignProposal[]> {
-  const { document, clientBrief, runtime, proposalCount = 1, onProgress } = params;
+  const {
+    document,
+    clientBrief,
+    runtime,
+    proposalCount = 1,
+    plannerEngine,
+    visionAdapter,
+    onProgress,
+    onStageChange,
+  } = params;
+
+  if (resolvePlannerEngineVersion(plannerEngine) === 'v2') {
+    const v2Result = await runSpatialPlanningV2({
+      document,
+      clientBrief,
+      runtime,
+      visionAdapter,
+      onProgress,
+      onStageChange,
+    });
+    return v2Result.proposals;
+  }
+
+  onStageChange?.('cot_planning', 'running', '正在执行 CoT 空间规划与人体工学推理...');
   const ctx = buildBaseContextSummary(document);
   const uniqueSingleId = `prop_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const directions =
@@ -671,10 +713,13 @@ export async function runCotSpatialPlanning(params: {
   }
 
   if (finalProposals.length === 0) {
+    onStageChange?.('cot_planning', 'failed', '模型未返回有效的设计方案数据');
     throw firstError instanceof Error
       ? firstError
       : new Error('模型未返回有效的设计方案数据');
   }
 
+  onStageChange?.('cot_planning', 'completed', `已生成 ${finalProposals.length} 套空间布局方案`);
+  onStageChange?.('construction_sync', 'completed', '已完成施工图深化与合规校核');
   return finalProposals;
 }

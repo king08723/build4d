@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { Router } from 'express';
 import {
   type BimDocument,
+  type DesignProposal,
 } from '../../shared/bimSchema';
 import type {
   JobStageSnapshot,
@@ -27,8 +28,11 @@ import {
   translateTo5ColorSemanticMap,
 } from '../services/semanticFloorplanTranslator';
 import {
+  type PlannerEngineVersion,
+  resolvePlannerEngineVersion,
   runCotSpatialPlanning,
 } from '../services/spatialPlanner';
+import { runRegenerateRoomV2 } from '../services/spatialPlannerV2';
 import {
   type AuthedRequest,
   HttpTaskError,
@@ -44,6 +48,7 @@ interface AsyncJob {
   kind:
     | 'parse-floorplan'
     | 'generate-proposals'
+    | 'regenerate-room'
     | 'generate-render';
   status: AsyncJobStatus;
   progress: string;
@@ -230,6 +235,16 @@ interface ParseFloorplanPayload {
 
 interface GenerateProposalsPayload {
   document?: BimDocument;
+  clientBrief?: string;
+  plannerEngine?: PlannerEngineVersion;
+}
+
+interface RegenerateRoomPayload {
+  document?: BimDocument;
+  proposalId?: string;
+  proposal?: DesignProposal;
+  targetRoomIds?: string[];
+  roomId?: string;
   clientBrief?: string;
 }
 
@@ -528,27 +543,114 @@ export async function runParseFloorplanTask(
   };
 }
 
-// ---- Multi-Proposal BIM Planning (CoT Spatial Planner) ----
+// ---- Multi-Proposal BIM Planning (CoT / Neuro-Symbolic V2 Spatial Planner) ----
+
+function buildProposalJobStages(engine: PlannerEngineVersion): JobStageSnapshot[] {
+  if (engine === 'v2') {
+    return [
+      { id: 'topology_compile', label: '1. 拓扑编译与房间几何分析', status: 'pending' },
+      { id: 'macro_renovation', label: '2. 宏观结构拆改与分区规划', status: 'pending' },
+      { id: 'room_semantic', label: '3. 并发单房间语义布局规划', status: 'pending' },
+      { id: 'layout_solve', label: '4. 空间落位与人体工学求解', status: 'pending' },
+      { id: 'construction_sync', label: '5. 水电/吊顶/铺贴施工图深化', status: 'pending' },
+    ];
+  }
+  return [
+    { id: 'cot_planning', label: '1. CoT 空间规划与人体工学推理', status: 'pending' },
+    { id: 'construction_sync', label: '2. 施工图深化与合规校核', status: 'pending' },
+  ];
+}
+
+function buildRegenerateRoomJobStages(): JobStageSnapshot[] {
+  return [
+    { id: 'topology_compile', label: '1. 编译目标房间拆改后拓扑', status: 'pending' },
+    { id: 'room_semantic', label: '2. 单房间隔离语义布局规划', status: 'pending' },
+    { id: 'layout_solve', label: '3. 目标房间家具求解（其余房间锁定）', status: 'pending' },
+    { id: 'construction_sync', label: '4. 施工深化图同步刷新', status: 'pending' },
+  ];
+}
 
 async function runGenerateProposalsTask(
   body: GenerateProposalsPayload,
   runtime: ResolvedSlotRuntime,
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  job?: AsyncJob
 ) {
-  const { document, clientBrief } = body;
+  const { document, clientBrief, plannerEngine } = body;
   if (!document || !document.base_structure) {
     throw new HttpTaskError(400, '缺少已锁定的原始结构基准数据（base_structure）');
   }
 
+  const resolvedEngine = resolvePlannerEngineVersion(plannerEngine);
   const solvedProposals = await runCotSpatialPlanning({
     document,
     clientBrief,
     runtime,
     proposalCount: 1,
+    plannerEngine: resolvedEngine,
     onProgress,
+    onStageChange: job
+      ? (stageId, status, detail) => {
+          updateJobStage(job, stageId, { status, detail });
+        }
+      : undefined,
   });
 
   return { proposals: solvedProposals };
+}
+
+async function runRegenerateRoomTask(
+  body: RegenerateRoomPayload,
+  runtime: ResolvedSlotRuntime,
+  onProgress?: (msg: string) => void,
+  job?: AsyncJob
+) {
+  const { document, proposalId, proposal: explicitProposal, targetRoomIds, roomId, clientBrief } =
+    body;
+  if (!document || !document.base_structure) {
+    throw new HttpTaskError(400, '缺少已锁定的原始结构基准数据（base_structure）');
+  }
+
+  const targetProposal =
+    explicitProposal ||
+    (proposalId
+      ? document.design_proposals.find((p) => p.proposal_id === proposalId)
+      : document.design_proposals[0]);
+  if (!targetProposal) {
+    throw new HttpTaskError(400, '缺少待局部重生成的目标设计方案（proposal / proposalId）');
+  }
+
+  const normalizedRoomIds = Array.from(
+    new Set(
+      [...(Array.isArray(targetRoomIds) ? targetRoomIds : []), ...(roomId ? [roomId] : [])]
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => id.trim())
+        .filter(Boolean)
+    )
+  );
+  if (normalizedRoomIds.length === 0) {
+    throw new HttpTaskError(400, '缺少需要重生成的目标房间 ID（targetRoomIds / roomId）');
+  }
+
+  const result = await runRegenerateRoomV2({
+    document,
+    proposal: targetProposal,
+    targetRoomIds: normalizedRoomIds,
+    clientBrief,
+    runtime,
+    onProgress,
+    onStageChange: job
+      ? (stageId, status, detail) => {
+          updateJobStage(job, stageId, { status, detail });
+        }
+      : undefined,
+  });
+
+  return {
+    proposal: result.proposal,
+    regeneratedRoomIds: result.regeneratedRoomIds,
+    warnings: result.warnings,
+  };
 }
 
 // ---- Image Render Helpers (3D Interior + Inpaint) ----
@@ -938,7 +1040,16 @@ export function createAiTasksRouter(appDb: AppDatabase): Router {
       return;
     }
 
-    const job = createAsyncJob(userId, 'generate-proposals', 'AI 正在深度推理 CoT 空间布局方案...');
+    const resolvedEngine = resolvePlannerEngineVersion(body?.plannerEngine);
+    const stages = buildProposalJobStages(resolvedEngine);
+    const job = createAsyncJob(
+      userId,
+      'generate-proposals',
+      resolvedEngine === 'v2'
+        ? '正在启动神经符号 V2 空间规划管线...'
+        : 'AI 正在深度推理 CoT 空间布局方案...',
+      stages
+    );
     const PROPOSAL_JOB_TIMEOUT_MS = 6 * 60 * 1000;
     let settled = false;
     const jobTimeout = setTimeout(() => {
@@ -956,12 +1067,17 @@ export function createAiTasksRouter(appDb: AppDatabase): Router {
       );
     }, PROPOSAL_JOB_TIMEOUT_MS);
 
-    void runGenerateProposalsTask(body, runtime, (msg) => {
-      if (settled) return;
-      job.progress = msg;
-      job.updatedAt = Date.now();
-      notifyJobListeners(job);
-    })
+    void runGenerateProposalsTask(
+      body,
+      runtime,
+      (msg) => {
+        if (settled) return;
+        job.progress = msg;
+        job.updatedAt = Date.now();
+        notifyJobListeners(job);
+      },
+      job
+    )
       .then((result) => {
         if (settled) return;
         settled = true;
@@ -978,7 +1094,67 @@ export function createAiTasksRouter(appDb: AppDatabase): Router {
         attachJobError(job, err);
       });
 
-    res.status(202).json({ jobId: job.id, status: job.status, progress: job.progress });
+    res.status(202).json({
+      jobId: job.id,
+      status: job.status,
+      progress: job.progress,
+      stages: job.stages,
+    });
+  });
+
+  // Single-room isolated regeneration job (V2 closed-boundary Stage 2)
+  router.post('/api/jobs/regenerate-room', requireAuth, (req: AuthedRequest, res) => {
+    const userId = req.authUser!.id;
+    const body = req.body as RegenerateRoomPayload;
+    if (!body?.document?.base_structure) {
+      res.status(400).json({ error: '缺少已锁定的原始结构基准数据（base_structure）' });
+      return;
+    }
+
+    let runtime: ResolvedSlotRuntime;
+    try {
+      enforceUserConcurrencyLimit(userId);
+      runtime = resolveSlotRuntimeConfig(appDb, userId, 'planning');
+    } catch (err) {
+      sendErrorResponse(res, err);
+      return;
+    }
+
+    const stages = buildRegenerateRoomJobStages();
+    const job = createAsyncJob(
+      userId,
+      'regenerate-room',
+      '正在启动单房间隔离局部重生成...',
+      stages
+    );
+
+    void runRegenerateRoomTask(
+      body,
+      runtime,
+      (msg) => {
+        job.progress = msg;
+        job.updatedAt = Date.now();
+        notifyJobListeners(job);
+      },
+      job
+    )
+      .then((result) => {
+        job.status = 'completed';
+        job.result = result;
+        job.progress = '单房间局部重生成完成';
+        job.updatedAt = Date.now();
+        notifyJobListeners(job);
+      })
+      .catch((err) => {
+        attachJobError(job, err);
+      });
+
+    res.status(202).json({
+      jobId: job.id,
+      status: job.status,
+      progress: job.progress,
+      stages: job.stages,
+    });
   });
 
   router.post('/api/jobs/generate-render', requireAuth, (req: AuthedRequest, res) => {
@@ -1095,6 +1271,16 @@ export function createAiTasksRouter(appDb: AppDatabase): Router {
     try {
       const runtime = resolveSlotRuntimeConfig(appDb, req.authUser!.id, 'planning');
       const result = await runGenerateProposalsTask(req.body as GenerateProposalsPayload, runtime);
+      res.json(result);
+    } catch (err) {
+      sendErrorResponse(res, err);
+    }
+  });
+
+  router.post('/api/regenerate-room', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const runtime = resolveSlotRuntimeConfig(appDb, req.authUser!.id, 'planning');
+      const result = await runRegenerateRoomTask(req.body as RegenerateRoomPayload, runtime);
       res.json(result);
     } catch (err) {
       sendErrorResponse(res, err);

@@ -14,7 +14,7 @@
 | **PR #1A** | Stage 0 拓扑编译器 + 斜墙房间重构 + 分档 CAD 图块与 3D/规则兼容 | `[x] done` | `topologyCompiler.ts`、`cadBlocks.ts`、`bim3dCatalog.ts`、`ergonomicRules.ts`、`boqCalculator.ts`、`renderCameraSolver.ts`、`roomTopology.ts` + 单测 | 6/6 全绿 | 本次提交 |
 | **PR #1B** | 中国住宅领域资产表（三点净距 + 30 功能簇 + 45 房间原型） | `[x] done` | `ergonomicBenchmarksZh.ts`、`clusterTemplates.ts`、`archetypeRegistry.ts` + 全量引用完整性单测 | 4/4 全绿 | 本次提交 |
 | **校准点 #1** | *离线人工校准检查点 #1（非运行时）* | `[ ] pending` | *人工审阅微调 `ergonomicBenchmarksZh.ts` 净距静态常量；准备 `benchmarks/planner-eval/` 黄金户型 JSON* | - | - |
-| **PR #2** | Stage 1 宏观拆改 IR + Stage 2 并发单房语义图 IR + V1/V2 路由与单房重生成 API | `[ ] pending` | `spatialIrSchema.ts`、`macroRenovationPlanner.ts`、`roomSemanticPlanner.ts`、`spatialPlannerV2.ts`、`spatialPlanner.ts`、`aiTasks.ts` + Mock 单测 | 待执行 | - |
+| **PR #2** | Stage 1 宏观拆改 IR + Stage 2 并发单房语义图 IR + V1/V2 路由与单房重生成 API | `[x] done` | `spatialIrSchema.ts`、`macroRenovationPlanner.ts`、`roomSemanticPlanner.ts`、`spatialPlannerV2.ts`、`spatialPlanner.ts`、`aiTasks.ts` + Mock 单测 | 4/4 全绿 | 本次提交 |
 | **PR #3A** | Stage 3 自治主动求解器 `ergonomicSolverV2`（A* + 三层能量 + 四轨 SA） | `[ ] pending` | `occupancyGridAStar.ts`、`energyModel.ts`、`ergonomicSolverV2.ts` + 300ms 性能与零删减数学不变量单测 | 待执行 | - |
 | **PR #3B** | Stage 4 语义深化联动（A-05~07）+ 三级自治审计报告 + UI 融合 + CLI 压测器 | `[ ] pending` | `autonomousAudit.ts`、`bimSchema.ts`、`bimNormalizer.ts`、`constructionSync.ts`、`mepAutoGenerator.ts`、`ceilingSolver.ts`、`TriColorAuditPanel.tsx`、`LeftSidebar.tsx`、`scripts/planner-benchmark.ts` | 待执行 | - |
 | **校准点 #2** | *离线人工校准检查点 #2（非运行时）* | `[ ] pending` | *基于 `planner-benchmark.ts` 真实户型跑分表，人工确认/微调四轨实用分权重静态常量* | - | - |
@@ -117,9 +117,18 @@
   npx tsx src/lib/__tests__/spatialIrCompiler.test.ts
   ```
 - **交接记录（完成后由 Agent 填写）**：
-  - 状态：`[ ] pending`
-  - 实际新增/导出符号与路由端点：*(待填写)*
-  - 留给 PR #3A 的注意事项：*(待填写)*
+  - 状态：`[x] done`
+  - 实际新增/导出符号与路由端点：
+    - `src/shared/spatialIrSchema.ts`：严格按 RFC 3.3/3.4 冻结契约导出 `ParametricWallPointAnchor`、`MacroDemolishAction`、`MacroNewPartition`、`MacroOpeningModification`、`MacroRoomFunctionOverride`、`MacroRenovationIR`、`RelativeRelationKind`、`AlongWallPreference`、`SemanticWallAnchor`、`SemanticFacingTarget`、`SemanticRelativeConstraint`、`SemanticFurnitureNode`、`CirculationIntent`、`RoomSemanticLayoutIR`；导出纯函数 `validateAndRepairMacroIr`、`validateAndRepairRoomSemanticIr`、`synthesizeFallbackNodesFromArchetype`。
+    - `src/server/services/macroRenovationPlanner.ts`：导出双协议 `MACRO_RENOVATION_GEMINI_SCHEMA`、`MACRO_RENOVATION_OPENAI_JSON_HINT`、`MACRO_RENOVATION_SYSTEM_PROMPT`、`buildMacroRenovationPrompt`、`compileMacroIrToStructure`（10mm 参数化锚点编译器 + 承重墙/外窗/不可动管井红线硬拦截）及 `runMacroRenovationStage`。
+    - `src/server/services/roomSemanticPlanner.ts`：导出 `createConcurrencyLimiter`（默认 `pLimit(3)`）、`ROOM_SEMANTIC_GEMINI_SCHEMA`、`ROOM_SEMANTIC_OPENAI_JSON_HINT`、`ROOM_SEMANTIC_SYSTEM_PROMPT`、`buildRoomSemanticPrompt`、`shouldUseZeroLlmFastPath`（`< 2.0m2` 走廊/储物/玄关/阳台零 LLM 快路径）、`buildDeterministicRoomSemanticIr` 及支持 `targetRoomIds` 局部隔离重生成的 `runRoomSemanticPlanningStage`。
+    - `src/server/services/spatialPlannerV2.ts`：导出 `materializeRoomSemanticIrToBlocks`（PR #2 临时初值落位，待 PR #3A 替换）、`runSpatialPlanningV2`（严格输出 `proposalCount: 1`）与 `runRegenerateRoomV2`（严格保证非目标房间家具零改动）。
+    - `src/server/services/spatialPlanner.ts`：完整保留全部 V1 导出不变，新增 `PlannerEngineVersion` 与 `resolvePlannerEngineVersion`（默认保持 `v1`，支持 `SPATIAL_PLANNER_ENGINE=v2` 或请求参数 `plannerEngine: 'v2'` 切换）。
+    - `src/server/routes/aiTasks.ts`：为 `POST /api/jobs/generate-proposals` 挂载分阶段 `JobStageSnapshot[]`（V2 5 阶段 / V1 2 阶段）；新增异步端点 `POST /api/jobs/regenerate-room`（4 阶段快照）与同步便捷端点 `POST /api/regenerate-room`。
+  - 单测实测：`npm run lint`（`tsc --noEmit`）0 报错、`npm run test:pipeline` 9/9、`spatialPlanner.test.ts` 8/8、`spatialIrCompiler.test.ts` 6/6 全绿（覆盖承重墙/外窗/管井红线拦截、10mm 锚点编译、`<2.0m2` 零 LLM 快路径、`pLimit(3)` 并发上限验证、V2 端到端 Mock 与单房局部重生成零波及验证）。
+  - 留给 PR #3A 的注意事项：
+    - `spatialPlannerV2.ts` 中 Stage 3 目前通过 `materializeRoomSemanticIrToBlocks` + 既有 `enforceAndSolveProposal` 作为临时落位占位（在 `runSpatialPlanningV2` 与 `runRegenerateRoomV2` 两处）；PR #3A 实现 `solveWholeProposalV2` 后可直接在这两处替换，输入已有完整的 `postTopology`（含 `wall_segments` / `portals` / `mep_nodes_in_or_near`）与 `stage2Result.roomIrs`。
+    - `runRegenerateRoomV2` 的单房隔离契约依赖「仅重解目标房间、非目标房间家具块原样透传」，PR #3A 替换求解器时请继续保持该不变量。
 
 ---
 

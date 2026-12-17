@@ -1,0 +1,620 @@
+/**
+ * Build4D Spatial Planning V2 — End-to-End Neuro-Symbolic Orchestrator
+ *
+ * Chains:
+ *   Stage 0: `compileFloorplanTopology` (wall inner surfaces, solid spans, portals, MEP Manhattan dist)
+ *   Stage 1: `runMacroRenovationStage` (zero-mm-coordinate macro IR + 10mm redline compiler)
+ *   Stage 1.5: Post-renovation `compileFloorplanTopology` (half-edge oblique-capable `post_rooms`)
+ *   Stage 2: `runRoomSemanticPlanningStage` (closed-boundary per-room IR with pLimit(3) & <2m2 fast path)
+ *   Stage 3: Temporary cluster-to-world initial placement + `enforceAndSolveProposal`
+ *            (PR #3A will replace this temporary placement with `solveWholeProposalV2`)
+ *   Stage 4: `enrichProposalWithConstructionPlans` (A-05~A-08 sync)
+ *
+ * Also implements `runRegenerateRoomV2` for strict single-room isolated regeneration
+ * without modifying any non-target room's existing furniture layout.
+ */
+
+import type {
+  BimDocument,
+  DesignProposal,
+  FurnitureBlock,
+  Point2D,
+} from '../../shared/bimSchema';
+import { CAD_BLOCK_LIBRARY } from '../../shared/cadBlocks';
+import type {
+  AlongWallPreference,
+  MacroRenovationIR,
+  RoomSemanticLayoutIR,
+  SemanticFurnitureNode,
+} from '../../shared/spatialIrSchema';
+import {
+  type CompiledFloorplanTopology,
+  type CompiledRoomTopology,
+  type SemanticWallSegment,
+  compileFloorplanTopology,
+} from '../../lib/topologyCompiler';
+import {
+  CLUSTER_TEMPLATES,
+  expandClusterToWorldPlacements,
+} from '../../lib/domain/clusterTemplates';
+import { enforceAndSolveProposal } from '../../lib/ergonomicSolver';
+import { enrichProposalWithConstructionPlans } from '../../lib/constructionSync';
+import type { ResolvedSlotRuntime, VisionAdapter } from '../providers/types';
+import { defaultVisionAdapter } from '../providers/visionAdapter';
+import { runMacroRenovationStage } from './macroRenovationPlanner';
+import { runRoomSemanticPlanningStage } from './roomSemanticPlanner';
+
+export type PlannerV2StageStatus = 'running' | 'completed' | 'skipped' | 'failed';
+
+export type PlannerV2StageCallback = (
+  stageId: string,
+  status: PlannerV2StageStatus,
+  detail?: string
+) => void;
+
+// ============================================================================
+// Temporary Stage 3 Initializer (PR #2 -> replaced by solveWholeProposalV2 in PR #3A)
+// ============================================================================
+
+function snap10(v: number): number {
+  return Math.round(v / 10) * 10;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function pickAnchorSpanAlongWall(
+  seg: SemanticWallSegment,
+  blockWidthMm: number,
+  pref: AlongWallPreference
+): number {
+  const spans =
+    seg.usable_solid_spans_mm.length > 0
+      ? seg.usable_solid_spans_mm
+      : [{ s0: 0, s1: seg.clear_length_mm, length_mm: seg.clear_length_mm }];
+
+  // Pick longest usable span that can fit (or longest overall)
+  const sorted = [...spans].sort((a, b) => b.length_mm - a.length_mm);
+  const chosen = sorted[0];
+  const halfW = Math.min(blockWidthMm / 2, chosen.length_mm / 2);
+  const minS = chosen.s0 + halfW;
+  const maxS = Math.max(minS, chosen.s1 - halfW);
+
+  if (pref === 'near_start') return minS;
+  if (pref === 'near_end') return maxS;
+  if (pref === 'near_window') {
+    const win = seg.openings.find(
+      (o) => o.kind === 'window' || o.kind === 'bay_window' || o.kind === 'french_window'
+    );
+    if (win) {
+      const winMid = (win.s_start_mm + win.s_end_mm) / 2;
+      return clamp(winMid, minS, maxS);
+    }
+  }
+  if (pref === 'away_from_door') {
+    const door = seg.openings.find(
+      (o) => o.kind === 'door' || o.kind === 'entry_door' || o.kind === 'sliding_door'
+    );
+    if (door) {
+      const doorMid = (door.s_start_mm + door.s_end_mm) / 2;
+      return Math.abs(minS - doorMid) >= Math.abs(maxS - doorMid) ? minS : maxS;
+    }
+  }
+  return (minS + maxS) / 2;
+}
+
+function computeWallAnchoredCenter(
+  seg: SemanticWallSegment,
+  blockWidthMm: number,
+  blockDepthMm: number,
+  pref: AlongWallPreference,
+  wallGapMm = 20
+): Point2D {
+  const dx = seg.inner_end[0] - seg.inner_start[0];
+  const dy = seg.inner_end[1] - seg.inner_start[1];
+  const len = Math.max(1, Math.hypot(dx, dy));
+  const ux = dx / len;
+  const uy = dy / len;
+
+  const s = pickAnchorSpanAlongWall(seg, blockWidthMm, pref);
+  const baseX = seg.inner_start[0] + ux * s;
+  const baseY = seg.inner_start[1] + uy * s;
+
+  const inwardDist = blockDepthMm / 2 + wallGapMm;
+  return [
+    snap10(baseX + seg.inward_normal[0] * inwardDist),
+    snap10(baseY + seg.inward_normal[1] * inwardDist),
+  ];
+}
+
+function clampPointToClearBox(
+  pt: Point2D,
+  widthMm: number,
+  depthMm: number,
+  rotationDeg: number,
+  box: { minX: number; minY: number; maxX: number; maxY: number }
+): Point2D {
+  const rad = ((rotationDeg % 360) * Math.PI) / 180;
+  const cos = Math.abs(Math.cos(rad));
+  const sin = Math.abs(Math.sin(rad));
+  const halfX = (widthMm * cos + depthMm * sin) / 2;
+  const halfY = (widthMm * sin + depthMm * cos) / 2;
+
+  const minX = box.minX + halfX;
+  const maxX = box.maxX - halfX;
+  const minY = box.minY + halfY;
+  const maxY = box.maxY - halfY;
+
+  const cx = minX <= maxX ? clamp(pt[0], minX, maxX) : (box.minX + box.maxX) / 2;
+  const cy = minY <= maxY ? clamp(pt[1], minY, maxY) : (box.minY + box.maxY) / 2;
+  return [snap10(cx), snap10(cy)];
+}
+
+/**
+ * Temporary PR #2 initial placement converter: materializes a RoomSemanticLayoutIR
+ * into world-space FurnitureBlock[] using `expandClusterToWorldPlacements` and
+ * wall inner surface frames. Replaced by `solveWholeProposalV2` in PR #3A.
+ */
+export function materializeRoomSemanticIrToBlocks(
+  room: CompiledRoomTopology,
+  ir: RoomSemanticLayoutIR
+): FurnitureBlock[] {
+  const segById = new Map(room.wall_segments.map((s) => [s.segment_id, s]));
+  const blocks: FurnitureBlock[] = [];
+  const placedClusterIds = new Set<string>();
+  const placedNodeCoords = new Map<string, { center: Point2D; rot: number; w: number; d: number }>();
+
+  const pickSegmentForNode = (node: SemanticFurnitureNode): SemanticWallSegment | null => {
+    const pref = node.wall_anchor.preferred_segment_id;
+    if (pref && segById.has(pref)) return segById.get(pref)!;
+    for (const fb of node.wall_anchor.fallback_segment_ids) {
+      if (segById.has(fb)) return segById.get(fb)!;
+    }
+    return room.wall_segments[0] ?? null;
+  };
+
+  for (const node of ir.nodes) {
+    const def = CAD_BLOCK_LIBRARY[node.block_name];
+    if (!def) continue;
+
+    // If this node belongs to a registered cluster template and is the first node of that cluster,
+    // expand the whole cluster rigidly around the anchor wall.
+    if (node.cluster_id && CLUSTER_TEMPLATES[node.cluster_id]) {
+      if (placedClusterIds.has(node.cluster_id)) {
+        continue;
+      }
+      const tpl = CLUSTER_TEMPLATES[node.cluster_id];
+      const anchorMember = tpl.members.find((m) => m.is_anchor) || tpl.members[0];
+      const anchorDef = CAD_BLOCK_LIBRARY[anchorMember.tiers[node.size_tier]] || def;
+      const seg = pickSegmentForNode(node);
+
+      let anchorCenter: Point2D;
+      let anchorRot: number;
+
+      if (seg && tpl.anchor_mode === 'flush_wall') {
+        anchorRot = seg.back_rotation_deg;
+        anchorCenter = computeWallAnchoredCenter(
+          seg,
+          anchorDef.defaultWidth,
+          anchorDef.defaultDepth,
+          node.wall_anchor.along_wall_preference
+        );
+      } else {
+        anchorRot = seg ? seg.back_rotation_deg : 0;
+        anchorCenter = [
+          snap10((room.primary_clear_box.minX + room.primary_clear_box.maxX) / 2),
+          snap10((room.primary_clear_box.minY + room.primary_clear_box.maxY) / 2),
+        ];
+      }
+
+      anchorCenter = clampPointToClearBox(
+        anchorCenter,
+        anchorDef.defaultWidth,
+        anchorDef.defaultDepth,
+        anchorRot,
+        room.primary_clear_box
+      );
+
+      const expanded = expandClusterToWorldPlacements(
+        tpl,
+        node.size_tier,
+        anchorCenter,
+        anchorRot,
+        { snap10mm: true }
+      );
+      placedClusterIds.add(node.cluster_id);
+
+      for (const item of expanded) {
+        const clampedCenter = clampPointToClearBox(
+          item.insert_point,
+          item.width,
+          item.depth,
+          item.rotation_deg,
+          room.primary_clear_box
+        );
+        blocks.push({
+          block_name: item.block_name,
+          room_id: room.room_id,
+          insert_point: clampedCenter,
+          rotation_deg: item.rotation_deg,
+          width: item.width,
+          depth: item.depth,
+        });
+      }
+      placedNodeCoords.set(node.node_id, {
+        center: anchorCenter,
+        rot: anchorRot,
+        w: anchorDef.defaultWidth,
+        d: anchorDef.defaultDepth,
+      });
+      continue;
+    }
+
+    // Standalone semantic node (not belonging to a cluster template)
+    const seg = pickSegmentForNode(node);
+    let rot = seg ? seg.back_rotation_deg : 0;
+    let center: Point2D;
+
+    const frontConstraint = node.relative_constraints.find(
+      (c) => c.relation === 'in_front_of' && placedNodeCoords.has(c.target_id)
+    );
+    if (frontConstraint) {
+      const target = placedNodeCoords.get(frontConstraint.target_id)!;
+      const rad = ((target.rot % 360) * Math.PI) / 180;
+      const fx = -Math.sin(rad);
+      const fy = Math.cos(rad);
+      const gap = frontConstraint.preferred_gap_mm ?? 420;
+      const dist = target.d / 2 + gap + def.defaultDepth / 2;
+      rot = target.rot;
+      center = [snap10(target.center[0] + fx * dist), snap10(target.center[1] + fy * dist)];
+    } else if (seg && node.wall_anchor.mode === 'flush_wall') {
+      center = computeWallAnchoredCenter(
+        seg,
+        def.defaultWidth,
+        def.defaultDepth,
+        node.wall_anchor.along_wall_preference
+      );
+    } else {
+      center = [
+        snap10((room.primary_clear_box.minX + room.primary_clear_box.maxX) / 2),
+        snap10((room.primary_clear_box.minY + room.primary_clear_box.maxY) / 2),
+      ];
+    }
+
+    center = clampPointToClearBox(
+      center,
+      def.defaultWidth,
+      def.defaultDepth,
+      rot,
+      room.primary_clear_box
+    );
+
+    blocks.push({
+      block_name: def.block_name,
+      room_id: room.room_id,
+      insert_point: center,
+      rotation_deg: rot,
+      width: def.defaultWidth,
+      depth: def.defaultDepth,
+    });
+    placedNodeCoords.set(node.node_id, {
+      center,
+      rot,
+      w: def.defaultWidth,
+      d: def.defaultDepth,
+    });
+  }
+
+  return blocks;
+}
+
+// ============================================================================
+// Whole-Proposal V2 Orchestrator (proposalCount = 1)
+// ============================================================================
+
+export interface SpatialPlanningV2Result {
+  proposals: DesignProposal[];
+  macroIr: MacroRenovationIR;
+  roomIrs: Record<string, RoomSemanticLayoutIR>;
+  postTopology: CompiledFloorplanTopology;
+  warnings: string[];
+  llmCallCount: number;
+  fastPathRoomIds: string[];
+}
+
+export async function runSpatialPlanningV2(params: {
+  document: BimDocument;
+  clientBrief?: string;
+  runtime: ResolvedSlotRuntime;
+  visionAdapter?: VisionAdapter;
+  onProgress?: (msg: string) => void;
+  onStageChange?: PlannerV2StageCallback;
+}): Promise<SpatialPlanningV2Result> {
+  const {
+    document,
+    clientBrief,
+    runtime,
+    visionAdapter = defaultVisionAdapter,
+    onProgress,
+    onStageChange,
+  } = params;
+
+  const warnings: string[] = [];
+
+  // Stage 0: Compile Base Topology
+  onStageChange?.('topology_compile', 'running', '正在编译原始户型墙段拓扑与管井距离...');
+  onProgress?.('Stage 0：正在编译原始户型墙段拓扑与管井距离...');
+  const baseTopology = compileFloorplanTopology(document.base_structure, null, document.meta);
+  onStageChange?.(
+    'topology_compile',
+    'completed',
+    `已编译 ${baseTopology.rooms.length} 个房间、${baseTopology.portals.length} 个门洞连通边`
+  );
+
+  // Stage 1: Macro Renovation & Zoning IR
+  onStageChange?.('macro_renovation', 'running', '正在推理宏观结构拆改与功能分区...');
+  const macroResult = await runMacroRenovationStage({
+    document,
+    topology: baseTopology,
+    clientBrief,
+    runtime,
+    visionAdapter,
+    onProgress,
+  });
+  warnings.push(...macroResult.compiled.warnings);
+
+  const proposalId = `prop_v2_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const structuralDraft: DesignProposal = {
+    proposal_id: proposalId,
+    proposal_name: '神经符号综合最优方案（V2）',
+    design_rationale: macroResult.ir.strategy_summary_zh,
+    demolished_walls: macroResult.compiled.demolished_walls,
+    new_walls: macroResult.compiled.new_walls,
+    new_openings: macroResult.compiled.new_openings,
+    furniture_blocks: [],
+  };
+
+  // Re-compile post-renovation topology using oblique-capable half-edge room reconstruction
+  const postTopology = compileFloorplanTopology(
+    document.base_structure,
+    structuralDraft,
+    document.meta
+  );
+
+  // Apply Stage 1 room_function_overrides to matching post_rooms
+  for (const room of postTopology.rooms) {
+    const primaryBaseId = room.base_room_ids[0];
+    const override = primaryBaseId
+      ? macroResult.compiled.room_function_overrides[primaryBaseId]
+      : undefined;
+    if (override) {
+      room.function_kind = override.function_kind;
+      room.label = override.label;
+    }
+  }
+
+  onStageChange?.(
+    'macro_renovation',
+    'completed',
+    `拆墙 ${macroResult.compiled.demolished_walls.length} 处、新建隔墙 ${macroResult.compiled.new_walls.length} 处、重构 ${postTopology.rooms.length} 个房间`
+  );
+
+  // Stage 2: Concurrent Per-Room Semantic Scene Graph IR
+  onStageChange?.(
+    'room_semantic',
+    'running',
+    `正在并发规划 ${postTopology.rooms.length} 个房间的语义家具布局（并发上限 3）...`
+  );
+  const stage2Result = await runRoomSemanticPlanningStage({
+    topology: postTopology,
+    clientBrief,
+    macroStrategySummary: macroResult.ir.strategy_summary_zh,
+    runtime,
+    visionAdapter,
+    concurrency: 3,
+    onRoomProgress: ({ label, completed, total, fastPath }) => {
+      const tag = fastPath ? '规则快路径' : '语义规划';
+      const detail = `已完成 ${completed}/${total} 个房间（${label}·${tag}）`;
+      onProgress?.(`Stage 2：${detail}`);
+      onStageChange?.('room_semantic', 'running', detail);
+    },
+  });
+  warnings.push(...stage2Result.warnings);
+  onStageChange?.(
+    'room_semantic',
+    'completed',
+    `已完成全部 ${postTopology.rooms.length} 个房间（LLM ${stage2Result.llmCallCount} 次，快路径 ${stage2Result.fastPathRoomIds.length} 间）`
+  );
+
+  // Stage 3: Temporary initial placement + ergonomic solving (PR #3A replaces with solveWholeProposalV2)
+  onStageChange?.('layout_solve', 'running', '正在执行功能簇落位与人体工学净距求解...');
+  onProgress?.('Stage 3：正在执行功能簇落位与人体工学净距求解...');
+  const initialBlocks: FurnitureBlock[] = [];
+  for (const room of postTopology.rooms) {
+    const roomIr = stage2Result.roomIrs[room.room_id];
+    if (!roomIr) continue;
+    initialBlocks.push(...materializeRoomSemanticIrToBlocks(room, roomIr));
+  }
+
+  const roomRationaleSummary = postTopology.rooms
+    .map((r) => {
+      const rIr = stage2Result.roomIrs[r.room_id];
+      return rIr?.layout_rationale_zh ? `${r.label}：${rIr.layout_rationale_zh}` : '';
+    })
+    .filter(Boolean)
+    .join('；');
+
+  const preSolveProposal: DesignProposal = {
+    ...structuralDraft,
+    design_rationale: [macroResult.ir.strategy_summary_zh, roomRationaleSummary]
+      .filter(Boolean)
+      .join('\n'),
+    furniture_blocks: initialBlocks,
+  };
+
+  const solvedProposal = enforceAndSolveProposal(document.base_structure, preSolveProposal);
+  onStageChange?.(
+    'layout_solve',
+    'completed',
+    `已完成 ${solvedProposal.furniture_blocks.length} 件家具的坐标落位与合规避让`
+  );
+
+  // Stage 4: Construction Plan Enrichment (A-05~A-08)
+  onStageChange?.('construction_sync', 'running', '正在同步水电点位、吊顶灯具与地面铺贴深化图...');
+  onProgress?.('Stage 4：正在同步水电点位、吊顶灯具与地面铺贴深化图...');
+  const enriched = enrichProposalWithConstructionPlans(
+    document.meta,
+    document.base_structure,
+    solvedProposal,
+    { preserveManualMep: false }
+  ).proposal;
+  onStageChange?.('construction_sync', 'completed', '已完成施工图深化同步');
+
+  return {
+    proposals: [enriched],
+    macroIr: macroResult.ir,
+    roomIrs: stage2Result.roomIrs,
+    postTopology,
+    warnings,
+    llmCallCount: 1 + stage2Result.llmCallCount,
+    fastPathRoomIds: stage2Result.fastPathRoomIds,
+  };
+}
+
+// ============================================================================
+// Single-Room Isolated Regeneration (RFC Section 1.1)
+// ============================================================================
+
+export interface RegenerateRoomV2Result {
+  proposal: DesignProposal;
+  regeneratedRoomIds: string[];
+  roomIrs: Record<string, RoomSemanticLayoutIR>;
+  warnings: string[];
+  llmCallCount: number;
+}
+
+/**
+ * Regenerates ONLY the specified `targetRoomIds` inside an existing DesignProposal,
+ * strictly preserving all furniture blocks in non-target rooms byte-for-byte untouched.
+ */
+export async function runRegenerateRoomV2(params: {
+  document: BimDocument;
+  proposal: DesignProposal;
+  targetRoomIds: string[];
+  clientBrief?: string;
+  runtime: ResolvedSlotRuntime;
+  visionAdapter?: VisionAdapter;
+  onProgress?: (msg: string) => void;
+  onStageChange?: PlannerV2StageCallback;
+}): Promise<RegenerateRoomV2Result> {
+  const {
+    document,
+    proposal,
+    targetRoomIds,
+    clientBrief,
+    runtime,
+    visionAdapter = defaultVisionAdapter,
+    onProgress,
+    onStageChange,
+  } = params;
+
+  onStageChange?.('topology_compile', 'running', '正在编译目标房间拆改后拓扑...');
+  const postTopology = compileFloorplanTopology(document.base_structure, proposal, document.meta);
+
+  // Resolve target room IDs (accept either post_room.id or linked base_room_id)
+  const requestedSet = new Set(targetRoomIds.map((id) => id.trim()).filter(Boolean));
+  const matchedRooms = postTopology.rooms.filter(
+    (r) => requestedSet.has(r.room_id) || r.base_room_ids.some((bid) => requestedSet.has(bid))
+  );
+  if (matchedRooms.length === 0) {
+    throw new Error(`未在当前方案中找到目标房间：${targetRoomIds.join(', ')}`);
+  }
+
+  const matchedPostRoomIds = matchedRooms.map((r) => r.room_id);
+  const matchedAllIds = new Set<string>(matchedPostRoomIds);
+  for (const r of matchedRooms) {
+    for (const bid of r.base_room_ids) {
+      matchedAllIds.add(bid);
+    }
+  }
+
+  onStageChange?.(
+    'topology_compile',
+    'completed',
+    `已锁定 ${matchedRooms.map((r) => r.label).join('、')} 进行局部重生成`
+  );
+
+  // Stage 2: Isolated per-room semantic planning ONLY for target rooms
+  onStageChange?.(
+    'room_semantic',
+    'running',
+    `正在重新规划 ${matchedRooms.map((r) => r.label).join('、')} 的语义布局...`
+  );
+  const stage2Result = await runRoomSemanticPlanningStage({
+    topology: postTopology,
+    clientBrief,
+    macroStrategySummary: proposal.design_rationale,
+    runtime,
+    visionAdapter,
+    targetRoomIds: matchedPostRoomIds,
+    concurrency: 3,
+    onRoomProgress: ({ label, completed, total }) => {
+      const detail = `已完成局部重生成 ${completed}/${total}（${label}）`;
+      onProgress?.(detail);
+      onStageChange?.('room_semantic', 'running', detail);
+    },
+  });
+  onStageChange?.(
+    'room_semantic',
+    'completed',
+    `已完成 ${matchedPostRoomIds.length} 个目标房间的语义规划`
+  );
+
+  // Stage 3: Solve ONLY target room blocks; keep all non-target room blocks untouched
+  onStageChange?.('layout_solve', 'running', '正在求解目标房间新家具坐标（非目标房间保持锁定）...');
+  const untouchedBlocks = (proposal.furniture_blocks || []).filter(
+    (b) => !matchedAllIds.has(b.room_id)
+  );
+
+  const newTargetBlocks: FurnitureBlock[] = [];
+  for (const room of matchedRooms) {
+    const ir = stage2Result.roomIrs[room.room_id];
+    if (!ir) continue;
+    newTargetBlocks.push(...materializeRoomSemanticIrToBlocks(room, ir));
+  }
+
+  // Solve only the target rooms' blocks in isolation so non-target rooms are 100% invariant
+  const targetOnlySolved = enforceAndSolveProposal(document.base_structure, {
+    ...proposal,
+    furniture_blocks: newTargetBlocks,
+  });
+
+  const mergedProposal: DesignProposal = {
+    ...proposal,
+    furniture_blocks: [...untouchedBlocks, ...targetOnlySolved.furniture_blocks],
+  };
+  onStageChange?.(
+    'layout_solve',
+    'completed',
+    `已更新目标房间 ${targetOnlySolved.furniture_blocks.length} 件家具，保留其余房间 ${untouchedBlocks.length} 件家具不变`
+  );
+
+  // Stage 4: Refresh A-05~A-08 while preserving manual MEP edits
+  onStageChange?.('construction_sync', 'running', '正在同步刷新施工深化图...');
+  const enriched = enrichProposalWithConstructionPlans(
+    document.meta,
+    document.base_structure,
+    mergedProposal,
+    { preserveManualMep: true }
+  ).proposal;
+  onStageChange?.('construction_sync', 'completed', '局部重生成与施工深化同步完成');
+
+  return {
+    proposal: enriched,
+    regeneratedRoomIds: matchedPostRoomIds,
+    roomIrs: stage2Result.roomIrs,
+    warnings: stage2Result.warnings,
+    llmCallCount: stage2Result.llmCallCount,
+  };
+}

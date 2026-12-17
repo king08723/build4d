@@ -514,7 +514,8 @@ export async function runRoomSemanticPlanningStage(params: {
             geminiSchema: ROOM_SEMANTIC_GEMINI_SCHEMA,
             openaiJsonHint: ROOM_SEMANTIC_OPENAI_JSON_HINT,
             thinkingMode: 'off',
-            maxTokens: 4096,
+            // 兼容部分推理模型在 minimal 思考下仍消耗较多 token，避免正文 JSON 被截空
+            maxTokens: 8192,
             timeoutMs: 60_000,
             streamIdleTimeoutMs: 25_000,
             progressLabel: `Stage 2 单房语义规划(${room.label})`,

@@ -246,6 +246,14 @@
 
 ---
 
+### 【Hotfix】V2 推理模型输出预算不足导致正文 JSON 为空
+- **现象**：点击「生成AI方案」在 Stage 1 报错 `模型输出超出长度上限（finish_reason=length，思考消耗 13446 字符）导致正文 JSON 为空`。
+- **根因**：`planning` 槽位配置为推理模型 `deepseek-v4.1-flash-1214`，其 `reasoning_content` 计入 `max_tokens`；V2 的 Stage 1/Stage 2/Phase 4 调用统一设为 `maxTokens: 4096`，模型在思考阶段耗尽全部输出预算（实测 Stage 1 思考 12507~14055 字符、阶段结束 `finishReason=length` 且 `contentChars=0`），正文 JSON 无 token 可输出。Stage 2 的 `thinkingMode: 'off'` 会被映射为 `reasoning_effort: 'minimal'`，实测仍会消耗约 1.6 万字符思考，同样存在被截空并静默降级为规则布局的风险。
+- **修复**：`macroRenovationPlanner.ts` Stage 1 `maxTokens` 提升至 `16384`；`roomSemanticPlanner.ts` Stage 2 与 `vlmLayoutCritic.ts` Phase 4 提升至 `8192`。
+- **验证**：真实模型复测 Stage 1 从 4096 失败变为 53.7s 成功输出 1604 字符 JSON（`finishReason=stop`）；Stage 2 单房真实复测 30.6s 成功返回（`finishReason=stop`）。`npm run lint`、`npm run build`、`npm run test:pipeline`（9/9）、`spatialPlanner.test.ts`（8/8）、`spatialIrCompiler.test.ts`（6/6）、`vlmCritiqueLoop.test.ts`（9/9）全绿。
+
+---
+
 ## 4. 新会话标准启动口令（复制即用）
 
 每次开启新会话时，直接粘贴以下指令（仅替换方括号中的批次代号，例如 `【PR #1A】`）：

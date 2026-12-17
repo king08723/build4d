@@ -751,7 +751,8 @@ export async function runMacroRenovationStage(params: {
     geminiSchema: MACRO_RENOVATION_GEMINI_SCHEMA,
     openaiJsonHint: MACRO_RENOVATION_OPENAI_JSON_HINT,
     thinkingMode: 'low',
-    maxTokens: 4096,
+    // 推理模型会将 thinking 计入 max_tokens，4096 会在思考阶段耗尽预算导致正文 JSON 为空
+    maxTokens: 16384,
     timeoutMs: 90_000,
     streamIdleTimeoutMs: 30_000,
     progressLabel: 'Stage 1 宏观拆改与分区',

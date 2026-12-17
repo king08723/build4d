@@ -748,7 +748,8 @@ export async function runVlmCritiqueLoop(params: {
       geminiSchema: VLM_CRITIQUE_PATCH_GEMINI_SCHEMA,
       openaiJsonHint: VLM_CRITIQUE_PATCH_OPENAI_JSON_HINT,
       thinkingMode: 'low',
-      maxTokens: 4096,
+      // 预留思考 + 诊断 JSON 的完整输出预算
+      maxTokens: 8192,
       timeoutMs: 60_000,
       streamIdleTimeoutMs: 25_000,
       progressLabel: 'Phase 4 VLM 视觉诊断修补',

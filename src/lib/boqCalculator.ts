@@ -437,7 +437,9 @@ function classifyCustomCabinet(
     upper.includes('SIDEBOARD') ||
     upper.includes('BOOKSHELF') ||
     upper.includes('APPLIANCE_TOWER') ||
-    upper.includes('CABINET')
+    upper.includes('CABINET') ||
+    upper.includes('TATAMI') ||
+    upper.includes('DINING_BANQUETTE')
   ) {
     return 'other_tall';
   }

@@ -516,6 +516,7 @@ export function runErgonomicRules(ctx: RuleContext): BimIssue[] {
     const upper = furn.block_name.toUpperCase();
     if (!upper.includes('DINING')) return;
 
+    const def = getBlockDefinition(furn.block_name);
     const hw = furn.width / 2;
     const tableHalfD = (furn.depth * 0.64) / 2; // Table top occupies local [-0.32, +0.32]
     const itemZ = zRanges[idx];
@@ -532,16 +533,19 @@ export function runErgonomicRules(ctx: RuleContext): BimIssue[] {
       obstacles,
       wallFinishMm
     );
-    const backPull = probeFaceClearance(
-      furn,
-      idx,
-      itemZ,
-      { xMin: -hw + 120, xMax: hw - 120, yMin: -tableHalfD, yMax: -tableHalfD + 20 },
-      { xMin: -hw + 120, xMax: hw - 120, yMin: -tableHalfD - reqMm, yMax: -tableHalfD - 10 },
-      reqMm,
-      obstacles,
-      wallFinishMm
-    );
+    // Wall-backed banquette seats sit flush against a wall on local -Y, so exempt back pullout check
+    const backPull = def.wallBackedSeat
+      ? null
+      : probeFaceClearance(
+          furn,
+          idx,
+          itemZ,
+          { xMin: -hw + 120, xMax: hw - 120, yMin: -tableHalfD, yMax: -tableHalfD + 20 },
+          { xMin: -hw + 120, xMax: hw - 120, yMin: -tableHalfD - reqMm, yMax: -tableHalfD - 10 },
+          reqMm,
+          obstacles,
+          wallFinishMm
+        );
 
     const hits = [
       frontPull ? { side: '前侧餐椅拉出', hit: frontPull } : null,

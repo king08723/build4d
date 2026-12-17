@@ -12,6 +12,7 @@ import {
 } from '../shared/bimSchema';
 import {
   type ActiveWallSegment,
+  getActiveOpenings,
   getActiveWallSegments,
 } from './wallGeometry';
 
@@ -301,21 +302,280 @@ function fallbackFromBaseRooms(
   });
 }
 
+function buildPlanarWallSegmentsForReconstruction(
+  base: BaseStructure,
+  proposal: DesignProposal | null,
+  activeWalls: ActiveWallSegment[]
+): Wall[] {
+  const walls: Wall[] = activeWalls.map((w) => ({
+    id: w.id,
+    start: w.start,
+    end: w.end,
+    thickness: w.thickness,
+    is_load_bearing: w.is_load_bearing,
+    demolishable: w.demolishable,
+  }));
+
+  // Add virtual closure segments across surviving/new door openings (excluding archways)
+  // so split wall stubs on either side of a doorway still form a closed room cycle.
+  const activeOpenings = getActiveOpenings(base, proposal, { includeNewOpenings: true });
+  for (const item of activeOpenings) {
+    const op = item.opening;
+    if (op.type !== 'door' && op.type !== 'entry_door' && op.type !== 'sliding_door') {
+      continue;
+    }
+    const hw = item.hostWall;
+    const len = Math.hypot(hw.end[0] - hw.start[0], hw.end[1] - hw.start[1]);
+    if (len < 10) continue;
+    const ux = (hw.end[0] - hw.start[0]) / len;
+    const uy = (hw.end[1] - hw.start[1]) / len;
+    const s0 = Math.max(0, op.offset_from_start - 40);
+    const s1 = Math.min(len, op.offset_from_start + op.width + 40);
+    if (s1 - s0 < 80) continue;
+    walls.push({
+      id: `__portal_close_${op.id}`,
+      start: [hw.start[0] + ux * s0, hw.start[1] + uy * s0],
+      end: [hw.start[0] + ux * s1, hw.start[1] + uy * s1],
+      thickness: hw.thickness,
+      is_load_bearing: false,
+      demolishable: false,
+    });
+  }
+
+  return walls;
+}
+
+function mapFacePolygonsToPostRooms(
+  faces: Point2D[][],
+  base: BaseStructure,
+  proposal: DesignProposal | null
+): PostRenovationRoom[] {
+  // Deterministic ordering by centroid (top-to-bottom, left-to-right)
+  const ordered = faces
+    .map((poly) => ({ poly, areaM2: polygonAreaM2(poly), centroid: polygonCentroid(poly) }))
+    .filter((f) => f.poly.length >= 3 && f.areaM2 >= 1.1)
+    .sort((a, b) => {
+      const dy = Math.round(a.centroid[1] / 500) - Math.round(b.centroid[1] / 500);
+      if (dy !== 0) return dy;
+      return a.centroid[0] - b.centroid[0];
+    });
+
+  const reconstructed: PostRenovationRoom[] = [];
+  let seq = 1;
+
+  for (const { poly, areaM2, centroid } of ordered) {
+    // Estimate overlapped area with each base room via adaptive interior grid sampling
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const [x, y] of poly) {
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+
+    const spanX = Math.max(100, maxX - minX);
+    const spanY = Math.max(100, maxY - minY);
+    const step = Math.max(80, Math.min(250, Math.round(Math.max(spanX, spanY) / 14)));
+    const cellAreaM2 = (step * step) / 1_000_000;
+
+    const baseHits = new Map<
+      string,
+      {
+        id: string;
+        label: string;
+        weight: number;
+        elevation_mm: number;
+        elevation_source?: 'extracted' | 'estimated' | 'verified';
+        finish_offset?: BaseStructure['rooms'][number]['finish_offset'];
+      }
+    >();
+
+    for (let x = minX + step * 0.5; x < maxX; x += step) {
+      for (let y = minY + step * 0.5; y < maxY; y += step) {
+        const pt: Point2D = [x, y];
+        if (!pointInPolygon2D(pt, poly)) continue;
+        for (const br of base.rooms) {
+          if (pointInPolygon2D(pt, br.polygon)) {
+            const prev = baseHits.get(br.id);
+            baseHits.set(br.id, {
+              id: br.id,
+              label: br.original_label,
+              weight: (prev?.weight || 0) + cellAreaM2,
+              elevation_mm: br.elevation_mm,
+              elevation_source: br.elevation_source,
+              finish_offset: br.finish_offset,
+            });
+            break;
+          }
+        }
+      }
+    }
+
+    // Fallback to centroid hit if grid missed narrow sliver
+    if (baseHits.size === 0) {
+      for (const br of base.rooms) {
+        if (pointInPolygon2D(centroid, br.polygon)) {
+          baseHits.set(br.id, {
+            id: br.id,
+            label: br.original_label,
+            weight: areaM2,
+            elevation_mm: br.elevation_mm,
+            elevation_source: br.elevation_source,
+            finish_offset: br.finish_offset,
+          });
+          break;
+        }
+      }
+    }
+
+    const furnInRoom = (proposal?.furniture_blocks || []).filter((f) =>
+      pointInPolygon2D(f.insert_point, poly)
+    );
+
+    const allHitsSorted = Array.from(baseHits.values()).sort((a, b) => b.weight - a.weight);
+    const significantHits = allHitsSorted.filter((h) => h.weight >= Math.min(1.5, areaM2 * 0.18));
+
+    let label = '';
+    if (significantHits.length >= 2) {
+      const uniqueLabels = Array.from(new Set(significantHits.map((h) => h.label)));
+      if (
+        uniqueLabels.some((l) => l.includes('客') || l.includes('餐')) &&
+        uniqueLabels.some((l) => l.includes('厨'))
+      ) {
+        label = 'LDK 客餐厨公区';
+      } else {
+        label = uniqueLabels.slice(0, 2).join('/');
+      }
+    } else if (significantHits.length === 1) {
+      label = significantHits[0].label;
+    } else {
+      const fn = classifyRoomFunction('', furnInRoom);
+      const defaultName: Record<RoomFunctionKind, string> = {
+        living: '客厅',
+        dining: '餐厅',
+        ldk: 'LDK 公区',
+        bedroom: '卧室',
+        study: '书房',
+        kitchen: '厨房',
+        bathroom: '卫生间',
+        balcony: '阳台',
+        entry: '玄关',
+        corridor: '过道',
+        storage: '衣帽储物间',
+      };
+      label = defaultName[fn];
+    }
+
+    const fnKind = classifyRoomFunction(label, furnInRoom);
+    const wet = isWetRoomFunction(fnKind);
+    const dominantHit = significantHits[0] || allHitsSorted[0];
+    const linkedBaseIds = (significantHits.length > 0 ? significantHits : allHitsSorted).map(
+      (h) => h.id
+    );
+    const resolvedElev = dominantHit
+      ? resolveRoomElevationMm(dominantHit.elevation_mm, dominantHit.elevation_source, fnKind)
+      : {
+          elevation_mm: fnKind === 'bathroom' ? -20 : 0,
+          elevation_source: 'estimated' as const,
+        };
+
+    reconstructed.push({
+      id: `pr_${String(seq++).padStart(2, '0')}`,
+      label,
+      function_kind: fnKind,
+      polygon: poly,
+      area_m2: Number(areaM2.toFixed(2)),
+      elevation_mm: resolvedElev.elevation_mm,
+      elevation_source: resolvedElev.elevation_source,
+      base_room_ids: linkedBaseIds,
+      is_wet_zone: wet,
+      source: 'reconstructed',
+      ...(dominantHit?.finish_offset ? { finish_offset: { ...dominantHit.finish_offset } } : {}),
+    });
+  }
+
+  return reconstructed;
+}
+
+function applyOverMergeGuard(
+  reconstructed: PostRenovationRoom[],
+  base: BaseStructure,
+  proposal: DesignProposal | null
+): PostRenovationRoom[] {
+  const baseAsPost = fallbackFromBaseRooms(base, proposal);
+  const usedBaseIds = new Set<string>();
+  const resolved: PostRenovationRoom[] = [];
+  const isCoreKind = (k: RoomFunctionKind) =>
+    k === 'living' || k === 'dining' || k === 'ldk' || k === 'bedroom' || k === 'bathroom';
+
+  for (const pr of reconstructed) {
+    const enclosedBase = baseAsPost.filter((br) => {
+      if (usedBaseIds.has(br.id)) return false;
+      return pointInPolygon2D(polygonCentroid(br.polygon), pr.polygon);
+    });
+    const bedroomCount = enclosedBase.filter((br) => br.function_kind === 'bedroom').length;
+    const bathroomCount = enclosedBase.filter((br) => br.function_kind === 'bathroom').length;
+    const distinctCoreKinds = new Set(
+      enclosedBase.map((br) => br.function_kind).filter(isCoreKind)
+    );
+    const hasPrivateCore = bedroomCount > 0 || bathroomCount > 0;
+    const isOverMergedBlob =
+      enclosedBase.length >= 2 &&
+      (bedroomCount >= 2 || bathroomCount >= 2 || (hasPrivateCore && distinctCoreKinds.size >= 2));
+
+    if (isOverMergedBlob) {
+      for (const br of enclosedBase) {
+        usedBaseIds.add(br.id);
+        resolved.push(br);
+      }
+    } else {
+      for (const br of enclosedBase) usedBaseIds.add(br.id);
+      resolved.push(pr);
+    }
+  }
+
+  return resolved.length > 0 ? resolved : baseAsPost;
+}
+
 /**
  * Post-Renovation Topological Room Polygonization Engine.
- * Reconstructs real enclosed room polygons from active walls (retained + newly built - demolished),
- * automatically merging open LDK spaces when partition walls are removed and splitting new spaces
- * (e.g. dry/wet separation, walk-in closets) when new walls are constructed.
+ * Primary path: Planar half-edge minimal cycle extraction with virtual doorway closure
+ * (natively supports both 90-degree orthogonal walls and 45-degree oblique/irregular layouts).
+ * Fallback path: Legacy orthogonal grid flood-fill when wall skeletons have unclosed gaps.
  */
 export function reconstructPostRenovationRooms(
   base: BaseStructure,
   proposal: DesignProposal | null
 ): PostRenovationRoom[] {
   const walls = collectActiveSolidWalls(base, proposal);
+  if (walls.length < 3) {
+    return fallbackFromBaseRooms(base, proposal);
+  }
+
+  const totalBaseArea = base.rooms.reduce((s, r) => s + polygonAreaM2(r.polygon), 0);
+
+  // 1. Primary path: Planar half-edge face extraction (supports orthogonal + oblique walls)
+  const planarWalls = buildPlanarWallSegmentsForReconstruction(base, proposal, walls);
+  const halfEdgeFaces = extractMinimalRoomPolygonsFromWalls(planarWalls, 55);
+  if (halfEdgeFaces.length > 0) {
+    const halfEdgeRooms = mapFacePolygonsToPostRooms(halfEdgeFaces, base, proposal);
+    const totalHalfEdgeArea = halfEdgeRooms.reduce((s, r) => s + r.area_m2, 0);
+    if (
+      halfEdgeRooms.length > 0 &&
+      (totalBaseArea <= 15 || totalHalfEdgeArea >= totalBaseArea * 0.45)
+    ) {
+      return applyOverMergeGuard(halfEdgeRooms, base, proposal);
+    }
+  }
+
   if (walls.length < 4) {
     return fallbackFromBaseRooms(base, proposal);
   }
 
+  // 2. Fallback path: Orthogonal grid flood-fill for gapped orthogonal plans
   const rawXs: number[] = [];
   const rawYs: number[] = [];
   for (const w of walls) {
@@ -525,48 +785,12 @@ export function reconstructPostRenovationRooms(
   }
 
   // Sanity guard: if exterior leakage caused too few rooms compared to base structure, fall back gracefully
-  const totalBaseArea = base.rooms.reduce((s, r) => s + polygonAreaM2(r.polygon), 0);
   const totalReconstructed = reconstructed.reduce((s, r) => s + r.area_m2, 0);
   if (reconstructed.length === 0 || (totalBaseArea > 15 && totalReconstructed < totalBaseArea * 0.45)) {
     return fallbackFromBaseRooms(base, proposal);
   }
 
-  // Guard against flood-fill leaking across open doorways and swallowing private rooms
-  // (bedrooms/bathrooms) together with living/dining into one giant blob. Intentional
-  // public-zone LDK merges (living + dining + kitchen/balcony) are preserved.
-  const baseAsPost = fallbackFromBaseRooms(base, proposal);
-  const usedBaseIds = new Set<string>();
-  const resolved: PostRenovationRoom[] = [];
-  const isCoreKind = (k: RoomFunctionKind) =>
-    k === 'living' || k === 'dining' || k === 'ldk' || k === 'bedroom' || k === 'bathroom';
-
-  for (const pr of reconstructed) {
-    const enclosedBase = baseAsPost.filter((br) => {
-      if (usedBaseIds.has(br.id)) return false;
-      return pointInPolygon2D(polygonCentroid(br.polygon), pr.polygon);
-    });
-    const bedroomCount = enclosedBase.filter((br) => br.function_kind === 'bedroom').length;
-    const bathroomCount = enclosedBase.filter((br) => br.function_kind === 'bathroom').length;
-    const distinctCoreKinds = new Set(
-      enclosedBase.map((br) => br.function_kind).filter(isCoreKind)
-    );
-    const hasPrivateCore = bedroomCount > 0 || bathroomCount > 0;
-    const isOverMergedBlob =
-      enclosedBase.length >= 2 &&
-      (bedroomCount >= 2 || bathroomCount >= 2 || (hasPrivateCore && distinctCoreKinds.size >= 2));
-
-    if (isOverMergedBlob) {
-      for (const br of enclosedBase) {
-        usedBaseIds.add(br.id);
-        resolved.push(br);
-      }
-    } else {
-      for (const br of enclosedBase) usedBaseIds.add(br.id);
-      resolved.push(pr);
-    }
-  }
-
-  return resolved.length > 0 ? resolved : baseAsPost;
+  return applyOverMergeGuard(reconstructed, base, proposal);
 }
 
 export function findPostRoomAtPoint(

@@ -324,11 +324,11 @@ function isLivingBlock(name: string): boolean {
 }
 
 function isDiningBlock(name: string): boolean {
-  return /^(DINING_TABLE_|SIDEBOARD_|ISLAND_)/i.test(name);
+  return /^(DINING_TABLE_|DINING_BANQUETTE_|SIDEBOARD_|ISLAND_)/i.test(name);
 }
 
 function isBedBlock(name: string): boolean {
-  return /^BED_/i.test(name);
+  return /^(BED_|TATAMI_)/i.test(name);
 }
 
 function isDeskBlock(name: string): boolean {
@@ -752,7 +752,7 @@ function computeSemanticCameraPose(params: {
       focusPt = livingCenterHint;
     }
   } else if (slotId === 'dining') {
-    const tables = roomFurniture.filter((fb) => /^DINING_TABLE_/i.test(fb.block_name));
+    const tables = roomFurniture.filter((fb) => /^(DINING_TABLE_|DINING_BANQUETTE_)/i.test(fb.block_name));
     const sideboards = roomFurniture.filter((fb) => /^(SIDEBOARD_|ISLAND_)/i.test(fb.block_name));
     const weighted: Array<{ pt: Point2D; weight: number }> = [
       ...tables.map((f) => ({ pt: f.insert_point, weight: 2.4 })),

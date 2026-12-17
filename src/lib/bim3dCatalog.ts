@@ -1,4 +1,4 @@
-import { getBlockDefinition } from '../shared/cadBlocks';
+import { type Block3DFamily, type CadBlockDefinition, getBlockDefinition } from '../shared/cadBlocks';
 import type { ClearanceEnvelopeSpec } from '../shared/bimSchema';
 
 export type Block3DPartRole =
@@ -65,9 +65,36 @@ function singleBoxSpec(
   };
 }
 
+function resolveBlock3DFamily(def: CadBlockDefinition): Block3DFamily | null {
+  if (def.family3d) return def.family3d;
+  const upper = def.block_name.toUpperCase();
+  if (upper.includes('SOFA_L')) return 'sofa_l';
+  if (upper.includes('SOFA')) return 'sofa';
+  if (upper.includes('COFFEE')) return 'coffee_table';
+  if (upper.includes('TV_CONSOLE') || upper.includes('TV_')) return 'tv_console';
+  if (upper.includes('BANQUETTE')) return 'dining_banquette';
+  if (upper.includes('DINING')) return 'dining_table';
+  if (upper.includes('ISLAND')) return 'island';
+  if (upper.includes('TATAMI')) return 'tatami_bed';
+  if (upper.includes('BED')) return 'bed';
+  if (upper.includes('NIGHTSTAND')) return 'nightstand';
+  if (upper.includes('DESK')) return 'desk';
+  if (upper.includes('TOILET') || upper.includes('WC')) return 'toilet';
+  if (upper.includes('VANITY') || upper.includes('BASIN')) return 'vanity';
+  if (upper.includes('SHOWER')) return 'shower';
+  if (upper.includes('KITCHEN_COUNTER')) return 'kitchen_counter';
+  if (upper.includes('FRIDGE')) return 'fridge';
+  if (upper.includes('WASHER_DRYER')) return 'washer_tower';
+  if (upper.includes('DISHWASHER') || upper.includes('WASHER')) return 'low_appliance';
+  if (upper.includes('AC_UNIT')) return 'wall_ac';
+  if (def.isTallCabinet) return 'tall_cabinet';
+  return null;
+}
+
 /**
  * Resolves multi-part 3D vertical geometry specification for any CAD furniture/fixture block.
- * Ensures realistic architectural proportions and accurate vertical clash checks.
+ * Metadata-driven via `CadBlockDefinition.family3d`, ensuring realistic architectural
+ * proportions and accurate vertical clash checks across all catalog size tiers.
  */
 export function getBlock3DSpec(
   blockName: string,
@@ -77,9 +104,10 @@ export function getBlock3DSpec(
   const def = getBlockDefinition(blockName);
   const canonical = def.block_name;
   const tallHeight = Math.max(2000, Math.min(wardrobeHeightMm, netCeilingHeightMm - 10));
+  const family = resolveBlock3DFamily(def);
 
-  switch (canonical) {
-    case 'SOFA_3SEAT_2400':
+  switch (family) {
+    case 'sofa':
       return {
         blockName: canonical,
         label: def.label,
@@ -92,7 +120,7 @@ export function getBlock3DSpec(
         ],
       };
 
-    case 'SOFA_L_2800':
+    case 'sofa_l':
       return {
         blockName: canonical,
         label: def.label,
@@ -104,7 +132,7 @@ export function getBlock3DSpec(
         ],
       };
 
-    case 'COFFEE_TABLE_1200':
+    case 'coffee_table':
       return {
         blockName: canonical,
         label: def.label,
@@ -115,7 +143,7 @@ export function getBlock3DSpec(
         ],
       };
 
-    case 'TV_CONSOLE_2200':
+    case 'tv_console':
       return {
         blockName: canonical,
         label: def.label,
@@ -127,8 +155,7 @@ export function getBlock3DSpec(
         ],
       };
 
-    case 'DINING_TABLE_6P':
-    case 'DINING_TABLE_4P':
+    case 'dining_table':
       return {
         blockName: canonical,
         label: def.label,
@@ -141,7 +168,24 @@ export function getBlock3DSpec(
         ],
       };
 
-    case 'ISLAND_1800':
+    case 'dining_banquette':
+      return {
+        blockName: canonical,
+        label: def.label,
+        totalHeightMm: 880,
+        parts: [
+          // Wall-backed banquette seat box + backrest along local -Y
+          { offsetXRatio: 0, offsetYRatio: -0.36, widthRatio: 1, depthRatio: 0.28, baseZMm: 0, heightMm: 450, role: 'body' },
+          { offsetXRatio: 0, offsetYRatio: -0.46, widthRatio: 1, depthRatio: 0.08, baseZMm: 450, heightMm: 430, role: 'accent' },
+          // Dining table top
+          { offsetXRatio: 0, offsetYRatio: 0.07, widthRatio: 1, depthRatio: 0.5, baseZMm: 710, heightMm: 45, role: 'counter' },
+          { offsetXRatio: 0, offsetYRatio: 0.07, widthRatio: 0.7, depthRatio: 0.34, baseZMm: 0, heightMm: 710, role: 'body' },
+          // Front dining chairs along +Y
+          { offsetXRatio: 0, offsetYRatio: 0.43, widthRatio: 0.8, depthRatio: 0.14, baseZMm: 0, heightMm: 780, role: 'accent' },
+        ],
+      };
+
+    case 'island':
       return {
         blockName: canonical,
         label: def.label,
@@ -152,9 +196,7 @@ export function getBlock3DSpec(
         ],
       };
 
-    case 'BED_1800x2000':
-    case 'BED_1500x2000':
-    case 'BED_1200x2000':
+    case 'bed':
       return {
         blockName: canonical,
         label: def.label,
@@ -166,14 +208,24 @@ export function getBlock3DSpec(
         ],
       };
 
-    case 'NIGHTSTAND_500':
+    case 'tatami_bed':
+      return {
+        blockName: canonical,
+        label: def.label,
+        totalHeightMm: 520,
+        parts: [
+          { offsetXRatio: 0, offsetYRatio: 0, widthRatio: 1, depthRatio: 1, baseZMm: 0, heightMm: 380, role: 'body' },
+          { offsetXRatio: 0, offsetYRatio: 0, widthRatio: 0.96, depthRatio: 0.96, baseZMm: 380, heightMm: 140, role: 'counter' },
+        ],
+      };
+
+    case 'nightstand':
       return singleBoxSpec(canonical, def.label, 520, 'body');
 
-    case 'WARDROBE_2400':
-    case 'WARDROBE_1800':
-    case 'SHOE_CABINET_1600':
-    case 'SIDEBOARD_1800':
-    case 'BOOKSHELF_2000':
+    case 'tall_cabinet': {
+      if (canonical.toUpperCase().includes('APPLIANCE_TOWER')) {
+        return singleBoxSpec(canonical, def.label, Math.min(2200, tallHeight), 'body');
+      }
       return {
         blockName: canonical,
         label: def.label,
@@ -183,8 +235,9 @@ export function getBlock3DSpec(
           { offsetXRatio: 0, offsetYRatio: 0, widthRatio: 1, depthRatio: 1, baseZMm: Math.max(1800, tallHeight - 60), heightMm: 60, role: 'accent' },
         ],
       };
+    }
 
-    case 'DESK_1400':
+    case 'desk':
       return {
         blockName: canonical,
         label: def.label,
@@ -197,7 +250,7 @@ export function getBlock3DSpec(
         ],
       };
 
-    case 'TOILET_STD':
+    case 'toilet':
       return {
         blockName: canonical,
         label: def.label,
@@ -208,11 +261,10 @@ export function getBlock3DSpec(
         ],
       };
 
-    case 'VANITY_1000':
-    case 'VANITY_DOUBLE_1500': {
+    case 'vanity': {
       const mirrorTop = Math.min(netCeilingHeightMm - 40, VANITY_MIRROR_DEFAULT_BOTTOM_MM + VANITY_MIRROR_HEIGHT_MM);
       const mirrorBottom = Math.max(VANITY_MIRROR_DEFAULT_BOTTOM_MM, mirrorTop - VANITY_MIRROR_HEIGHT_MM);
-      const isDouble = canonical === 'VANITY_DOUBLE_1500';
+      const isDouble = canonical.toUpperCase().includes('DOUBLE') || def.defaultWidth >= 1400;
       const parts: Block3DSubPart[] = [
         // Wall-hung vanity cabinet (150mm ~ 800mm)
         { offsetXRatio: 0, offsetYRatio: 0, widthRatio: 1, depthRatio: 0.96, baseZMm: 150, heightMm: 650, role: 'body' },
@@ -253,7 +305,7 @@ export function getBlock3DSpec(
       };
     }
 
-    case 'SHOWER_900x900':
+    case 'shower':
       return {
         blockName: canonical,
         label: def.label,
@@ -265,8 +317,7 @@ export function getBlock3DSpec(
         ],
       };
 
-    case 'KITCHEN_COUNTER_2400':
-    case 'KITCHEN_COUNTER_1600': {
+    case 'kitchen_counter': {
       const upperTop = Math.min(netCeilingHeightMm - 20, 2280);
       return {
         blockName: canonical,
@@ -288,20 +339,16 @@ export function getBlock3DSpec(
       };
     }
 
-    case 'FRIDGE_900':
+    case 'fridge':
       return singleBoxSpec(canonical, def.label, 1900, 'accent');
 
-    case 'APPLIANCE_TOWER_600':
-      return singleBoxSpec(canonical, def.label, Math.min(2200, tallHeight), 'body');
-
-    case 'DISHWASHER_600':
-    case 'WASHER_600':
+    case 'low_appliance':
       return singleBoxSpec(canonical, def.label, 850, 'body');
 
-    case 'WASHER_DRYER_600':
+    case 'washer_tower':
       return singleBoxSpec(canonical, def.label, 1740, 'body');
 
-    case 'AC_UNIT_900':
+    case 'wall_ac':
       return singleBoxSpec(canonical, def.label, 300, 'accent', 2100);
 
     default:
@@ -314,25 +361,47 @@ export function getBlock3DSpec(
  * rendered in the 3D 'envelopes' layer.
  */
 export function getDefaultClearanceEnvelope(blockName: string): ClearanceEnvelopeSpec | null {
-  const canonical = getBlockDefinition(blockName).block_name;
-  switch (canonical) {
-    case 'FRIDGE_900':
-      return { kind: 'fridge_door', front_depth_mm: 650, side_gap_mm: 50, open_angle_deg: 110 };
-    case 'WASHER_600':
-    case 'WASHER_DRYER_600':
-    case 'DISHWASHER_600':
-      return { kind: 'washer_door', front_depth_mm: 600, open_angle_deg: 105 };
-    case 'WARDROBE_2000':
-    case 'WARDROBE_1500':
-    case 'SHOE_CABINET_1200':
-      return { kind: 'cabinet_door', front_depth_mm: 550, open_angle_deg: 100 };
-    case 'KITCHEN_COUNTER_2400':
-    case 'KITCHEN_COUNTER_1800':
-    case 'BATH_VANITY_900':
-    case 'BATH_VANITY_1200':
-      return { kind: 'drawer_pull', front_depth_mm: 500 };
-    case 'TOILET_STD':
-      return { kind: 'drawer_pull', front_depth_mm: 550 };
+  const def = getBlockDefinition(blockName);
+  const family = resolveBlock3DFamily(def);
+
+  switch (family) {
+    case 'fridge':
+      return {
+        kind: 'fridge_door',
+        front_depth_mm: def.clearanceZone?.frontMm ?? 650,
+        side_gap_mm: def.clearanceZone?.sideMm ?? 50,
+        open_angle_deg: 110,
+      };
+    case 'low_appliance':
+    case 'washer_tower':
+      return {
+        kind: 'washer_door',
+        front_depth_mm: def.clearanceZone?.frontMm ?? 600,
+        open_angle_deg: 105,
+      };
+    case 'tall_cabinet':
+      if (def.doorClearanceMode === 'sliding') {
+        return {
+          kind: 'drawer_pull',
+          front_depth_mm: def.clearanceZone?.frontMm ?? 420,
+        };
+      }
+      return {
+        kind: 'cabinet_door',
+        front_depth_mm: def.clearanceZone?.frontMm ?? 550,
+        open_angle_deg: 100,
+      };
+    case 'kitchen_counter':
+    case 'vanity':
+      return {
+        kind: 'drawer_pull',
+        front_depth_mm: Math.min(550, def.clearanceZone?.frontMm ?? 500),
+      };
+    case 'toilet':
+      return {
+        kind: 'drawer_pull',
+        front_depth_mm: def.clearanceZone?.frontMm ?? 550,
+      };
     default:
       return null;
   }

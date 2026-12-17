@@ -11,7 +11,7 @@
 | 批次代号 | 阶段名称 | 状态 | 核心交付物（严格锁定的爆炸半径） | 自动化门禁状态 | Git Commit 检查点 |
 | --- | --- | --- | --- | --- | --- |
 | **Phase 0** | 准备棒：架构蓝图与接力表落盘 | `[x] done` | `RFC-V2-ARCHITECTURE.md`、`PROGRESS.md`、`AGENTS.md` 指针（零业务代码修改） | 已验证 | 本次提交 |
-| **PR #1A** | Stage 0 拓扑编译器 + 斜墙房间重构 + 分档 CAD 图块与 3D/规则兼容 | `[ ] pending` | `topologyCompiler.ts`、`cadBlocks.ts`、`bim3dCatalog.ts`、`ergonomicRules.ts`、`boqCalculator.ts`、`roomTopology.ts` + 单测 | 待执行 | - |
+| **PR #1A** | Stage 0 拓扑编译器 + 斜墙房间重构 + 分档 CAD 图块与 3D/规则兼容 | `[x] done` | `topologyCompiler.ts`、`cadBlocks.ts`、`bim3dCatalog.ts`、`ergonomicRules.ts`、`boqCalculator.ts`、`renderCameraSolver.ts`、`roomTopology.ts` + 单测 | 6/6 全绿 | 本次提交 |
 | **PR #1B** | 中国住宅领域资产表（三点净距 + 30 功能簇 + 45 房间原型） | `[ ] pending` | `ergonomicBenchmarksZh.ts`、`clusterTemplates.ts`、`archetypeRegistry.ts` + 全量引用完整性单测 | 待执行 | - |
 | **校准点 #1** | *离线人工校准检查点 #1（非运行时）* | `[ ] pending` | *人工审阅微调 `ergonomicBenchmarksZh.ts` 净距静态常量；准备 `benchmarks/planner-eval/` 黄金户型 JSON* | - | - |
 | **PR #2** | Stage 1 宏观拆改 IR + Stage 2 并发单房语义图 IR + V1/V2 路由与单房重生成 API | `[ ] pending` | `spatialIrSchema.ts`、`macroRenovationPlanner.ts`、`roomSemanticPlanner.ts`、`spatialPlannerV2.ts`、`spatialPlanner.ts`、`aiTasks.ts` + Mock 单测 | 待执行 | - |
@@ -55,10 +55,20 @@
   npx tsx src/lib/__tests__/topologyCompiler.test.ts
   ```
 - **交接记录（完成后由 Agent 填写）**：
-  - 状态：`[ ] pending`
-  - 实际新增/导出符号：*(待填写)*
-  - 单测与载荷压缩率实测：*(待填写)*
-  - 留给 PR #1B 的注意事项：*(待填写)*
+  - 状态：`[x] done`
+  - 实际新增/导出符号：
+    - `src/lib/topologyCompiler.ts`：导出接口 `WallOpeningInterval`、`WallMepDistanceSummary`、`SemanticWallSegment`、`RoomPortalEdge`、`CompiledRoomTopology`、`CompiledFloorplanTopology`；导出函数 `compileFloorplanTopology`、`computeWallMepManhattanDistances`、`extractCrossRoomPortals`、`formatRoomTopologyForPrompt`、`formatFloorplanTopologyForMacroPrompt`。
+    - `src/shared/cadBlocks.ts`：导出 `CatalogSizeTier`、`Block3DFamily`，在 `CadBlockDefinition` 扩展可选字段 `sizeTier`、`morphGroup`、`doorClearanceMode`、`wallBackedSeat`、`family3d`，`CAD_BLOCK_LIBRARY` 扩充至 69 个标准图块（含 `WARDROBE_SLIDING_1200/1800/2400`、`DINING_BANQUETTE_4P/6P`、`TATAMI_BED_1500x2000/1800x2000`、三档沙发/茶几/电视柜/餐桌/岛台/床/床头柜/鞋柜/餐边柜/书桌/浴室柜/淋浴房、模块化橱柜段 `KITCHEN_COUNTER_SINK_900/PREP_800/STOVE_900` 与 `FRIDGE_650`）。
+    - `src/lib/bim3dCatalog.ts`：`getBlock3DSpec` 与 `getDefaultClearanceEnvelope` 升级为 `family3d` 元数据驱动，69 个图块 100% 具备精确 3D 高度与子部件（零 750mm 退化）。
+    - `src/lib/rules/ergonomicRules.ts`：`ERG-04` 读取 `wallBackedSeat` 免除卡座背侧拉椅净距校验；`CLR-05` 按 `clearanceZone.frontMm` 区分推拉门衣柜（420mm）与平开门衣柜（550mm）。
+    - `src/lib/boqCalculator.ts` & `src/lib/renderCameraSolver.ts`：补齐 `TATAMI_*` 与 `DINING_BANQUETTE_*` 定制柜分类与渲染镜头焦点正则。
+    - `src/lib/roomTopology.ts`：`reconstructPostRenovationRooms` 升级为优先采用 `extractMinimalRoomPolygonsFromWalls` 半边图引擎 + 门洞虚拟封口（原生支持正交与 45° 斜墙），保留 `base_room_ids` 权重映射与正交网格/过合并兜底。
+  - 单测与载荷压缩率实测：
+    - `npm run lint`（`tsc --noEmit`）0 报错；`test:pipeline` 9/9、`ergonomicSolver.test.ts` 5/5、`bimRules.test.ts` 21/21、`deliveryExports.test.ts` 3/3、`topologyCompiler.test.ts` 5/5 全绿。
+    - 载荷压缩率（实测标准 3 房户型 `BaseStructure` JSON 2221 字符）：宏观摘要 `formatFloorplanTopologyForMacroPrompt` 433 字符（压缩 **80.5%**），单房间文本 `formatRoomTopologyForPrompt` 760 字符（压缩 **65.8%**），均超过 60% 目标。
+  - 留给 PR #1B 的注意事项：
+    - `CAD_BLOCK_LIBRARY` 已有 69 个标准图块，覆盖 `compact / standard / generous` 三档以及 `wardrobe_1200/1800/2400`、`dining_4p/6p` 的 `morphGroup` 形态配对，PR #1B 的 30 功能簇与 45 房间原型可直接引用这些 `block_name`；若个别簇需要额外规格（如贵妃位镜像、转角书桌、双门小冰箱等），可按进度表授权在 PR #1B 中小幅增补 `cadBlocks.ts` 并务必填写 `family3d` 与 `sizeTier`。
+    - `topologyCompiler.ts` 中 `back_rotation_deg` 与 `furnLocalToWorld` 坐标系严格对齐（本地 `-Y` 贴墙，`+Y` 朝室内，北墙 0°、东墙 90°、南墙 180°、西墙 270°、东北 45° 斜墙 45°），PR #1B 功能簇展开与 PR #3A 求解器请沿用同一约定。
 
 ---
 

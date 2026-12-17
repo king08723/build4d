@@ -57,3 +57,12 @@ npm run test:floorplan:e2e -- --case=<case_id>
    ```bash
    npm run test:floorplan:e2e -- --category=<category> --limit=2
    ```
+
+---
+
+## 3. 空间规划 V2（`generate-proposals` 神经符号管线）跨会话接力规范
+
+当任务涉及 `generate-proposals` 空间规划、拆改分区、主动布局求解器（`ergonomicSolverV2`）或三级自治审计报告开发时：
+1. **开场必读**：动代码前必须先读取 [PROGRESS.md](file:///Users/jyy/Documents/antigravityProjects/build4d/docs/neuro-symbolic-v2/PROGRESS.md) 与冻结架构契约 [RFC-V2-ARCHITECTURE.md](file:///Users/jyy/Documents/antigravityProjects/build4d/docs/neuro-symbolic-v2/RFC-V2-ARCHITECTURE.md)。
+2. **严锁批次边界**：单次会话仅允许新建或修改当前指定批次（如 `PR #1A`）授权的文件，严禁跨批次超前改代码，严禁触碰上文第 1 节 `parse-floorplan` 冻结核心层。
+3. **收尾必更**：测试全绿后必须按 `PROGRESS.md` 第 2 节「每棒会话强制收尾四步铁律」更新交接记录并生成原子 Git Commit 检查点。

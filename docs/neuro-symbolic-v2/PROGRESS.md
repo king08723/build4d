@@ -1,0 +1,201 @@
+# Build4D 神经符号空间规划 V2 — 跨会话接力状态表（PROGRESS）
+
+- **工作分支**：`feat/neuro-symbolic-v2`
+- **冻结架构契约**：[RFC-V2-ARCHITECTURE.md](./RFC-V2-ARCHITECTURE.md)
+- **灰度路由开关**：`SPATIAL_PLANNER_ENGINE=v1|v2`（在 PR #4 最终切流前默认保持 `v1`，确保线上现有功能 100% 零回归）
+
+---
+
+## 1. 全局批次进度总览（7 步接力路线）
+
+| 批次代号 | 阶段名称 | 状态 | 核心交付物（严格锁定的爆炸半径） | 自动化门禁状态 | Git Commit 检查点 |
+| --- | --- | --- | --- | --- | --- |
+| **Phase 0** | 准备棒：架构蓝图与接力表落盘 | `[x] done` | `RFC-V2-ARCHITECTURE.md`、`PROGRESS.md`、`AGENTS.md` 指针（零业务代码修改） | 已验证 | 本次提交 |
+| **PR #1A** | Stage 0 拓扑编译器 + 斜墙房间重构 + 分档 CAD 图块与 3D/规则兼容 | `[ ] pending` | `topologyCompiler.ts`、`cadBlocks.ts`、`bim3dCatalog.ts`、`ergonomicRules.ts`、`boqCalculator.ts`、`roomTopology.ts` + 单测 | 待执行 | - |
+| **PR #1B** | 中国住宅领域资产表（三点净距 + 30 功能簇 + 45 房间原型） | `[ ] pending` | `ergonomicBenchmarksZh.ts`、`clusterTemplates.ts`、`archetypeRegistry.ts` + 全量引用完整性单测 | 待执行 | - |
+| **校准点 #1** | *离线人工校准检查点 #1（非运行时）* | `[ ] pending` | *人工审阅微调 `ergonomicBenchmarksZh.ts` 净距静态常量；准备 `benchmarks/planner-eval/` 黄金户型 JSON* | - | - |
+| **PR #2** | Stage 1 宏观拆改 IR + Stage 2 并发单房语义图 IR + V1/V2 路由与单房重生成 API | `[ ] pending` | `spatialIrSchema.ts`、`macroRenovationPlanner.ts`、`roomSemanticPlanner.ts`、`spatialPlannerV2.ts`、`spatialPlanner.ts`、`aiTasks.ts` + Mock 单测 | 待执行 | - |
+| **PR #3A** | Stage 3 自治主动求解器 `ergonomicSolverV2`（A* + 三层能量 + 四轨 SA） | `[ ] pending` | `occupancyGridAStar.ts`、`energyModel.ts`、`ergonomicSolverV2.ts` + 300ms 性能与零删减数学不变量单测 | 待执行 | - |
+| **PR #3B** | Stage 4 语义深化联动（A-05~07）+ 三级自治审计报告 + UI 融合 + CLI 压测器 | `[ ] pending` | `autonomousAudit.ts`、`bimSchema.ts`、`bimNormalizer.ts`、`constructionSync.ts`、`mepAutoGenerator.ts`、`ceilingSolver.ts`、`TriColorAuditPanel.tsx`、`LeftSidebar.tsx`、`scripts/planner-benchmark.ts` | 待执行 | - |
+| **校准点 #2** | *离线人工校准检查点 #2（非运行时）* | `[ ] pending` | *基于 `planner-benchmark.ts` 真实户型跑分表，人工确认/微调四轨实用分权重静态常量* | - | - |
+| **PR #4** | Phase 4 可选 1 轮 VLM 视觉诊断闭环 + V2 默认切流验收 | `[ ] pending` | `planGridRenderer.ts`、`vlmLayoutCritic.ts`、`.env.example`、`spatialPlanner.ts` 默认值切流 + 终局单测 | 待执行 | - |
+
+---
+
+## 2. 每棒会话强制收尾四步铁律（Session Exit Protocol）
+
+每一个新会话在结束汇报前，**必须按顺序完成以下 4 件事**：
+1. **门禁全绿**：运行 `npm run lint`、`npm run test:pipeline`、既有相关单测及本批次新增单测，确认 0 报错。
+2. **严查越界**：运行 `git status -s` 与 `git diff --stat`，确认未触碰本批次允许范围之外的文件（严禁触碰 `services/cv-vectorizer/`、`semanticFloorplanTranslator.ts`、`floorplanProfiles.ts`、`cvToBimAdapter.ts`）。
+3. **更新本文件**：将本批次状态改为 `[x] done`，填写下方对应批次的 **交接记录（Handoff Notes）**（实际导出的核心函数/类型名、单测实测数据、留给下一棒的注意事项）。
+4. **原子提交**：执行 `git add` 与 `git commit -m "feat(planner-v2): <批次代号> ..."` 创建干净的检查点，并把填入 Commit Hash 后的状态一并保存（或在提交说明中清晰标注批次代号），最后向用户输出下一棒可直接复制的启动口令。
+
+---
+
+## 3. 各批次详细边界与交接记录卡
+
+### 【PR #1A】Stage 0 拓扑编译器 + 斜墙房间重构 + 分档 CAD 图块与下游兼容
+- **允许新建文件**：
+  - `src/lib/topologyCompiler.ts`（实现 `RFC-V2-ARCHITECTURE.md` 3.1 节 `compileFloorplanTopology`、`computeWallMepManhattanDistances`、`extractCrossRoomPortals` 及高信噪比房间级文本序列化函数 `formatRoomTopologyForPrompt`）
+  - `src/lib/__tests__/topologyCompiler.test.ts`
+- **允许修改文件**：
+  - `src/shared/cadBlocks.ts`（新增 `sizeTier`、`morphGroup`、`doorClearanceMode`、`wallBackedSeat`、`family3d` 可选字段；扩充至 ~50+ 标准图块，包含推拉门衣柜 `WARDROBE_SLIDING_1800` / `WARDROBE_SLIDING_2400`、靠墙卡座 `DINING_BANQUETTE_4P`、紧凑/标准/宽敞三档沙发/茶几/电视柜/床/浴室柜/淋浴房及模块化水槽/备餐/灶台橱柜段，全部沿用标准前缀）
+  - `src/lib/bim3dCatalog.ts`（按 `family3d` 元数据驱动生成精确 3D 高度与子部件，消除新图块退化为 750mm 高的隐患）
+  - `src/lib/rules/ergonomicRules.ts`（支持 `wallBackedSeat` 免除卡座靠墙侧拉椅净距校验；确保推拉门衣柜按 `clearanceZone.frontMm` 校验）
+  - `src/lib/boqCalculator.ts` & `src/lib/renderCameraSolver.ts`（如有新增 `TATAMI_*` 或 `DINING_BANQUETTE_*` 前缀，补齐定制柜分类与镜头焦点正则）
+  - `src/lib/roomTopology.ts`（升级 `reconstructPostRenovationRooms`：复用 `extractMinimalRoomPolygonsFromWalls` 半边图引擎 + 保留/新增门洞虚拟封口，原生支持正交墙与 45 度斜墙异形户型，同时保留 `base_room_ids` 映射与既有防漏水兜底）
+- **严禁修改文件**：`spatialPlanner.ts`、`aiTasks.ts`、任何前端 `.tsx` 组件、任何 `parse-floorplan` 相关文件。
+- **必过验证命令**：
+  ```bash
+  npm run lint
+  npm run test:pipeline
+  npx tsx src/lib/__tests__/ergonomicSolver.test.ts
+  npx tsx src/lib/__tests__/bimRules.test.ts
+  npx tsx src/lib/__tests__/deliveryExports.test.ts
+  npx tsx src/lib/__tests__/topologyCompiler.test.ts
+  ```
+- **交接记录（完成后由 Agent 填写）**：
+  - 状态：`[ ] pending`
+  - 实际新增/导出符号：*(待填写)*
+  - 单测与载荷压缩率实测：*(待填写)*
+  - 留给 PR #1B 的注意事项：*(待填写)*
+
+---
+
+### 【PR #1B】中国住宅领域资产注册表（净距曲线 + 30 功能簇 + 45 户型原型）
+- **允许新建文件**：
+  - `src/lib/domain/ergonomicBenchmarksZh.ts`（实现三点弹性净距曲线表 `CHINESE_RESIDENTIAL_CLEARANCE_CURVES`、分段惩罚计算纯函数 `evaluateElasticClearancePenalty` 与 MEP 最大管距表）
+  - `src/lib/domain/clusterTemplates.ts`（实现不少于 30 个参数化功能簇 `CLUSTER_TEMPLATES`、`compact / standard / generous` 图块绑定、局部刚体对齐展开函数与 Track B 形态替换映射）
+  - `src/lib/domain/archetypeRegistry.ts`（实现不少于 45 个中国住宅房间布局原型 `ROOM_ARCHETYPE_REGISTRY` 及候选筛选器 `matchCandidateArchetypesForRoom`）
+  - `src/lib/__tests__/domainRegistries.test.ts`（100% 交叉校验每个原型引用的 `cluster_id`、每个簇三档及形态变体引用的 `block_name` 均在 `CAD_BLOCK_LIBRARY` 存在且 3D 高度合法；验证各类净尺寸房间均能匹配到非空候选原型）
+- **允许修改文件**：仅在发现 PR #1A `cadBlocks.ts` 漏掉个别簇必需的单个规格图块时可小幅增补 `src/shared/cadBlocks.ts`。
+- **必过验证命令**：
+  ```bash
+  npm run lint
+  npx tsx src/lib/__tests__/topologyCompiler.test.ts
+  npx tsx src/lib/__tests__/domainRegistries.test.ts
+  ```
+- **交接记录（完成后由 Agent 填写）**：
+  - 状态：`[ ] pending`
+  - 原型总数 / 功能簇总数：*(待填写)*
+  - 留给校准点 #1 与 PR #2 的注意事项：*(待填写)*
+
+---
+
+### 【PR #2】Stage 1 宏观拆改 IR + Stage 2 并发单房语义图 IR + V1/V2 路由与单房重生成
+- **允许新建文件**：
+  - `src/shared/spatialIrSchema.ts`（`MacroRenovationIR`、`RoomSemanticLayoutIR` 及容错修复纯函数 `validateAndRepairMacroIr`、`validateAndRepairRoomSemanticIr`）
+  - `src/server/services/macroRenovationPlanner.ts`（Stage 1 双协议 Schema/Hint + 参数化锚点转 10mm 世界坐标编译器 `compileMacroIrToStructure` + 承重墙/外窗/管井红线硬拦截）
+  - `src/server/services/roomSemanticPlanner.ts`（Stage 2 单房间封闭边界 Prompt 构建器 + `pLimit(3)` 受控并发调度 + `< 2.0m2` 走廊/设备区零 LLM 规则快路径 + `targetRoomIds` 单房间局部重生成支持）
+  - `src/server/services/spatialPlannerV2.ts`（串联 Stage 0 -> Stage 1 -> Stage 2 -> 临时基础初值落位 -> Stage 4 深化，输出 `proposalCount: 1`）
+  - `src/lib/__tests__/spatialIrCompiler.test.ts`
+- **允许修改文件**：
+  - `src/server/services/spatialPlanner.ts`（保留全部 V1 导出不变；新增 `resolvePlannerEngineVersion` 分发开关）
+  - `src/server/routes/aiTasks.ts`（为 `generate-proposals` 挂载分阶段 `JobStageSnapshot[]`；新增 `POST /api/jobs/regenerate-room` 与同步便捷路由 `POST /api/regenerate-room`）
+- **必过验证命令**：
+  ```bash
+  npm run lint
+  npm run test:pipeline
+  npx tsx src/lib/__tests__/spatialPlanner.test.ts
+  npx tsx src/lib/__tests__/spatialIrCompiler.test.ts
+  ```
+- **交接记录（完成后由 Agent 填写）**：
+  - 状态：`[ ] pending`
+  - 实际新增/导出符号与路由端点：*(待填写)*
+  - 留给 PR #3A 的注意事项：*(待填写)*
+
+---
+
+### 【PR #3A】Stage 3 自治主动求解器（`ergonomicSolverV2`）
+- **允许新建文件**：
+  - `src/lib/solver/obb2dFast.ts`（零分配纯数值 OBB 分离轴定理 SAT 重叠面积/最小净距与射线求交工具，供 SA 内循环高频调用）
+  - `src/lib/solver/occupancyGridAStar.ts`（100mm `Uint8Array` 房间占据栅格与二叉堆 A* 动线净宽连通性校验器）
+  - `src/lib/solver/energyModel.ts`（Tier 0 物理红线 + Tier 1 三点分段弹性净距 + Tier 2 簇主轴对齐/门冲视线/采光窗帘盒容差能量函数）
+  - `src/lib/solver/ergonomicSolverV2.ts`（多源 CSP 初始化 + Track A/B/C/D 四轨静默锦标赛簇感知模拟退火 + 10mm 模数吸附精修 + `TrackUtilityScore` 选优 + **严禁静默删减 `must_have` 强断言** + `ClusterFocalAxis[]` 提取）
+  - `src/lib/__tests__/ergonomicSolverV2.test.ts`
+- **允许修改文件**：
+  - `src/server/services/spatialPlannerV2.ts`（将临时初值落位替换为正式 `solveWholeProposalV2`）
+- **必过验证命令**：
+  ```bash
+  npm run lint
+  npx tsx src/lib/__tests__/ergonomicSolver.test.ts
+  npx tsx src/lib/__tests__/ergonomicSolverV2.test.ts
+  npx tsx src/lib/__tests__/spatialIrCompiler.test.ts
+  ```
+- **硬性验收不变量**：
+  1. 任意极限紧凑房间下输出 `must_have` 数量 === 输入 `must_have` 数量（零静默删减）；
+  2. 8 房间全屋四轨求解总耗时 `< 300ms` 且固定 `seed` 下 100% 确定性复现；
+  3. 2950mm 紧凑卧室自动由 Track B/C（推拉门衣柜或单侧贴墙床）胜出且零硬冲突。
+- **交接记录（完成后由 Agent 填写）**：
+  - 状态：`[ ] pending`
+  - 8 房间实测求解耗时（ms）：*(待填写)*
+  - 留给 PR #3B 的注意事项：*(待填写)*
+
+---
+
+### 【PR #3B】Stage 4 语义深化联动、三级自治审计报告、UI 融合与 CLI 基准压测器
+- **允许新建文件**：
+  - `src/lib/autonomousAudit.ts`（纯函数 `evaluateAutonomousProposalAudit`，输出 `hard_conflicts` / `tight_warnings` / `practical_compromises` 与五维 `ProposalSelfScores`，耗时 `< 15ms`）
+  - `scripts/planner-benchmark.ts`（离线 CLI 基准评测套件，支持对 `benchmarks/planner-eval/` 保存的户型批量评测求解质量与耗时并输出 Markdown 对比报表）
+  - `src/lib/__tests__/autonomousAuditAndSync.test.ts`
+- **允许修改文件**：
+  - `src/shared/bimSchema.ts` & `src/shared/bimNormalizer.ts`（挂载可选字段 `audit_report`、`room_semantic_irs`、`focal_axes`、`planner_engine` 及 `FurnitureBlock` 可选语义标签，做好旧存档向后兼容清洗）
+  - `src/lib/constructionSync.ts`、`src/lib/mepAutoGenerator.ts`、`src/lib/ceilingSolver.ts`（消费 `ClusterFocalAxis` 与存活床头柜/高柜角色：A-05 床头双控对齐存活床头柜、全屋插座避开高柜投影实现 `MEP-04` 零红牌；A-06/A-07 吊顶与主灯锁定餐桌/会客轴线）
+  - `src/server/services/spatialPlannerV2.ts`（接入 `autonomousAudit` 与语义深化同步）
+  - `src/components/TriColorAuditPanel.tsx` & `src/components/LeftSidebar.tsx`（在完全保留现场复尺、黄牌豁免与蓝牌隐蔽工程清单的前提下，顶部展示五维自评分与求解实用妥协/紧凑预警/残余冲突卡片及点击定位）
+- **必过验证命令**：
+  ```bash
+  npm run lint
+  npm run build
+  npm run test:pipeline
+  npx tsx src/lib/__tests__/bimRules.test.ts
+  npx tsx src/lib/__tests__/deliveryExports.test.ts
+  npx tsx src/lib/__tests__/autonomousAuditAndSync.test.ts
+  npx tsx scripts/planner-benchmark.ts
+  ```
+- **交接记录（完成后由 Agent 填写）**：
+  - 状态：`[ ] pending`
+  - CLI Benchmark 汇总结果：*(待填写)*
+  - 留给校准点 #2 与 PR #4 的注意事项：*(待填写)*
+
+---
+
+### 【PR #4】Phase 4 可选 1 轮自治 VLM 视觉诊断闭环与 V2 默认切流
+- **允许新建文件**：
+  - `src/server/services/vlmLayoutCritic.ts`（当关键公区/主卧得分 `< 78` 或存在硬冲突且 `supportsVision === true` 时，最多执行 1 轮结构化 `VlmCritiquePatchIR` 修补与局部重解；若新分数未超越原方案则自动回滚，严格保证单调不退化）
+  - `src/lib/__tests__/vlmCritiqueLoop.test.ts`
+- **允许修改文件**：
+  - `src/server/services/planGridRenderer.ts`（新增 `renderDiagnosticPlanPng`，叠加拆改后家具、A* 动线轨迹、视线射线与红/橙冲突高亮）
+  - `src/server/services/spatialPlannerV2.ts`（挂载可选 Stage 4 VLM 诊断闭环）
+  - `src/server/services/spatialPlanner.ts` & `.env.example`（将 `SPATIAL_PLANNER_ENGINE` 默认路由切为 `v2`，保留 `SPATIAL_PLANNER_ENGINE=v1` 一键回退能力）
+- **必过验证命令**：
+  ```bash
+  npm run lint
+  npm run build
+  npm run test:pipeline
+  npx tsx src/lib/__tests__/spatialPlanner.test.ts
+  npx tsx src/lib/__tests__/topologyCompiler.test.ts
+  npx tsx src/lib/__tests__/domainRegistries.test.ts
+  npx tsx src/lib/__tests__/spatialIrCompiler.test.ts
+  npx tsx src/lib/__tests__/ergonomicSolverV2.test.ts
+  npx tsx src/lib/__tests__/autonomousAuditAndSync.test.ts
+  npx tsx src/lib/__tests__/vlmCritiqueLoop.test.ts
+  npx tsx scripts/planner-benchmark.ts
+  ```
+- **交接记录（完成后由 Agent 填写）**：
+  - 状态：`[ ] pending`
+  - 终局验收摘要：*(待填写)*
+
+---
+
+## 4. 新会话标准启动口令（复制即用）
+
+每次开启新会话时，直接粘贴以下指令（仅替换方括号中的批次代号，例如 `【PR #1A】`）：
+
+```text
+请执行 Build4D 神经符号空间规划 V2 的【PR #1A】开发任务：
+1. 先读取 docs/neuro-symbolic-v2/PROGRESS.md 与 docs/neuro-symbolic-v2/RFC-V2-ARCHITECTURE.md，确认当前分支状态与前序已完成接口，严格遵守冻结契约，禁止重新发明字段名。
+2. 仅实施 PROGRESS.md 中【PR #1A】允许新建/修改范围内的文件与对应单元测试，严禁跨阶段超前修改未授权文件，严禁触碰 parse-floorplan 的 CV 核心层。
+3. 完成后必须依次跑通 PROGRESS.md 中列出的全部必过验证命令。
+4. 测试全绿后，按「每棒会话强制收尾四步铁律」更新 docs/neuro-symbolic-v2/PROGRESS.md 的交接记录，并创建一个清晰的 Git Commit 检查点后汇报结果。
+```

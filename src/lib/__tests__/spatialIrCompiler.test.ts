@@ -236,9 +236,10 @@ async function main() {
     assert.equal(ROOM_SEMANTIC_GEMINI_SCHEMA.propertyOrdering?.[0], 'room_id');
   });
 
-  await test('resolvePlannerEngineVersion defaults to v1 and respects explicit / env v2', () => {
-    assert.equal(resolvePlannerEngineVersion(undefined, undefined), 'v1');
+  await test('resolvePlannerEngineVersion defaults to v2 and respects explicit / env v1 fallback', () => {
+    assert.equal(resolvePlannerEngineVersion(undefined, undefined), 'v2');
     assert.equal(resolvePlannerEngineVersion(undefined, 'v2'), 'v2');
+    assert.equal(resolvePlannerEngineVersion(undefined, 'v1'), 'v1');
     assert.equal(resolvePlannerEngineVersion('v2', 'v1'), 'v2');
     assert.equal(resolvePlannerEngineVersion('v1', 'v2'), 'v1');
   });

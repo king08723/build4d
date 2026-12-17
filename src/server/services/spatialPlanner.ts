@@ -19,14 +19,14 @@ export type PlannerEngineVersion = 'v1' | 'v2';
 /**
  * Resolves the spatial planner engine version (`v1` or `v2`).
  * Explicit request parameter takes precedence over `SPATIAL_PLANNER_ENGINE` env var.
- * Defaults to `'v1'` until PR #4 final cutover.
+ * Defaults to `'v2'` (neuro-symbolic V2 engine); set `SPATIAL_PLANNER_ENGINE=v1` for one-click fallback.
  */
 export function resolvePlannerEngineVersion(
   explicitEngine?: string | null,
   envEngine: string | undefined = process.env.SPATIAL_PLANNER_ENGINE
 ): PlannerEngineVersion {
-  const raw = (explicitEngine ?? envEngine ?? 'v1').trim().toLowerCase();
-  return raw === 'v2' ? 'v2' : 'v1';
+  const raw = (explicitEngine ?? envEngine ?? 'v2').trim().toLowerCase();
+  return raw === 'v1' ? 'v1' : 'v2';
 }
 
 const PROPOSAL_ITEM_GEMINI_SCHEMA: Schema = {

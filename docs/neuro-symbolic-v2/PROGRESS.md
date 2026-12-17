@@ -2,7 +2,7 @@
 
 - **工作分支**：`feat/neuro-symbolic-v2`
 - **冻结架构契约**：[RFC-V2-ARCHITECTURE.md](./RFC-V2-ARCHITECTURE.md)
-- **灰度路由开关**：`SPATIAL_PLANNER_ENGINE=v1|v2`（在 PR #4 最终切流前默认保持 `v1`，确保线上现有功能 100% 零回归）
+- **灰度路由开关**：`SPATIAL_PLANNER_ENGINE=v2|v1`（PR #4 已正式切流默认 `v2`，保留 `SPATIAL_PLANNER_ENGINE=v1` 一键回退能力）
 
 ---
 
@@ -18,7 +18,7 @@
 | **PR #3A** | Stage 3 自治主动求解器 `ergonomicSolverV2`（A* + 三层能量 + 四轨 SA） | `[x] done` | `occupancyGridAStar.ts`、`energyModel.ts`、`ergonomicSolverV2.ts` + 300ms 性能与零删减数学不变量单测 | 5/5 全绿 | 本次提交 |
 | **PR #3B** | Stage 4 语义深化联动（A-05~07）+ 三级自治审计报告 + UI 融合 + CLI 压测器 | `[x] done` | `autonomousAudit.ts`、`bimSchema.ts`、`bimNormalizer.ts`、`constructionSync.ts`、`mepAutoGenerator.ts`、`ceilingSolver.ts`、`TriColorAuditPanel.tsx`、`LeftSidebar.tsx`、`scripts/planner-benchmark.ts` | 7/7 全绿 | 本次提交 |
 | **校准点 #2** | *离线人工校准检查点 #2（非运行时）* | `[ ] pending` | *基于 `planner-benchmark.ts` 真实户型跑分表，人工确认/微调四轨实用分权重静态常量* | - | - |
-| **PR #4** | Phase 4 可选 1 轮 VLM 视觉诊断闭环 + V2 默认切流验收 | `[ ] pending` | `planGridRenderer.ts`、`vlmLayoutCritic.ts`、`.env.example`、`spatialPlanner.ts` 默认值切流 + 终局单测 | 待执行 | - |
+| **PR #4** | Phase 4 可选 1 轮 VLM 视觉诊断闭环 + V2 默认切流验收 | `[x] done` | `planGridRenderer.ts`、`vlmLayoutCritic.ts`、`.env.example`、`spatialPlanner.ts` 默认值切流 + 终局单测 | 11/11 全绿 | 本次提交 |
 
 ---
 
@@ -234,8 +234,15 @@
   npx tsx scripts/planner-benchmark.ts
   ```
 - **交接记录（完成后由 Agent 填写）**：
-  - 状态：`[ ] pending`
-  - 终局验收摘要：*(待填写)*
+  - 状态：`[x] done`
+  - 实际新增/导出符号：
+    - `src/server/services/planGridRenderer.ts`：完整保留既有 `renderPlanningGridPng`，新增导出 `DiagnosticPathOverlay`、`DiagnosticSightlineOverlay`、`RenderDiagnosticPlanParams`、`buildDiagnosticPlanSvg` 与 `renderDiagnosticPlanPng`（叠加拆改后墙体与门扇、旋转家具 OBB 与本地 `+Y` 朝向指示、100mm A* 动线轨迹、功能簇主轴与门洞视线射线、以及红/橙冲突高亮与评分头）。
+    - `src/server/services/vlmLayoutCritic.ts`：导出 `VLM_CRITIQUE_SCORE_THRESHOLD`（78）、`VlmPatchActionKind`、`VlmNodePatchAction`、`VlmCritiquePatchIR`、双协议 `VLM_CRITIQUE_PATCH_GEMINI_SCHEMA` / `VLM_CRITIQUE_PATCH_OPENAI_JSON_HINT`、`VLM_CRITIQUE_SYSTEM_PROMPT`、`VlmCritiqueTriggerDecision`、`shouldTriggerVlmCritique`、`isCritiqueCandidateStrictlyBetter`、`ApplyVlmPatchesResult`、`applyVlmCritiquePatches`（硬拦截任何删除 `must_have` 节点的尝试及越界非目标房间修补）、`buildVlmCritiquePrompt`、`VlmCritiqueLoopResult` 与 `runVlmCritiqueLoop`（严格最多 1 轮、仅局部重解受影响房间、新分数未超越原方案自动回滚）。
+    - `src/server/services/spatialPlannerV2.ts`：`runSpatialPlanningV2` 已挂载可选 Stage 4 VLM 诊断闭环（`enableVlmCritique` 默认 `true`，在 `supportsVision === false` 或方案健康达标时零开销跳过，并在结果中暴露 `vlmCritique`）。
+    - `src/server/services/spatialPlanner.ts` & `.env.example`：保留全部 V1 导出不变，将 `resolvePlannerEngineVersion` 默认路由正式切为 `'v2'`，保留 `SPATIAL_PLANNER_ENGINE=v1` 与请求参数 `plannerEngine: 'v1'` 一键回退能力；`.env.example` 新增 `SPATIAL_PLANNER_ENGINE=v2` 说明。
+  - 终局验收摘要（11/11 全绿）：
+    - `npm run lint`（`tsc --noEmit`）0 报错、`npm run build`（184ms）成功、`npm run test:pipeline` 9/9、`spatialPlanner.test.ts` 8/8、`topologyCompiler.test.ts` 5/5、`domainRegistries.test.ts` 5/5、`spatialIrCompiler.test.ts` 6/6（同步更新 `resolvePlannerEngineVersion` 默认 `v2` 断言）、`ergonomicSolverV2.test.ts` 6/6（8 房求解 11.36ms/8.54ms）、`autonomousAuditAndSync.test.ts` 5/5（审计 0.59ms）、`vlmCritiqueLoop.test.ts` 9/9（覆盖双协议 Schema、默认 v2/一键回退 v1、诊断图 PNG 渲染、触发门槛、红线拦截删除 `must_have`、单调不退化自动回滚、正向修补采纳与非目标房间零波及、V2 端到端集成）、`scripts/planner-benchmark.ts` 4/4 全通过（最大求解 26.63ms、最大审计 0.82ms、零删减 100% PASS、`MEP-04` 红牌 0）。
+    - 至此，Build4D 神经符号空间规划 V2 全部 6 个开发批次（Phase 0、PR #1A、PR #1B、PR #2、PR #3A、PR #3B、PR #4）已全部开发并验收闭环；仅余 2 个离线人工参数校准点（校准点 #1 / #2）可随时按真实户型跑分表按需微调。
 
 ---
 

@@ -47,6 +47,10 @@ import type { ResolvedSlotRuntime, VisionAdapter } from '../providers/types';
 import { defaultVisionAdapter } from '../providers/visionAdapter';
 import { runMacroRenovationStage } from './macroRenovationPlanner';
 import { runRoomSemanticPlanningStage } from './roomSemanticPlanner';
+import {
+  type VlmCritiqueLoopResult,
+  runVlmCritiqueLoop,
+} from './vlmLayoutCritic';
 
 export type PlannerV2StageStatus = 'running' | 'completed' | 'skipped' | 'failed';
 
@@ -323,6 +327,7 @@ export interface SpatialPlanningV2Result {
   roomIrs: Record<string, RoomSemanticLayoutIR>;
   postTopology: CompiledFloorplanTopology;
   solveResult: WholeProposalSolveResultV2;
+  vlmCritique?: VlmCritiqueLoopResult;
   warnings: string[];
   llmCallCount: number;
   fastPathRoomIds: string[];
@@ -333,6 +338,7 @@ export async function runSpatialPlanningV2(params: {
   clientBrief?: string;
   runtime: ResolvedSlotRuntime;
   visionAdapter?: VisionAdapter;
+  enableVlmCritique?: boolean;
   onProgress?: (msg: string) => void;
   onStageChange?: PlannerV2StageCallback;
 }): Promise<SpatialPlanningV2Result> {
@@ -341,6 +347,7 @@ export async function runSpatialPlanningV2(params: {
     clientBrief,
     runtime,
     visionAdapter = defaultVisionAdapter,
+    enableVlmCritique = true,
     onProgress,
     onStageChange,
   } = params;
@@ -483,27 +490,65 @@ export async function runSpatialPlanningV2(params: {
     roomIrs: stage2Result.roomIrs,
     solveResult,
   });
-  const enriched: DesignProposal = {
+  let finalProposal: DesignProposal = {
     ...enrichedBase,
     audit_report: auditReport,
     room_semantic_irs: stage2Result.roomIrs,
     focal_axes: solveResult.focal_axes,
     planner_engine: 'v2',
   };
+  let finalRoomIrs = stage2Result.roomIrs;
+  let finalSolveResult = solveResult;
+  let finalAuditReport = auditReport;
+  let vlmCritique: VlmCritiqueLoopResult | undefined;
+
+  // Phase 4: Optional single-round autonomous VLM visual critique & monotonic patch loop
+  if (enableVlmCritique) {
+    vlmCritique = await runVlmCritiqueLoop({
+      document,
+      proposal: finalProposal,
+      postTopology,
+      roomIrs: finalRoomIrs,
+      solveResult: finalSolveResult,
+      auditReport: finalAuditReport,
+      clientBrief,
+      runtime,
+      visionAdapter,
+      onProgress: (msg) => {
+        onProgress?.(msg);
+        onStageChange?.('construction_sync', 'running', msg);
+      },
+    });
+    warnings.push(...vlmCritique.warnings);
+    if (vlmCritique.accepted) {
+      finalProposal = vlmCritique.proposal;
+      finalRoomIrs = vlmCritique.roomIrs;
+      finalSolveResult = vlmCritique.solveResult;
+      finalAuditReport = vlmCritique.auditReport;
+    }
+  }
+
+  const critiqueSuffix = vlmCritique?.accepted
+    ? `，VLM 视觉闭环提升至 ${finalAuditReport.scores.overall} 分`
+    : vlmCritique?.rolledBack
+      ? '，VLM 候选未超越原方案已自动回滚'
+      : '';
+
   onStageChange?.(
     'construction_sync',
     'completed',
-    `已完成施工图深化同步与自治审计（综合自评 ${auditReport.scores.overall} 分，残余硬冲突 ${auditReport.hard_conflicts.length} 项）`
+    `已完成施工图深化同步与自治审计（综合自评 ${finalAuditReport.scores.overall} 分，残余硬冲突 ${finalAuditReport.hard_conflicts.length} 项${critiqueSuffix}）`
   );
 
   return {
-    proposals: [enriched],
+    proposals: [finalProposal],
     macroIr: macroResult.ir,
-    roomIrs: stage2Result.roomIrs,
+    roomIrs: finalRoomIrs,
     postTopology,
-    solveResult,
+    solveResult: finalSolveResult,
+    vlmCritique,
     warnings,
-    llmCallCount: 1 + stage2Result.llmCallCount,
+    llmCallCount: 1 + stage2Result.llmCallCount + (vlmCritique?.llmCalls ?? 0),
     fastPathRoomIds: stage2Result.fastPathRoomIds,
   };
 }

@@ -5,11 +5,14 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Crosshair,
+  Gauge,
   ShieldAlert,
+  Sparkles,
   Wrench,
 } from 'lucide-react';
 import {
   polygonCentroid,
+  type AutonomousAuditEntry,
   type BimDocument,
   type DesignProposal,
   type Point2D,
@@ -37,6 +40,18 @@ export interface TriColorAuditPanelProps {
 }
 
 type AuditTab = 'red' | 'yellow' | 'blue';
+type V2AuditBucket = 'hard_conflict' | 'tight_warning' | 'practical_compromise';
+
+const V2_SCORE_AXES: Array<{
+  key: 'feasibility' | 'ergonomics' | 'circulation' | 'storage_efficiency' | 'daylight_sightline';
+  label: string;
+}> = [
+  { key: 'feasibility', label: '可行性' },
+  { key: 'ergonomics', label: '人体工学' },
+  { key: 'circulation', label: '动线连通' },
+  { key: 'storage_efficiency', label: '收纳效率' },
+  { key: 'daylight_sightline', label: '采光视线' },
+];
 
 export const TriColorAuditPanel: React.FC<TriColorAuditPanelProps> = ({
   document,
@@ -76,6 +91,9 @@ export const TriColorAuditPanel: React.FC<TriColorAuditPanelProps> = ({
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [waiveTargetId, setWaiveTargetId] = useState<string | null>(null);
   const [waiveReasonDraft, setWaiveReasonDraft] = useState<string>('');
+  const [v2Bucket, setV2Bucket] = useState<V2AuditBucket>('practical_compromise');
+
+  const auditReport = proposal?.audit_report;
 
   // Clear stale inline draft inputs whenever active proposal changes
   useEffect(() => {
@@ -83,7 +101,23 @@ export const TriColorAuditPanel: React.FC<TriColorAuditPanelProps> = ({
     setNoteDrafts({});
     setWaiveTargetId(null);
     setWaiveReasonDraft('');
-  }, [proposal?.proposal_id]);
+    if (proposal?.audit_report) {
+      if (proposal.audit_report.hard_conflicts.length > 0) {
+        setV2Bucket('hard_conflict');
+      } else if (proposal.audit_report.tight_warnings.length > 0) {
+        setV2Bucket('tight_warning');
+      } else {
+        setV2Bucket('practical_compromise');
+      }
+    }
+  }, [proposal?.proposal_id, proposal?.audit_report]);
+
+  const activeV2Entries: AutonomousAuditEntry[] = useMemo(() => {
+    if (!auditReport) return [];
+    if (v2Bucket === 'hard_conflict') return auditReport.hard_conflicts;
+    if (v2Bucket === 'tight_warning') return auditReport.tight_warnings;
+    return auditReport.practical_compromises;
+  }, [auditReport, v2Bucket]);
 
   const focusChecklistItem = (item: SiteChecklistItem) => {
     if (item.relatedEntityId) {
@@ -128,6 +162,176 @@ export const TriColorAuditPanel: React.FC<TriColorAuditPanelProps> = ({
 
   return (
     <div className="space-y-2.5">
+      {/* V2 Neuro-Symbolic 5-Axis Self-Score & 3-Tier Autonomous Solver Audit */}
+      {auditReport && (
+        <div
+          className="rounded-md border p-2.5 space-y-2"
+          style={{
+            backgroundColor: 'var(--surface-card)',
+            borderColor: 'var(--border-hairline)',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Gauge className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <span
+                className="text-[11px] font-semibold truncate"
+                style={{ color: 'var(--ink-primary)' }}
+              >
+                V2 神经符号自评
+              </span>
+              <span className="px-1 py-0.5 rounded bg-slate-100 font-mono text-[9px] text-slate-500">
+                {auditReport.solver_elapsed_ms}ms
+              </span>
+            </div>
+            <div className="flex items-baseline gap-0.5 shrink-0">
+              <span
+                className={`font-mono text-sm font-bold tabular-nums ${
+                  auditReport.scores.overall >= 85
+                    ? 'text-emerald-600'
+                    : auditReport.scores.overall >= 70
+                      ? 'text-amber-600'
+                      : 'text-red-600'
+                }`}
+              >
+                {auditReport.scores.overall}
+              </span>
+              <span className="text-[10px] font-mono text-slate-400">/100</span>
+            </div>
+          </div>
+
+          {/* 5-Axis Compact Score Bars */}
+          <div className="grid grid-cols-5 gap-1">
+            {V2_SCORE_AXES.map((axis) => {
+              const val = auditReport.scores[axis.key];
+              const barColor =
+                val >= 85 ? 'bg-emerald-500' : val >= 70 ? 'bg-amber-500' : 'bg-red-500';
+              return (
+                <div
+                  key={axis.key}
+                  className="rounded px-1 py-1 text-center"
+                  style={{ backgroundColor: 'var(--surface-subtle)' }}
+                >
+                  <div className="text-[9px] text-slate-500 truncate">{axis.label}</div>
+                  <div className="font-mono text-[10px] font-semibold tabular-nums text-slate-800">
+                    {Math.round(val)}
+                  </div>
+                  <div className="mt-0.5 h-1 w-full rounded-full bg-slate-200 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${barColor}`}
+                      style={{ width: `${Math.max(4, Math.min(100, val))}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* 3-Tier Solver Audit Bucket Switcher */}
+          <div className="grid grid-cols-3 gap-1">
+            <button
+              type="button"
+              onClick={() => setV2Bucket('hard_conflict')}
+              className={`h-6 px-1 rounded text-[10px] font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                v2Bucket === 'hard_conflict'
+                  ? 'bg-red-50 text-red-700 ring-1 ring-red-300'
+                  : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <span>残余冲突</span>
+              <span className="font-mono tabular-nums">{auditReport.hard_conflicts.length}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setV2Bucket('tight_warning')}
+              className={`h-6 px-1 rounded text-[10px] font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                v2Bucket === 'tight_warning'
+                  ? 'bg-amber-50 text-amber-700 ring-1 ring-amber-300'
+                  : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <span>紧凑预警</span>
+              <span className="font-mono tabular-nums">{auditReport.tight_warnings.length}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setV2Bucket('practical_compromise')}
+              className={`h-6 px-1 rounded text-[10px] font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                v2Bucket === 'practical_compromise'
+                  ? 'bg-blue-50 text-blue-700 ring-1 ring-blue-300'
+                  : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Sparkles className="w-2.5 h-2.5 shrink-0" />
+              <span>实用妥协</span>
+              <span className="font-mono tabular-nums">
+                {auditReport.practical_compromises.length}
+              </span>
+            </button>
+          </div>
+
+          {/* Active V2 Bucket Cards (Click to Focus Canvas) */}
+          {activeV2Entries.length === 0 ? (
+            <div className="py-1.5 px-2 rounded bg-slate-50 text-[10px] text-slate-500 text-center">
+              {v2Bucket === 'hard_conflict'
+                ? '四轨求解已实现零残余硬冲突'
+                : v2Bucket === 'tight_warning'
+                  ? '暂无紧凑通道预警'
+                  : '全屋均以 Track A 舒适标准落位，无需实用妥协'}
+            </div>
+          ) : (
+            <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+              {activeV2Entries.map((entry) => {
+                const badgeClass =
+                  entry.level === 'hard_conflict'
+                    ? 'bg-red-100 text-red-700'
+                    : entry.level === 'tight_warning'
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-blue-100 text-blue-700';
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    onClick={() => onFocusIssue(entry.focus_point)}
+                    className="w-full text-left p-2 rounded border hover:bg-slate-50 transition-colors cursor-pointer space-y-1"
+                    style={{ borderColor: 'var(--border-hairline)' }}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1 min-w-0">
+                        <span className="text-[10px] font-semibold text-slate-800 truncate">
+                          {entry.room_label || entry.room_id}
+                        </span>
+                        <span
+                          className={`px-1 py-0.5 rounded font-mono text-[9px] font-semibold ${badgeClass}`}
+                        >
+                          Track {entry.winning_track}
+                        </span>
+                      </div>
+                      <span className="font-mono text-[9px] text-slate-400 shrink-0 flex items-center gap-0.5">
+                        <Crosshair className="w-2.5 h-2.5" />
+                        {entry.rule_code}
+                      </span>
+                    </div>
+                    <p className="text-[10px] leading-relaxed text-slate-600">{entry.summary_zh}</p>
+                    {entry.actual_mm !== undefined && entry.standard_mm !== undefined && (
+                      <div className="flex items-center justify-between font-mono text-[9px] tabular-nums text-slate-500">
+                        <span>实测 {entry.actual_mm}mm</span>
+                        <span>基准 {entry.standard_mm}mm</span>
+                      </div>
+                    )}
+                    {entry.suggested_manual_fix_zh && (
+                      <div className="text-[9px] text-slate-500 italic">
+                        建议：{entry.suggested_manual_fix_zh}
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Architectural Studio Tri-Color Segmented Tabs */}
       <div
         className="grid grid-cols-3 gap-1 p-1 rounded-md border"

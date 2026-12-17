@@ -6,6 +6,7 @@ import {
   type BimMeta,
   type CeilingPlanData,
   type CeilingZone,
+  type ClusterFocalAxis,
   type CurtainBox,
   type DesignProposal,
   type FurnitureBlock,
@@ -139,7 +140,8 @@ export function generateCeilingAndLightingPlan(
   meta: BimMeta,
   base: BaseStructure,
   proposal: DesignProposal,
-  providedPostRooms?: PostRenovationRoom[]
+  providedPostRooms?: PostRenovationRoom[],
+  providedFocalAxes?: ClusterFocalAxis[]
 ): CeilingPlanData {
   const slabHeight =
     meta.slab_height_mm && meta.slab_height_mm >= 2400 ? meta.slab_height_mm : DEFAULT_SLAB_HEIGHT_MM;
@@ -148,6 +150,7 @@ export function generateCeilingAndLightingPlan(
   const netRawHeight = slabHeight - floorBuildup;
 
   const postRooms = providedPostRooms || reconstructPostRenovationRooms(base, proposal);
+  const focalAxes = providedFocalAxes ?? proposal.focal_axes ?? [];
   const wallMap = new Map<string, Wall>();
   for (const w of base.walls) wallMap.set(w.id, w);
 
@@ -241,6 +244,12 @@ export function generateCeilingAndLightingPlan(
     const roomH = bb.maxY - bb.minY;
     const centroid = polygonCentroid(room.polygon);
     const furnInRoom = proposal.furniture_blocks.filter((f) => pointInPolygon2D(f.insert_point, room.polygon));
+    const roomFocalAxes = focalAxes.filter(
+      (ax) =>
+        ax.room_id === room.id ||
+        (room.base_room_ids && room.base_room_ids.includes(ax.room_id)) ||
+        pointInPolygon2D(ax.center, room.polygon)
+    );
 
     // Find beams intersecting this room's bounding box
     const roomBeams = base.beams.filter((b) => {
@@ -438,8 +447,48 @@ export function generateCeilingAndLightingPlan(
         addLight('panel_light', centroid, '24W 4000K', '厨房防油污平板灯');
       }
     } else if (room.function_kind === 'bedroom') {
-      const bed = furnInRoom.find((f) => f.block_name.toUpperCase().includes('BED'));
-      if (bed) {
+      const bedAxis = roomFocalAxes.find((ax) => ax.kind === 'bed_headboard');
+      const bedFromAxis =
+        bedAxis && bedAxis.anchor_furniture_indices.length > 0
+          ? proposal.furniture_blocks[bedAxis.anchor_furniture_indices[0]]
+          : undefined;
+      const bed = bedFromAxis || furnInRoom.find((f) => f.block_name.toUpperCase().includes('BED'));
+      if (bedAxis && bed) {
+        // Semantic focal-axis alignment: place bed-foot anti-glare downlight along headboard -> foot axis
+        const [dx, dy] = bedAxis.primary_dir;
+        const dirLen = Math.hypot(dx, dy) || 1;
+        const fx = dx / dirLen;
+        const fy = dy / dirLen;
+        const rx = -fy;
+        const ry = fx;
+        const footPos: Point2D = [
+          Math.round((bedAxis.center[0] + fx * bed.depth * 0.28) / 10) * 10,
+          Math.round((bedAxis.center[1] + fy * bed.depth * 0.28) / 10) * 10,
+        ];
+        addLight('downlight', footPos, '12W 3500K 防眩', '床尾防眩主筒灯', undefined, bed);
+        addLight(
+          'spotlight',
+          [
+            Math.round((bedAxis.center[0] + fx * bed.depth * 0.35 - rx * bed.width * 0.45) / 10) * 10,
+            Math.round((bedAxis.center[1] + fy * bed.depth * 0.35 - ry * bed.width * 0.45) / 10) * 10,
+          ],
+          '7W 3000K',
+          '洗墙射灯',
+          undefined,
+          bed
+        );
+        addLight(
+          'spotlight',
+          [
+            Math.round((bedAxis.center[0] + fx * bed.depth * 0.35 + rx * bed.width * 0.45) / 10) * 10,
+            Math.round((bedAxis.center[1] + fy * bed.depth * 0.35 + ry * bed.width * 0.45) / 10) * 10,
+          ],
+          '7W 3000K',
+          '洗墙射灯',
+          undefined,
+          bed
+        );
+      } else if (bed) {
         // Place main/recessed lights at bed foot 1/3 line to avoid pillow glare!
         addLight('downlight', localToWorld(bed, 0, bed.depth * 0.28), '12W 3500K 防眩', '床尾防眩主筒灯', undefined, bed);
         addLight('spotlight', localToWorld(bed, -bed.width * 0.45, bed.depth * 0.35), '7W 3000K', '洗墙射灯', undefined, bed);
@@ -452,9 +501,16 @@ export function generateCeilingAndLightingPlan(
         addLight('spotlight', localToWorld(wardrobe, 0, wardrobe.depth / 2 + 320), '7W 3500K', '衣柜前洗墙射灯', undefined, wardrobe);
       }
     } else if (room.function_kind === 'living' || room.function_kind === 'ldk' || room.function_kind === 'dining') {
-      // Dining chandelier anchored directly on dining table
-      const dining = furnInRoom.find((f) => f.block_name.toUpperCase().includes('DINING'));
-      if (dining) {
+      // Dining chandelier locked onto `dining_table` ClusterFocalAxis when available (A-06/A-07 semantic sync)
+      const diningAxis = roomFocalAxes.find((ax) => ax.kind === 'dining_table');
+      const diningFromAxis =
+        diningAxis && diningAxis.anchor_furniture_indices.length > 0
+          ? proposal.furniture_blocks[diningAxis.anchor_furniture_indices[0]]
+          : undefined;
+      const dining = diningFromAxis || furnInRoom.find((f) => f.block_name.toUpperCase().includes('DINING'));
+      if (diningAxis) {
+        addLight('pendant', diningAxis.center, '36W 3000K 吊灯', '餐厅主吊灯', undefined, dining);
+      } else if (dining) {
         addLight('pendant', dining.insert_point, '36W 3000K 吊灯', '餐厅主吊灯', undefined, dining);
       }
 
@@ -466,9 +522,58 @@ export function generateCeilingAndLightingPlan(
         addLight('spotlight', localToWorld(tv, tv.width * 0.36, 180), '7W 3500K', '电视墙洗墙射灯', undefined, tv);
       }
 
-      // Sofa / living linear magnetic track or balanced downlight grid
-      const sofa = furnInRoom.find((f) => f.block_name.toUpperCase().includes('SOFA'));
-      if (sofa) {
+      // Living seating linear magnetic track & downlights locked onto `living_seating` ClusterFocalAxis when available
+      const livingAxis = roomFocalAxes.find((ax) => ax.kind === 'living_seating');
+      const sofaFromAxis =
+        livingAxis && livingAxis.anchor_furniture_indices.length > 0
+          ? proposal.furniture_blocks[livingAxis.anchor_furniture_indices[0]]
+          : undefined;
+      const sofa = sofaFromAxis || furnInRoom.find((f) => f.block_name.toUpperCase().includes('SOFA'));
+      if (livingAxis && sofa) {
+        const [dx, dy] = livingAxis.primary_dir;
+        const dirLen = Math.hypot(dx, dy) || 1;
+        const fx = dx / dirLen;
+        const fy = dy / dirLen;
+        // Lateral axis perpendicular to seating->TV primary direction
+        const lx = -fy;
+        const ly = fx;
+        const trackHalfSpan = Math.max(600, Math.round(sofa.width * 0.38));
+        const trackCenter: Point2D = [
+          livingAxis.center[0] + fx * Math.round(sofa.depth * 0.55),
+          livingAxis.center[1] + fy * Math.round(sofa.depth * 0.55),
+        ];
+        const trackL: Point2D = [
+          Math.round((trackCenter[0] - lx * trackHalfSpan) / 10) * 10,
+          Math.round((trackCenter[1] - ly * trackHalfSpan) / 10) * 10,
+        ];
+        const trackR: Point2D = [
+          Math.round((trackCenter[0] + lx * trackHalfSpan) / 10) * 10,
+          Math.round((trackCenter[1] + ly * trackHalfSpan) / 10) * 10,
+        ];
+        addLight('linear_strip', trackL, '36W 3500K 磁吸轨道', '客厅磁吸泛光轨道', trackR, sofa);
+        addLight(
+          'downlight',
+          [
+            Math.round((livingAxis.center[0] - lx * sofa.width * 0.3 - fx * sofa.depth * 0.15) / 10) * 10,
+            Math.round((livingAxis.center[1] - ly * sofa.width * 0.3 - fy * sofa.depth * 0.15) / 10) * 10,
+          ],
+          '9W 3500K',
+          '沙发区防眩筒灯',
+          undefined,
+          sofa
+        );
+        addLight(
+          'downlight',
+          [
+            Math.round((livingAxis.center[0] + lx * sofa.width * 0.3 - fx * sofa.depth * 0.15) / 10) * 10,
+            Math.round((livingAxis.center[1] + ly * sofa.width * 0.3 - fy * sofa.depth * 0.15) / 10) * 10,
+          ],
+          '9W 3500K',
+          '沙发区防眩筒灯',
+          undefined,
+          sofa
+        );
+      } else if (sofa) {
         const trackL = localToWorld(sofa, -sofa.width * 0.38, sofa.depth * 0.55);
         const trackR = localToWorld(sofa, sofa.width * 0.38, sofa.depth * 0.55);
         addLight('linear_strip', trackL, '36W 3500K 磁吸轨道', '客厅磁吸泛光轨道', trackR, sofa);
@@ -499,8 +604,15 @@ export function generateCeilingAndLightingPlan(
     } else {
       // Study / Balcony / Storage
       addLight('downlight', centroid, '12W 4000K', `${room.label}主灯`);
-      const desk = furnInRoom.find((f) => f.block_name.toUpperCase().includes('DESK'));
-      if (desk) {
+      const deskAxis = roomFocalAxes.find((ax) => ax.kind === 'study_desk');
+      const deskFromAxis =
+        deskAxis && deskAxis.anchor_furniture_indices.length > 0
+          ? proposal.furniture_blocks[deskAxis.anchor_furniture_indices[0]]
+          : undefined;
+      const desk = deskFromAxis || furnInRoom.find((f) => f.block_name.toUpperCase().includes('DESK'));
+      if (deskAxis) {
+        addLight('spotlight', deskAxis.center, '9W 4000K', '书桌重点照明', undefined, desk);
+      } else if (desk) {
         addLight('spotlight', localToWorld(desk, 0, 0), '9W 4000K', '书桌重点照明', undefined, desk);
       }
     }
@@ -525,12 +637,30 @@ export function generateCeilingAndLightingPlan(
         roomSwitchMepIds.push(bestSw.id);
       }
 
-      // Bedrooms automatically get 2-way switching linked to bedside switch
+      // Bedrooms automatically get 2-way switching linked to surviving bedside switch
       if (room.function_kind === 'bedroom') {
-        const bedsideInRoom = bedsidePoints.find((bp) => pointInPolygon2D(bp.position, room.polygon));
-        if (bedsideInRoom) {
-          roomSwitches.push(bedsideInRoom.position);
-          roomSwitchMepIds.push(bedsideInRoom.id);
+        const bedsideCandidates = bedsidePoints.filter((bp) => pointInPolygon2D(bp.position, room.polygon));
+        const bedAxis = roomFocalAxes.find((ax) => ax.kind === 'bed_headboard');
+        let chosenBedside = bedsideCandidates[0];
+        if (
+          bedAxis &&
+          bedAxis.surviving_nightstand_indices &&
+          bedAxis.surviving_nightstand_indices.length > 0 &&
+          bedsideCandidates.length > 1
+        ) {
+          const ns = proposal.furniture_blocks[bedAxis.surviving_nightstand_indices[0]];
+          if (ns) {
+            chosenBedside = bedsideCandidates.reduce((best, cur) =>
+              Math.hypot(cur.position[0] - ns.insert_point[0], cur.position[1] - ns.insert_point[1]) <
+              Math.hypot(best.position[0] - ns.insert_point[0], best.position[1] - ns.insert_point[1])
+                ? cur
+                : best
+            );
+          }
+        }
+        if (chosenBedside) {
+          roomSwitches.push(chosenBedside.position);
+          roomSwitchMepIds.push(chosenBedside.id);
         }
       }
 

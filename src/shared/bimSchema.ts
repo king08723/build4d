@@ -468,6 +468,12 @@ export interface FurnitureBlock {
   z_max_mm?: number;
   phase?: ConstructionPhase;
   clearance_envelope?: ClearanceEnvelopeSpec;
+  /** V2 neuro-symbolic semantic tags (RFC Section 3.6) */
+  semantic_node_id?: string;
+  cluster_id?: string;
+  semantic_role?: string;
+  requirement_level?: 'must_have' | 'optional';
+  morphed_from?: string;
 }
 
 export type ProposalMepSystem = 'electrical' | 'plumbing';
@@ -832,6 +838,59 @@ export interface PavingPlanData {
   avg_waste_percent: number;
 }
 
+// ============================================================================
+// Neuro-Symbolic V2 Autonomous Audit & Semantic Focal Axes (RFC Section 3.6)
+// ============================================================================
+
+export type AutonomousAuditLevel = 'hard_conflict' | 'tight_warning' | 'practical_compromise';
+
+export interface AutonomousAuditEntry {
+  id: string;
+  level: AutonomousAuditLevel;
+  room_id: string;
+  room_label: string;
+  rule_code: string;
+  winning_track: 'A' | 'B' | 'C' | 'D';
+  actual_mm?: number;
+  standard_mm?: number;
+  focus_point: Point2D;
+  dimension_line?: { p1: Point2D; p2: Point2D; actualMm: number; requiredMm: number };
+  related_block_names: string[];
+  summary_zh: string;
+  suggested_manual_fix_zh?: string;
+}
+
+export interface ProposalSelfScores {
+  overall: number;
+  feasibility: number;
+  ergonomics: number;
+  circulation: number;
+  storage_efficiency: number;
+  daylight_sightline: number;
+}
+
+export interface AutonomousProposalAudit {
+  engine_version: 'neuro_symbolic_v2';
+  generated_at: number;
+  upstream_fingerprint: string;
+  solver_elapsed_ms: number;
+  winning_track_by_room: Record<string, 'A' | 'B' | 'C' | 'D'>;
+  scores: ProposalSelfScores;
+  hard_conflicts: AutonomousAuditEntry[];
+  tight_warnings: AutonomousAuditEntry[];
+  practical_compromises: AutonomousAuditEntry[];
+}
+
+export interface ClusterFocalAxis {
+  room_id: string;
+  cluster_id: string;
+  kind: 'living_seating' | 'dining_table' | 'bed_headboard' | 'study_desk' | 'kitchen_work_line';
+  center: Point2D;
+  primary_dir: Point2D;
+  anchor_furniture_indices: number[];
+  surviving_nightstand_indices?: number[];
+}
+
 export interface DesignProposal {
   proposal_id: string;
   proposal_name: string;
@@ -854,6 +913,14 @@ export interface DesignProposal {
   site_checklist?: SiteChecklistItem[];
   /** Waived yellow warning records keyed by deterministic issue.id; auto-invalidated on worsening or red escalation */
   waived_issue_ids?: Record<string, WaivedIssueRecord>;
+  /** V2 neuro-symbolic autonomous 3-tier audit report & 5-axis self-scores (RFC Section 3.6) */
+  audit_report?: AutonomousProposalAudit;
+  /** V2 per-room semantic layout IRs for isolated single-room regeneration */
+  room_semantic_irs?: Record<string, import('./spatialIrSchema').RoomSemanticLayoutIR>;
+  /** V2 cluster focal axes driving A-05 MEP & A-06/A-07 ceiling/lighting semantic sync */
+  focal_axes?: ClusterFocalAxis[];
+  /** Planner engine version that produced this proposal */
+  planner_engine?: 'v1' | 'v2';
 }
 
 export interface DesignPlanAsset {

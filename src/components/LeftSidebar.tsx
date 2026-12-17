@@ -1996,7 +1996,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 {complianceReport && complianceReport.issues ? (
                   <div className="pt-2.5 border-t border-slate-200/80 space-y-2">
                     <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-semibold text-slate-700">三色防踩坑体检</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold text-slate-700">三色防踩坑体检</span>
+                        {activeProposal?.audit_report && (
+                          <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 font-mono text-[9px] font-semibold tabular-nums">
+                            V2 {activeProposal.audit_report.scores.overall}分
+                          </span>
+                        )}
+                      </div>
                       <span className="font-mono tabular-nums text-[10px] text-slate-500">
                         红{complianceReport.redCount ?? 0} · 黄{complianceReport.yellowCount ?? 0} · 蓝
                         {complianceReport.blueCount ?? 0}

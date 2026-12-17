@@ -2,17 +2,25 @@ import {
   CURRENT_BIM_SCHEMA_VERSION,
   DEFAULT_FLOOR_BUILDUP_MM,
   DEFAULT_SLAB_HEIGHT_MM,
+  type AutonomousAuditEntry,
+  type AutonomousAuditLevel,
+  type AutonomousProposalAudit,
   type BimDocument,
+  type ClusterFocalAxis,
   type ConstructionPhase,
   type DataProvenance,
   type DesignProposal,
+  type FurnitureBlock,
   type MeasurementMode,
+  type Point2D,
   type PostRenovationRoom,
+  type ProposalSelfScores,
   type Room,
   type RoomFinishOffset,
   type RoomFunctionKind,
   type WaivedIssueRecord,
 } from './bimSchema';
+import type { RoomSemanticLayoutIR } from './spatialIrSchema';
 
 const VALID_PHASES = new Set<ConstructionPhase>([
   'demolition',
@@ -187,14 +195,244 @@ function normalizePostRoom(
   };
 }
 
+const VALID_TRACKS = new Set<'A' | 'B' | 'C' | 'D'>(['A', 'B', 'C', 'D']);
+const VALID_AUDIT_LEVELS = new Set<AutonomousAuditLevel>([
+  'hard_conflict',
+  'tight_warning',
+  'practical_compromise',
+]);
+const VALID_FOCAL_AXIS_KINDS = new Set<ClusterFocalAxis['kind']>([
+  'living_seating',
+  'dining_table',
+  'bed_headboard',
+  'study_desk',
+  'kitchen_work_line',
+]);
+
+function isFinitePoint2D(pt: unknown): pt is Point2D {
+  return (
+    Array.isArray(pt) &&
+    pt.length === 2 &&
+    typeof pt[0] === 'number' &&
+    Number.isFinite(pt[0]) &&
+    typeof pt[1] === 'number' &&
+    Number.isFinite(pt[1])
+  );
+}
+
+function clampScore(value: unknown, fallback = 0): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(100, Math.round(num * 10) / 10));
+}
+
+function normalizeAuditEntry(
+  raw: unknown,
+  fallbackLevel: AutonomousAuditLevel
+): AutonomousAuditEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Partial<AutonomousAuditEntry>;
+  if (typeof r.id !== 'string' || !r.id.trim()) return null;
+  const level: AutonomousAuditLevel =
+    typeof r.level === 'string' && VALID_AUDIT_LEVELS.has(r.level as AutonomousAuditLevel)
+      ? (r.level as AutonomousAuditLevel)
+      : fallbackLevel;
+  const track: 'A' | 'B' | 'C' | 'D' =
+    typeof r.winning_track === 'string' && VALID_TRACKS.has(r.winning_track as 'A' | 'B' | 'C' | 'D')
+      ? (r.winning_track as 'A' | 'B' | 'C' | 'D')
+      : 'A';
+  const focusPoint: Point2D = isFinitePoint2D(r.focus_point) ? [r.focus_point[0], r.focus_point[1]] : [0, 0];
+  const dl = r.dimension_line;
+  const normalizedDl =
+    dl &&
+    typeof dl === 'object' &&
+    isFinitePoint2D(dl.p1) &&
+    isFinitePoint2D(dl.p2) &&
+    typeof dl.actualMm === 'number' &&
+    Number.isFinite(dl.actualMm) &&
+    typeof dl.requiredMm === 'number' &&
+    Number.isFinite(dl.requiredMm)
+      ? {
+          p1: [dl.p1[0], dl.p1[1]] as Point2D,
+          p2: [dl.p2[0], dl.p2[1]] as Point2D,
+          actualMm: dl.actualMm,
+          requiredMm: dl.requiredMm,
+        }
+      : undefined;
+
+  return {
+    id: r.id,
+    level,
+    room_id: typeof r.room_id === 'string' ? r.room_id : '',
+    room_label: typeof r.room_label === 'string' ? r.room_label : '',
+    rule_code: typeof r.rule_code === 'string' ? r.rule_code : 'V2-AUDIT',
+    winning_track: track,
+    ...(typeof r.actual_mm === 'number' && Number.isFinite(r.actual_mm) ? { actual_mm: r.actual_mm } : {}),
+    ...(typeof r.standard_mm === 'number' && Number.isFinite(r.standard_mm)
+      ? { standard_mm: r.standard_mm }
+      : {}),
+    focus_point: focusPoint,
+    ...(normalizedDl ? { dimension_line: normalizedDl } : {}),
+    related_block_names: Array.isArray(r.related_block_names)
+      ? r.related_block_names.filter((b): b is string => typeof b === 'string' && b.length > 0)
+      : [],
+    summary_zh: typeof r.summary_zh === 'string' ? r.summary_zh : '',
+    ...(typeof r.suggested_manual_fix_zh === 'string' && r.suggested_manual_fix_zh.trim().length > 0
+      ? { suggested_manual_fix_zh: r.suggested_manual_fix_zh }
+      : {}),
+  };
+}
+
+function normalizeAuditReport(raw: unknown): AutonomousProposalAudit | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Partial<AutonomousProposalAudit>;
+  const rawScores = (r.scores && typeof r.scores === 'object' ? r.scores : {}) as Partial<ProposalSelfScores>;
+  const scores: ProposalSelfScores = {
+    overall: clampScore(rawScores.overall, 0),
+    feasibility: clampScore(rawScores.feasibility, 0),
+    ergonomics: clampScore(rawScores.ergonomics, 0),
+    circulation: clampScore(rawScores.circulation, 0),
+    storage_efficiency: clampScore(rawScores.storage_efficiency, 0),
+    daylight_sightline: clampScore(rawScores.daylight_sightline, 0),
+  };
+
+  const winningTrackByRoom: Record<string, 'A' | 'B' | 'C' | 'D'> = {};
+  if (r.winning_track_by_room && typeof r.winning_track_by_room === 'object') {
+    for (const [roomId, track] of Object.entries(r.winning_track_by_room)) {
+      if (roomId && typeof track === 'string' && VALID_TRACKS.has(track as 'A' | 'B' | 'C' | 'D')) {
+        winningTrackByRoom[roomId] = track as 'A' | 'B' | 'C' | 'D';
+      }
+    }
+  }
+
+  return {
+    engine_version: 'neuro_symbolic_v2',
+    generated_at:
+      typeof r.generated_at === 'number' && Number.isFinite(r.generated_at) ? r.generated_at : 0,
+    upstream_fingerprint: typeof r.upstream_fingerprint === 'string' ? r.upstream_fingerprint : '',
+    solver_elapsed_ms:
+      typeof r.solver_elapsed_ms === 'number' && Number.isFinite(r.solver_elapsed_ms)
+        ? Math.max(0, r.solver_elapsed_ms)
+        : 0,
+    winning_track_by_room: winningTrackByRoom,
+    scores,
+    hard_conflicts: Array.isArray(r.hard_conflicts)
+      ? r.hard_conflicts
+          .map((e) => normalizeAuditEntry(e, 'hard_conflict'))
+          .filter((e): e is AutonomousAuditEntry => e !== null)
+      : [],
+    tight_warnings: Array.isArray(r.tight_warnings)
+      ? r.tight_warnings
+          .map((e) => normalizeAuditEntry(e, 'tight_warning'))
+          .filter((e): e is AutonomousAuditEntry => e !== null)
+      : [],
+    practical_compromises: Array.isArray(r.practical_compromises)
+      ? r.practical_compromises
+          .map((e) => normalizeAuditEntry(e, 'practical_compromise'))
+          .filter((e): e is AutonomousAuditEntry => e !== null)
+      : [],
+  };
+}
+
+function normalizeFocalAxes(raw: unknown): ClusterFocalAxis[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: ClusterFocalAxis[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const a = item as Partial<ClusterFocalAxis>;
+    if (
+      typeof a.room_id !== 'string' ||
+      typeof a.cluster_id !== 'string' ||
+      typeof a.kind !== 'string' ||
+      !VALID_FOCAL_AXIS_KINDS.has(a.kind as ClusterFocalAxis['kind']) ||
+      !isFinitePoint2D(a.center) ||
+      !isFinitePoint2D(a.primary_dir)
+    ) {
+      continue;
+    }
+    const anchorIndices = Array.isArray(a.anchor_furniture_indices)
+      ? a.anchor_furniture_indices.filter((n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0)
+      : [];
+    const survivingNs = Array.isArray(a.surviving_nightstand_indices)
+      ? a.surviving_nightstand_indices.filter(
+          (n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
+        )
+      : undefined;
+    out.push({
+      room_id: a.room_id,
+      cluster_id: a.cluster_id,
+      kind: a.kind as ClusterFocalAxis['kind'],
+      center: [a.center[0], a.center[1]],
+      primary_dir: [a.primary_dir[0], a.primary_dir[1]],
+      anchor_furniture_indices: anchorIndices,
+      ...(survivingNs ? { surviving_nightstand_indices: survivingNs } : {}),
+    });
+  }
+  return out;
+}
+
+function normalizeRoomSemanticIrs(
+  raw: unknown
+): Record<string, RoomSemanticLayoutIR> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, RoomSemanticLayoutIR> = {};
+  let hasEntries = false;
+  for (const [roomId, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!roomId || !val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const ir = val as Partial<RoomSemanticLayoutIR>;
+    if (!Array.isArray(ir.nodes)) continue;
+    out[roomId] = ir as RoomSemanticLayoutIR;
+    hasEntries = true;
+  }
+  return hasEntries ? out : undefined;
+}
+
+function normalizeFurnitureBlock(fb: FurnitureBlock): FurnitureBlock {
+  const out: FurnitureBlock = {
+    ...fb,
+    phase: resolvePhase(fb.phase, 'installation'),
+  };
+  if (out.requirement_level !== undefined && out.requirement_level !== 'must_have' && out.requirement_level !== 'optional') {
+    delete out.requirement_level;
+  }
+  if (out.semantic_node_id !== undefined && typeof out.semantic_node_id !== 'string') {
+    delete out.semantic_node_id;
+  }
+  if (out.cluster_id !== undefined && typeof out.cluster_id !== 'string') {
+    delete out.cluster_id;
+  }
+  if (out.semantic_role !== undefined && typeof out.semantic_role !== 'string') {
+    delete out.semantic_role;
+  }
+  if (out.morphed_from !== undefined && typeof out.morphed_from !== 'string') {
+    delete out.morphed_from;
+  }
+  return out;
+}
+
 function normalizeProposal(
   proposal: DesignProposal,
   baseRoomMap: Map<string, Room>,
   fallbackFloorMm?: number
 ): DesignProposal {
   const waived = normalizeWaivedIssues(proposal.waived_issue_ids);
+  const auditReport = normalizeAuditReport(proposal.audit_report);
+  const focalAxes = normalizeFocalAxes(proposal.focal_axes);
+  const roomSemanticIrs = normalizeRoomSemanticIrs(proposal.room_semantic_irs);
+  const plannerEngine: 'v1' | 'v2' | undefined =
+    proposal.planner_engine === 'v1' || proposal.planner_engine === 'v2'
+      ? proposal.planner_engine
+      : undefined;
+
+  const baseRest: DesignProposal = { ...proposal };
+  delete baseRest.audit_report;
+  delete baseRest.focal_axes;
+  delete baseRest.room_semantic_irs;
+  delete baseRest.planner_engine;
+  delete baseRest.waived_issue_ids;
+
   return {
-    ...proposal,
+    ...baseRest,
     demolished_walls: proposal.demolished_walls || [],
     new_walls: (proposal.new_walls || []).map((nw) => ({
       ...nw,
@@ -204,10 +442,7 @@ function normalizeProposal(
       ...op,
       phase: resolvePhase(op.phase, 'installation'),
     })),
-    furniture_blocks: (proposal.furniture_blocks || []).map((fb) => ({
-      ...fb,
-      phase: resolvePhase(fb.phase, 'installation'),
-    })),
+    furniture_blocks: (proposal.furniture_blocks || []).map(normalizeFurnitureBlock),
     ...(proposal.mep_points
       ? {
           mep_points: proposal.mep_points.map((mp) => ({
@@ -250,6 +485,10 @@ function normalizeProposal(
         }
       : {}),
     ...(waived ? { waived_issue_ids: waived } : {}),
+    ...(auditReport ? { audit_report: auditReport } : {}),
+    ...(focalAxes ? { focal_axes: focalAxes } : {}),
+    ...(roomSemanticIrs ? { room_semantic_irs: roomSemanticIrs } : {}),
+    ...(plannerEngine ? { planner_engine: plannerEngine } : {}),
   };
 }
 

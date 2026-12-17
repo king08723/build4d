@@ -16,7 +16,7 @@
 | **校准点 #1** | *离线人工校准检查点 #1（非运行时）* | `[ ] pending` | *人工审阅微调 `ergonomicBenchmarksZh.ts` 净距静态常量；准备 `benchmarks/planner-eval/` 黄金户型 JSON* | - | - |
 | **PR #2** | Stage 1 宏观拆改 IR + Stage 2 并发单房语义图 IR + V1/V2 路由与单房重生成 API | `[x] done` | `spatialIrSchema.ts`、`macroRenovationPlanner.ts`、`roomSemanticPlanner.ts`、`spatialPlannerV2.ts`、`spatialPlanner.ts`、`aiTasks.ts` + Mock 单测 | 4/4 全绿 | 本次提交 |
 | **PR #3A** | Stage 3 自治主动求解器 `ergonomicSolverV2`（A* + 三层能量 + 四轨 SA） | `[x] done` | `occupancyGridAStar.ts`、`energyModel.ts`、`ergonomicSolverV2.ts` + 300ms 性能与零删减数学不变量单测 | 5/5 全绿 | 本次提交 |
-| **PR #3B** | Stage 4 语义深化联动（A-05~07）+ 三级自治审计报告 + UI 融合 + CLI 压测器 | `[ ] pending` | `autonomousAudit.ts`、`bimSchema.ts`、`bimNormalizer.ts`、`constructionSync.ts`、`mepAutoGenerator.ts`、`ceilingSolver.ts`、`TriColorAuditPanel.tsx`、`LeftSidebar.tsx`、`scripts/planner-benchmark.ts` | 待执行 | - |
+| **PR #3B** | Stage 4 语义深化联动（A-05~07）+ 三级自治审计报告 + UI 融合 + CLI 压测器 | `[x] done` | `autonomousAudit.ts`、`bimSchema.ts`、`bimNormalizer.ts`、`constructionSync.ts`、`mepAutoGenerator.ts`、`ceilingSolver.ts`、`TriColorAuditPanel.tsx`、`LeftSidebar.tsx`、`scripts/planner-benchmark.ts` | 7/7 全绿 | 本次提交 |
 | **校准点 #2** | *离线人工校准检查点 #2（非运行时）* | `[ ] pending` | *基于 `planner-benchmark.ts` 真实户型跑分表，人工确认/微调四轨实用分权重静态常量* | - | - |
 | **PR #4** | Phase 4 可选 1 轮 VLM 视觉诊断闭环 + V2 默认切流验收 | `[ ] pending` | `planGridRenderer.ts`、`vlmLayoutCritic.ts`、`.env.example`、`spatialPlanner.ts` 默认值切流 + 终局单测 | 待执行 | - |
 
@@ -189,9 +189,25 @@
   npx tsx scripts/planner-benchmark.ts
   ```
 - **交接记录（完成后由 Agent 填写）**：
-  - 状态：`[ ] pending`
-  - CLI Benchmark 汇总结果：*(待填写)*
-  - 留给校准点 #2 与 PR #4 的注意事项：*(待填写)*
+  - 状态：`[x] done`
+  - 实际新增/导出符号：
+    - `src/shared/bimSchema.ts`：严格按 RFC 3.6 冻结契约导出 `AutonomousAuditLevel`、`AutonomousAuditEntry`、`ProposalSelfScores`、`AutonomousProposalAudit`、`ClusterFocalAxis`；在 `DesignProposal` 挂载可选字段 `audit_report`、`room_semantic_irs`、`focal_axes`、`planner_engine`；在 `FurnitureBlock` 挂载可选语义标签 `semantic_node_id`、`cluster_id`、`semantic_role`、`requirement_level`、`morphed_from`。
+    - `src/shared/bimNormalizer.ts`：新增幂等向后兼容清洗（旧 v1 存档不产生脏 V2 字段；V2 存档的 `audit_report` 分数自动夹紧至 `[0, 100]`、`winning_track_by_room` / `focal_axes` / `room_semantic_irs` / 家具语义标签合法性校验）。
+    - `src/lib/autonomousAudit.ts`：导出 `EvaluateAutonomousAuditParams` 与 100% 纯 TS 函数 `evaluateAutonomousProposalAudit`（输出 `hard_conflicts`、`tight_warnings`、`practical_compromises` 与五维 `ProposalSelfScores`，实测单方案耗时 `0.04~0.86ms`，远低于 `< 15ms` 预算）。
+    - `src/lib/mepAutoGenerator.ts` / `src/lib/ceilingSolver.ts` / `src/lib/constructionSync.ts`：`enrichProposalWithConstructionPlans` 透传 `focalAxes`；A-05 床头双控插座对齐 `bed_headboard` 存活床头柜（`surviving_nightstand_indices`），并增加高柜投影避让与淋浴 600mm 自动升级 IP44 防溅，实现 `MEP-04` 零红牌；A-06/A-07 餐吊灯锁定 `dining_table` 轴心、客厅磁吸轨道与防眩筒灯锁定 `living_seating` 主轴、卧室床尾筒灯与双控回路绑定 `bed_headboard` 轴线，缺省 `focalAxes` 时 100% 回退兼容旧方案。
+    - `src/server/services/spatialPlannerV2.ts`：`runSpatialPlanningV2` 与 `runRegenerateRoomV2` 均已透传带语义标签的 `placements`、`focal_axes`、`room_semantic_irs`、`planner_engine: 'v2'` 并自动计算挂载 `audit_report`。
+    - `src/components/TriColorAuditPanel.tsx` & `src/components/LeftSidebar.tsx`：在完整保留红/黄/蓝三色防踩坑体检、现场复尺、黄牌豁免与隐蔽工程清单的前提下，顶部融合展示 V2 五维自评分与残余冲突/紧凑预警/实用妥协三级卡片及点击画布定位，侧栏标题增加 V2 总分角标。
+    - `scripts/planner-benchmark.ts`：离线 0 API 成本 CLI 压测器（内置 4 套典型中国住宅基准户型，并自动加载 `benchmarks/planner-eval/*.json` 外部黄金户型，输出 Markdown 对比报表并强校验零静默删减不变量）。
+  - CLI Benchmark 汇总结果（seed=`20260401`，4 套内置基准户型）：
+    - `compact_2br_68m2`（4 房 13 家具）：求解 26.65ms / 审计 0.83ms / 综合 67.9 分 / 零删减 PASS / `MEP-04` 红牌 0
+    - `standard_3br_8rooms`（8 房 24 家具）：求解 15.54ms / 审计 0.18ms / 综合 67.0 分 / 零删减 PASS / `MEP-04` 红牌 0
+    - `oblique_45deg_chamfer`（45° 斜墙异形客厅）：求解 2.27ms / 审计 0.04ms / 综合 93.2 分 / 零删减 PASS / `MEP-04` 红牌 0
+    - `extreme_tight_1800`（1800×1800 极限小房）：求解 1.61ms / 审计 0.06ms / 综合 29.0 分 / 零删减 PASS / `MEP-04` 红牌 0
+    - 汇总：最大求解耗时 **26.65ms**（<=300ms）、最大审计耗时 **0.83ms**（<15ms）、零静默删减 **100% PASS**、总 `MEP-04` 红牌 **0**。
+  - 门禁实测：`npm run lint` 0 报错、`npm run build` 213ms 成功、`npm run test:pipeline` 9/9、`bimRules.test.ts` 21/21、`deliveryExports.test.ts` 3/3、`autonomousAuditAndSync.test.ts` 5/5、`spatialIrCompiler.test.ts` 6/6、`ergonomicSolverV2.test.ts` 6/6、`planner-benchmark.ts` 全部通过。
+  - 留给校准点 #2 与 PR #4 的注意事项：
+    - **校准点 #2**：可将真实户型 JSON 放入 `benchmarks/planner-eval/` 后运行 `npx tsx scripts/planner-benchmark.ts --out=benchmarks/planner-eval/latest-report.md`，依据 Markdown 跑分表微调 `ergonomicSolverV2.ts` 中 `TrackUtilityScore` 权重或 `ergonomicBenchmarksZh.ts` 静态阈值。
+    - **PR #4**：`spatialPlannerV2.ts` 输出的 `enriched.audit_report` 已提供 `scores.overall`、`hard_conflicts` 与每个房间的 `winning_track_by_room`，Phase 4 的 `vlmLayoutCritic.ts` 可直接据此判断触发条件（关键公区/主卧得分 `< 78` 或存在硬冲突且 `supportsVision === true`）并执行最多 1 轮单调不退化的视觉诊断修补闭环。
 
 ---
 

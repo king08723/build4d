@@ -5,6 +5,7 @@ import {
   type BimDocument,
   type BimMeta,
   type CeilingPlanData,
+  type ClusterFocalAxis,
   type CrossDisciplineClash,
   type DataProvenance,
   type DesignProposal,
@@ -306,13 +307,18 @@ export function enrichProposalWithConstructionPlans(
   meta: BimMeta,
   base: BaseStructure,
   proposal: DesignProposal,
-  options: { preserveManualMep?: boolean; targetSheet?: SyncTargetSheet } = {
+  options: {
+    preserveManualMep?: boolean;
+    targetSheet?: SyncTargetSheet;
+    focalAxes?: ClusterFocalAxis[];
+  } = {
     preserveManualMep: true,
     targetSheet: 'all',
   }
 ): ConstructionEnrichSummary {
   const preserveManual = options.preserveManualMep !== false;
   const target = options.targetSheet || 'all';
+  const focalAxes = options.focalAxes ?? proposal.focal_axes;
   const postRooms = reconstructPostRenovationRooms(base, proposal);
 
   // Step 1: MEP (A-05)
@@ -326,6 +332,7 @@ export function enrichProposalWithConstructionPlans(
     const mepResult = generateMepPointsForProposal(base, proposal, {
       preserveManual,
       postRooms,
+      focalAxes,
     });
     nextMepPoints = mepResult.points;
     mepAutoCount = mepResult.autoCount;
@@ -346,7 +353,7 @@ export function enrichProposalWithConstructionPlans(
   let preservedManualLightingCount = 0;
 
   if (target === 'all' || target === 'ceiling' || target === 'lighting' || !proposal.ceiling_plan) {
-    const freshCeiling = generateCeilingAndLightingPlan(meta, base, withMep, postRooms);
+    const freshCeiling = generateCeilingAndLightingPlan(meta, base, withMep, postRooms, focalAxes);
     if (target === 'ceiling' && proposal.ceiling_plan) {
       // Only refresh A-06 ceiling parts; keep A-07 luminaires & circuits untouched
       const merged = mergeManualCeilingAndLighting(freshCeiling, proposal.ceiling_plan, preserveManual, false);

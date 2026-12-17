@@ -41,6 +41,7 @@ import {
   type WholeProposalSolveResultV2,
   solveWholeProposalV2,
 } from '../../lib/solver/ergonomicSolverV2';
+import { evaluateAutonomousProposalAudit } from '../../lib/autonomousAudit';
 import { enrichProposalWithConstructionPlans } from '../../lib/constructionSync';
 import type { ResolvedSlotRuntime, VisionAdapter } from '../providers/types';
 import { defaultVisionAdapter } from '../providers/visionAdapter';
@@ -453,7 +454,10 @@ export async function runSpatialPlanningV2(params: {
     design_rationale: [macroResult.ir.strategy_summary_zh, roomRationaleSummary]
       .filter(Boolean)
       .join('\n'),
-    furniture_blocks: solveResult.furniture_blocks,
+    furniture_blocks: solveResult.placements,
+    room_semantic_irs: stage2Result.roomIrs,
+    focal_axes: solveResult.focal_axes,
+    planner_engine: 'v2',
   };
 
   onStageChange?.(
@@ -462,16 +466,35 @@ export async function runSpatialPlanningV2(params: {
     `已完成 ${solvedProposal.furniture_blocks.length} 件家具的四轨主动求解（耗时 ${solveResult.solver_elapsed_ms}ms）`
   );
 
-  // Stage 4: Construction Plan Enrichment (A-05~A-08)
-  onStageChange?.('construction_sync', 'running', '正在同步水电点位、吊顶灯具与地面铺贴深化图...');
-  onProgress?.('Stage 4：正在同步水电点位、吊顶灯具与地面铺贴深化图...');
-  const enriched = enrichProposalWithConstructionPlans(
+  // Stage 4: Construction Plan Enrichment (A-05~A-08 semantic sync) + Autonomous 3-Tier Audit
+  onStageChange?.('construction_sync', 'running', '正在同步水电点位、吊顶灯具、地面铺贴与三级自治审计...');
+  onProgress?.('Stage 4：正在同步水电点位、吊顶灯具、地面铺贴与三级自治审计...');
+  const enrichedBase = enrichProposalWithConstructionPlans(
     document.meta,
     document.base_structure,
     solvedProposal,
-    { preserveManualMep: false }
+    { preserveManualMep: false, focalAxes: solveResult.focal_axes }
   ).proposal;
-  onStageChange?.('construction_sync', 'completed', '已完成施工图深化同步');
+  const auditReport = evaluateAutonomousProposalAudit({
+    meta: document.meta,
+    base: document.base_structure,
+    proposal: enrichedBase,
+    postTopology,
+    roomIrs: stage2Result.roomIrs,
+    solveResult,
+  });
+  const enriched: DesignProposal = {
+    ...enrichedBase,
+    audit_report: auditReport,
+    room_semantic_irs: stage2Result.roomIrs,
+    focal_axes: solveResult.focal_axes,
+    planner_engine: 'v2',
+  };
+  onStageChange?.(
+    'construction_sync',
+    'completed',
+    `已完成施工图深化同步与自治审计（综合自评 ${auditReport.scores.overall} 分，残余硬冲突 ${auditReport.hard_conflicts.length} 项）`
+  );
 
   return {
     proposals: [enriched],
@@ -588,26 +611,53 @@ export async function runRegenerateRoomV2(params: {
     existingBlocks: proposal.furniture_blocks || [],
   });
 
+  const mergedRoomIrs: Record<string, RoomSemanticLayoutIR> = {
+    ...(proposal.room_semantic_irs || {}),
+    ...stage2Result.roomIrs,
+  };
+  const preservedNonTargetAxes = (proposal.focal_axes || []).filter(
+    (ax) => !matchedAllIds.has(ax.room_id)
+  );
+  const mergedFocalAxes = [...preservedNonTargetAxes, ...solveResult.focal_axes];
+
   const mergedProposal: DesignProposal = {
     ...proposal,
-    furniture_blocks: solveResult.furniture_blocks,
+    furniture_blocks: solveResult.placements,
+    room_semantic_irs: mergedRoomIrs,
+    focal_axes: mergedFocalAxes,
+    planner_engine: 'v2',
   };
-  const updatedTargetCount = solveResult.furniture_blocks.length - untouchedCount;
+  const updatedTargetCount = solveResult.placements.length - untouchedCount;
   onStageChange?.(
     'layout_solve',
     'completed',
     `已更新目标房间 ${updatedTargetCount} 件家具（耗时 ${solveResult.solver_elapsed_ms}ms），保留其余房间 ${untouchedCount} 件家具不变`
   );
 
-  // Stage 4: Refresh A-05~A-08 while preserving manual MEP edits
-  onStageChange?.('construction_sync', 'running', '正在同步刷新施工深化图...');
-  const enriched = enrichProposalWithConstructionPlans(
+  // Stage 4: Refresh A-05~A-08 while preserving manual MEP edits + refresh Autonomous Audit
+  onStageChange?.('construction_sync', 'running', '正在同步刷新施工深化图与三级自治审计...');
+  const enrichedBase = enrichProposalWithConstructionPlans(
     document.meta,
     document.base_structure,
     mergedProposal,
-    { preserveManualMep: true }
+    { preserveManualMep: true, focalAxes: mergedFocalAxes }
   ).proposal;
-  onStageChange?.('construction_sync', 'completed', '局部重生成与施工深化同步完成');
+  const auditReport = evaluateAutonomousProposalAudit({
+    meta: document.meta,
+    base: document.base_structure,
+    proposal: enrichedBase,
+    postTopology,
+    roomIrs: mergedRoomIrs,
+    solveResult,
+  });
+  const enriched: DesignProposal = {
+    ...enrichedBase,
+    audit_report: auditReport,
+    room_semantic_irs: mergedRoomIrs,
+    focal_axes: mergedFocalAxes,
+    planner_engine: 'v2',
+  };
+  onStageChange?.('construction_sync', 'completed', '局部重生成、施工深化同步与自治审计完成');
 
   return {
     proposal: enriched,

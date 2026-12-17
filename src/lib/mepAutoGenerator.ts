@@ -1,6 +1,7 @@
 import {
   MEP_POINT_META,
   type BaseStructure,
+  type ClusterFocalAxis,
   type DesignProposal,
   type FurnitureBlock,
   type Opening,
@@ -202,8 +203,36 @@ function isBackPanelSensitiveAppliance(blockName: string): boolean {
     u.includes('OVEN') ||
     u.includes('DISHWASHER') ||
     u.includes('DRYER') ||
+    u.includes('WASHER') ||
     u.includes('AC_')
   );
+}
+
+function isClosedTallCabinet(blockName: string): boolean {
+  const u = blockName.toUpperCase();
+  return (
+    u.includes('WARDROBE') ||
+    u.includes('CLOSET') ||
+    u.includes('SHOE') ||
+    u.includes('BOOK')
+  );
+}
+
+function isPointBlockedByTallCabinet(
+  pt: Point2D,
+  elevationMm: number,
+  allFurniture: FurnitureBlock[]
+): boolean {
+  if (elevationMm <= 0) return false;
+  for (const furn of allFurniture) {
+    if (!isClosedTallCabinet(furn.block_name)) continue;
+    const zMax = furn.z_max_mm ?? 2400;
+    if (elevationMm >= zMax - 20) continue;
+    if (pointInsideFurnitureFootprint(pt, furn, 30, 75)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function distPointToSeg(pt: Point2D, a: Point2D, b: Point2D): number {
@@ -321,10 +350,15 @@ function resolveCircuitCode(
 export function generateMepPointsForProposal(
   base: BaseStructure,
   proposal: DesignProposal,
-  options: { preserveManual?: boolean; postRooms?: PostRenovationRoom[] } = { preserveManual: true }
+  options: {
+    preserveManual?: boolean;
+    postRooms?: PostRenovationRoom[];
+    focalAxes?: ClusterFocalAxis[];
+  } = { preserveManual: true }
 ): AutoMepGenerationResult {
   const preserveManual = options.preserveManual !== false;
   const postRooms = options.postRooms || reconstructPostRenovationRooms(base, proposal);
+  const focalAxes = options.focalAxes ?? proposal.focal_axes ?? [];
   const existingManual = preserveManual
     ? (proposal.mep_points || []).filter((p) => p.source === 'manual')
     : [];
@@ -355,6 +389,8 @@ export function generateMepPointsForProposal(
     avoidHostBackPanel?: FurnitureBlock
   ) => {
     const meta = MEP_POINT_META[kind];
+    let effectiveKind: ProposalMepPointKind = kind;
+    const effectiveElev = elevationMm ?? meta.defaultElevationMm;
     let finalPt = rawPt;
     let isLoadBearing = false;
 
@@ -373,7 +409,14 @@ export function generateMepPointsForProposal(
             isBackPanelSensitiveAppliance(other.block_name) &&
             pointInsideFurnitureFootprint(snap.point, other, 30, 70)
         );
-      if (bouncedIntoHost || bouncedIntoOtherAppliance) {
+      const bouncedIntoTallCabinet =
+        meta.system === 'electrical' &&
+        effectiveKind !== 'dist_box_strong' &&
+        effectiveKind !== 'dist_box_weak' &&
+        !label.includes('柜内') &&
+        isPointBlockedByTallCabinet(snap.point, effectiveElev, proposal.furniture_blocks);
+
+      if (bouncedIntoHost || bouncedIntoOtherAppliance || bouncedIntoTallCabinet) {
         finalPt = rawPt;
         isLoadBearing = false;
       } else {
@@ -383,24 +426,73 @@ export function generateMepPointsForProposal(
       }
     }
 
+    // MEP-04 Tall-Cabinet Projection Avoidance: never emit an auto electrical socket/switch
+    // trapped behind a closed tall wardrobe / shoe cabinet / bookshelf (0 red cards).
+    if (
+      meta.system === 'electrical' &&
+      effectiveKind !== 'dist_box_strong' &&
+      effectiveKind !== 'dist_box_weak' &&
+      !label.includes('柜内') &&
+      isPointBlockedByTallCabinet(finalPt, effectiveElev, proposal.furniture_blocks)
+    ) {
+      // Try modest lateral shift candidates to clear the cabinet projection
+      const shiftCandidates: Point2D[] = [
+        [finalPt[0] + 220, finalPt[1]],
+        [finalPt[0] - 220, finalPt[1]],
+        [finalPt[0], finalPt[1] + 220],
+        [finalPt[0], finalPt[1] - 220],
+      ];
+      let cleared: Point2D | null = null;
+      for (const cand of shiftCandidates) {
+        const snappedCand = snapToWall ? snapPointToNearestWall(cand, base, proposal, 360).point : cand;
+        if (
+          findPostRoomAtPoint(snappedCand, postRooms) &&
+          !isPointBlockedByTallCabinet(snappedCand, effectiveElev, proposal.furniture_blocks) &&
+          !proposal.furniture_blocks.some(
+            (other) =>
+              isBackPanelSensitiveAppliance(other.block_name) &&
+              pointInsideFurnitureFootprint(snappedCand, other, 30, 70)
+          )
+        ) {
+          cleared = snappedCand;
+          break;
+        }
+      }
+      if (cleared) {
+        finalPt = cleared;
+      } else {
+        return;
+      }
+    }
+
     // GB 50096 Zone 0/1 wet-safety exclusion: no electrical sockets inside shower enclosure
     if (
       meta.system === 'electrical' &&
-      kind !== 'switch_panel' &&
+      effectiveKind !== 'switch_panel' &&
       showerBlocks.some((sb) => pointInsideFurnitureFootprint(finalPt, sb, 80))
     ) {
       return;
     }
 
+    // MEP-04 Shower splash safety: auto-upgrade standard 5-hole sockets within 620mm of shower to IP44 splashproof
+    if (
+      effectiveKind === 'socket_5hole' &&
+      showerBlocks.some((sb) => pointInsideFurnitureFootprint(finalPt, sb, 640))
+    ) {
+      effectiveKind = 'socket_splashproof';
+    }
+
     // De-duplicate same-kind points within 220mm
     const allExisting = [...existingManual, ...generated];
     const tooClose = allExisting.some(
-      (p) => p.kind === kind && Math.hypot(p.position[0] - finalPt[0], p.position[1] - finalPt[1]) < 220
+      (p) =>
+        p.kind === effectiveKind &&
+        Math.hypot(p.position[0] - finalPt[0], p.position[1] - finalPt[1]) < 220
     );
     if (tooClose) return;
 
     const room = findPostRoomAtPoint(finalPt, postRooms);
-    const circuitCode = resolveCircuitCode(kind, label, room);
+    const circuitCode = resolveCircuitCode(effectiveKind, label, room);
 
     const warnings: string[] = [];
     if (extraWarning) warnings.push(extraWarning);
@@ -417,9 +509,9 @@ export function generateMepPointsForProposal(
     generated.push({
       id,
       system: meta.system,
-      kind,
+      kind: effectiveKind,
       position: [Math.round(finalPt[0] / 10) * 10, Math.round(finalPt[1] / 10) * 10],
-      elevation_mm: elevationMm ?? meta.defaultElevationMm,
+      elevation_mm: effectiveElev,
       label,
       circuit_code: circuitCode,
       circuit_note: circuitNote ?? meta.defaultNote,
@@ -439,33 +531,94 @@ export function generateMepPointsForProposal(
     const halfW = furn.width / 2;
     const halfD = furn.depth / 2;
 
-    if (upper.includes('BED_18') || upper.includes('BED_15')) {
-      // Both bedside positions along headboard (-Y back edge) with 2-way switch + USB
-      pushPoint(
-        'socket_5hole',
-        localToWorld(furn, -halfW - 220, -halfD + 40),
-        '床头五孔+双控',
-        680,
-        'N3 卧室普插 + 照明双控位',
-        furn.block_name
+    if (upper.includes('BED_18') || upper.includes('BED_15') || upper.includes('TATAMI_BED')) {
+      // Semantic V2 linkage: align bedside 2-way switches & sockets strictly to surviving nightstands
+      // when a `bed_headboard` ClusterFocalAxis is provided (prevents blind dual-side sockets on single-side-hug beds)
+      const bedAxis = focalAxes.find(
+        (ax) => ax.kind === 'bed_headboard' && ax.anchor_furniture_indices.includes(furnIdx)
       );
-      pushPoint(
-        'socket_5hole',
-        localToWorld(furn, halfW + 220, -halfD + 40),
-        '床头五孔+双控',
-        680,
-        'N3 卧室普插 + USB/双控位',
-        furn.block_name
-      );
+      if (bedAxis && Array.isArray(bedAxis.surviving_nightstand_indices)) {
+        if (bedAxis.surviving_nightstand_indices.length > 0) {
+          bedAxis.surviving_nightstand_indices.forEach((nsIdx, idx) => {
+            const ns = proposal.furniture_blocks[nsIdx];
+            if (!ns) return;
+            pushPoint(
+              'socket_5hole',
+              localToWorld(ns, 0, -ns.depth / 2 + 20),
+              '床头五孔+双控',
+              680,
+              idx === 0
+                ? 'N3 卧室普插 + 照明双控位（对齐存活床头柜）'
+                : 'N3 卧室普插 + USB/双控位（对齐存活床头柜）',
+              furn.block_name
+            );
+          });
+        } else {
+          // Single-side bed hug without nightstands: emit only on unobstructed side(s) inside room
+          const bedRoom = findPostRoomAtPoint(furn.insert_point, postRooms);
+          for (const sign of [-1, 1] as const) {
+            const cand = localToWorld(furn, sign * (halfW + 220), -halfD + 40);
+            const probe = localToWorld(furn, sign * (halfW + 220), -halfD + 160);
+            const candRoom = findPostRoomAtPoint(probe, postRooms) || findPostRoomAtPoint(cand, postRooms);
+            const inSameRoom = !bedRoom || (candRoom && candRoom.id === bedRoom.id);
+            if (inSameRoom && !isPointBlockedByTallCabinet(cand, 680, proposal.furniture_blocks)) {
+              pushPoint(
+                'socket_5hole',
+                cand,
+                '床头五孔+双控',
+                680,
+                'N3 单侧开放床头普插 + 照明双控位',
+                furn.block_name
+              );
+            }
+          }
+        }
+      } else {
+        // Legacy / fallback: both bedside positions along headboard (-Y back edge)
+        pushPoint(
+          'socket_5hole',
+          localToWorld(furn, -halfW - 220, -halfD + 40),
+          '床头五孔+双控',
+          680,
+          'N3 卧室普插 + 照明双控位',
+          furn.block_name
+        );
+        pushPoint(
+          'socket_5hole',
+          localToWorld(furn, halfW + 220, -halfD + 40),
+          '床头五孔+双控',
+          680,
+          'N3 卧室普插 + USB/双控位',
+          furn.block_name
+        );
+      }
     } else if (upper.includes('BED')) {
-      pushPoint(
-        'socket_5hole',
-        localToWorld(furn, halfW + 180, -halfD + 40),
-        '床头五孔+双控',
-        680,
-        '单人床头插座 + 双控开关',
-        furn.block_name
+      const bedAxis = focalAxes.find(
+        (ax) => ax.kind === 'bed_headboard' && ax.anchor_furniture_indices.includes(furnIdx)
       );
+      if (bedAxis && bedAxis.surviving_nightstand_indices && bedAxis.surviving_nightstand_indices.length > 0) {
+        for (const nsIdx of bedAxis.surviving_nightstand_indices) {
+          const ns = proposal.furniture_blocks[nsIdx];
+          if (!ns) continue;
+          pushPoint(
+            'socket_5hole',
+            localToWorld(ns, 0, -ns.depth / 2 + 20),
+            '床头五孔+双控',
+            680,
+            '单人床头插座 + 双控开关（对齐存活床头柜）',
+            furn.block_name
+          );
+        }
+      } else {
+        pushPoint(
+          'socket_5hole',
+          localToWorld(furn, halfW + 180, -halfD + 40),
+          '床头五孔+双控',
+          680,
+          '单人床头插座 + 双控开关',
+          furn.block_name
+        );
+      }
     } else if (upper.includes('TV')) {
       pushPoint(
         'socket_5hole',

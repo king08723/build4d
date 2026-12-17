@@ -12,7 +12,7 @@
 | --- | --- | --- | --- | --- | --- |
 | **Phase 0** | 准备棒：架构蓝图与接力表落盘 | `[x] done` | `RFC-V2-ARCHITECTURE.md`、`PROGRESS.md`、`AGENTS.md` 指针（零业务代码修改） | 已验证 | 本次提交 |
 | **PR #1A** | Stage 0 拓扑编译器 + 斜墙房间重构 + 分档 CAD 图块与 3D/规则兼容 | `[x] done` | `topologyCompiler.ts`、`cadBlocks.ts`、`bim3dCatalog.ts`、`ergonomicRules.ts`、`boqCalculator.ts`、`renderCameraSolver.ts`、`roomTopology.ts` + 单测 | 6/6 全绿 | 本次提交 |
-| **PR #1B** | 中国住宅领域资产表（三点净距 + 30 功能簇 + 45 房间原型） | `[ ] pending` | `ergonomicBenchmarksZh.ts`、`clusterTemplates.ts`、`archetypeRegistry.ts` + 全量引用完整性单测 | 待执行 | - |
+| **PR #1B** | 中国住宅领域资产表（三点净距 + 30 功能簇 + 45 房间原型） | `[x] done` | `ergonomicBenchmarksZh.ts`、`clusterTemplates.ts`、`archetypeRegistry.ts` + 全量引用完整性单测 | 4/4 全绿 | 本次提交 |
 | **校准点 #1** | *离线人工校准检查点 #1（非运行时）* | `[ ] pending` | *人工审阅微调 `ergonomicBenchmarksZh.ts` 净距静态常量；准备 `benchmarks/planner-eval/` 黄金户型 JSON* | - | - |
 | **PR #2** | Stage 1 宏观拆改 IR + Stage 2 并发单房语义图 IR + V1/V2 路由与单房重生成 API | `[ ] pending` | `spatialIrSchema.ts`、`macroRenovationPlanner.ts`、`roomSemanticPlanner.ts`、`spatialPlannerV2.ts`、`spatialPlanner.ts`、`aiTasks.ts` + Mock 单测 | 待执行 | - |
 | **PR #3A** | Stage 3 自治主动求解器 `ergonomicSolverV2`（A* + 三层能量 + 四轨 SA） | `[ ] pending` | `occupancyGridAStar.ts`、`energyModel.ts`、`ergonomicSolverV2.ts` + 300ms 性能与零删减数学不变量单测 | 待执行 | - |
@@ -86,9 +86,16 @@
   npx tsx src/lib/__tests__/domainRegistries.test.ts
   ```
 - **交接记录（完成后由 Agent 填写）**：
-  - 状态：`[ ] pending`
-  - 原型总数 / 功能簇总数：*(待填写)*
-  - 留给校准点 #1 与 PR #2 的注意事项：*(待填写)*
+  - 状态：`[x] done`
+  - 原型总数 / 功能簇总数：**52 个房间原型**（要求 ≥45）、**40 个参数化功能簇**（要求 ≥30）、**16 条三点弹性净距曲线**（含 RFC 全部 11 条冻结基准曲线）、**8 条 MEP 最大管距规则**；既有 `CAD_BLOCK_LIBRARY`（69 图块）已 100% 满足全部功能簇及 Track B 形态变体引用，零增补改动 `cadBlocks.ts`。
+  - 实际新增/导出符号：
+    - `src/lib/domain/ergonomicBenchmarksZh.ts`：导出 `ElasticClearanceCurve`、`ClearanceCurveId`、`CHINESE_RESIDENTIAL_CLEARANCE_CURVES`、`ClearanceEvalZone`、`ElasticClearanceEvalResult`、`evaluateElasticClearancePenalty`、`getClearanceCurve`、`MepMaxDistanceSpec`、`MepDistanceRuleId`、`CHINESE_RESIDENTIAL_MEP_MAX_DISTANCES_MM`。
+    - `src/lib/domain/clusterTemplates.ts`：导出 `ClusterCategory`、`ClusterFocalAxisKind`、`MemberOffsetMode`、`ClusterMemberTemplate`、`ClusterMorphVariant`、`ClusterTemplate`、`ExpandedClusterMemberLocal`、`ExpandedClusterMemberWorld`、`ExpandClusterOptions`、`CLUSTER_TEMPLATES`、`CLUSTER_TEMPLATE_LIST`、`getClusterTemplate`、`resolveTrackBMorphBlock`、`expandClusterToLocalPlacements`、`expandClusterToWorldPlacements`。
+    - `src/lib/domain/archetypeRegistry.ts`：导出 `MainAxisPreference`、`RoomArchetypeDefinition`、`ROOM_ARCHETYPE_REGISTRY`、`ROOM_ARCHETYPE_BY_ID`、`getRoomArchetype`、`ArchetypeMatchCandidate`、`MatchArchetypeOptions`、`matchCandidateArchetypesForRoom`、`formatArchetypesForRoomPrompt`。
+  - 单测实测：`npm run lint`（`tsc --noEmit`）0 报错、`topologyCompiler.test.ts` 5/5、`domainRegistries.test.ts` 5/5、`test:pipeline` 9/9 全绿；100% 纯 TS 零 Node 依赖，与 `furnLocalToWorld` 在正交及 45° 斜墙旋转下误差 `< 1e-6`。
+  - 留给校准点 #1 与 PR #2 的注意事项：
+    - **校准点 #1**：人工可在 `src/lib/domain/ergonomicBenchmarksZh.ts` 中直接微调 `CHINESE_RESIDENTIAL_CLEARANCE_CURVES` 的三点阈值与权重，以及 `CHINESE_RESIDENTIAL_MEP_MAX_DISTANCES_MM` 管距常量，无需修改任何下游代码。
+    - **PR #2**：Stage 2 单房间语义规划可直接调用 `matchCandidateArchetypesForRoom(compiledRoom)` 与 `formatArchetypesForRoomPrompt(candidates)` 注入候选原型与推荐档位，并可使用 `expandClusterToWorldPlacements` 作为临时基础初值落位工具；所有 `cluster_id`、`archetype_id` 均有 O(1) 查询表（`CLUSTER_TEMPLATES`、`ROOM_ARCHETYPE_BY_ID`）供 `validateAndRepairRoomSemanticIr` 做确定性校验。
 
 ---
 

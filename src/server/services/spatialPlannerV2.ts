@@ -6,8 +6,8 @@
  *   Stage 1: `runMacroRenovationStage` (zero-mm-coordinate macro IR + 10mm redline compiler)
  *   Stage 1.5: Post-renovation `compileFloorplanTopology` (half-edge oblique-capable `post_rooms`)
  *   Stage 2: `runRoomSemanticPlanningStage` (closed-boundary per-room IR with pLimit(3) & <2m2 fast path)
- *   Stage 3: Temporary cluster-to-world initial placement + `enforceAndSolveProposal`
- *            (PR #3A will replace this temporary placement with `solveWholeProposalV2`)
+ *   Stage 3: Autonomous 4-track active layout solver (`solveWholeProposalV2`)
+ *            (multi-source CSP + cluster-aware SA + 100mm Uint8Array A* + zero must_have deletion)
  *   Stage 4: `enrichProposalWithConstructionPlans` (A-05~A-08 sync)
  *
  * Also implements `runRegenerateRoomV2` for strict single-room isolated regeneration
@@ -37,7 +37,10 @@ import {
   CLUSTER_TEMPLATES,
   expandClusterToWorldPlacements,
 } from '../../lib/domain/clusterTemplates';
-import { enforceAndSolveProposal } from '../../lib/ergonomicSolver';
+import {
+  type WholeProposalSolveResultV2,
+  solveWholeProposalV2,
+} from '../../lib/solver/ergonomicSolverV2';
 import { enrichProposalWithConstructionPlans } from '../../lib/constructionSync';
 import type { ResolvedSlotRuntime, VisionAdapter } from '../providers/types';
 import { defaultVisionAdapter } from '../providers/visionAdapter';
@@ -318,6 +321,7 @@ export interface SpatialPlanningV2Result {
   macroIr: MacroRenovationIR;
   roomIrs: Record<string, RoomSemanticLayoutIR>;
   postTopology: CompiledFloorplanTopology;
+  solveResult: WholeProposalSolveResultV2;
   warnings: string[];
   llmCallCount: number;
   fastPathRoomIds: string[];
@@ -427,15 +431,14 @@ export async function runSpatialPlanningV2(params: {
     `已完成全部 ${postTopology.rooms.length} 个房间（LLM ${stage2Result.llmCallCount} 次，快路径 ${stage2Result.fastPathRoomIds.length} 间）`
   );
 
-  // Stage 3: Temporary initial placement + ergonomic solving (PR #3A replaces with solveWholeProposalV2)
-  onStageChange?.('layout_solve', 'running', '正在执行功能簇落位与人体工学净距求解...');
-  onProgress?.('Stage 3：正在执行功能簇落位与人体工学净距求解...');
-  const initialBlocks: FurnitureBlock[] = [];
-  for (const room of postTopology.rooms) {
-    const roomIr = stage2Result.roomIrs[room.room_id];
-    if (!roomIr) continue;
-    initialBlocks.push(...materializeRoomSemanticIrToBlocks(room, roomIr));
-  }
+  // Stage 3: Autonomous 4-Track Active Layout Solver (ergonomicSolverV2)
+  onStageChange?.('layout_solve', 'running', '正在执行四轨静默锦标赛与簇感知人体工学求解...');
+  onProgress?.('Stage 3：正在执行四轨静默锦标赛与簇感知人体工学求解...');
+
+  const solveResult = solveWholeProposalV2({
+    topology: postTopology,
+    roomIrs: stage2Result.roomIrs,
+  });
 
   const roomRationaleSummary = postTopology.rooms
     .map((r) => {
@@ -445,19 +448,18 @@ export async function runSpatialPlanningV2(params: {
     .filter(Boolean)
     .join('；');
 
-  const preSolveProposal: DesignProposal = {
+  const solvedProposal: DesignProposal = {
     ...structuralDraft,
     design_rationale: [macroResult.ir.strategy_summary_zh, roomRationaleSummary]
       .filter(Boolean)
       .join('\n'),
-    furniture_blocks: initialBlocks,
+    furniture_blocks: solveResult.furniture_blocks,
   };
 
-  const solvedProposal = enforceAndSolveProposal(document.base_structure, preSolveProposal);
   onStageChange?.(
     'layout_solve',
     'completed',
-    `已完成 ${solvedProposal.furniture_blocks.length} 件家具的坐标落位与合规避让`
+    `已完成 ${solvedProposal.furniture_blocks.length} 件家具的四轨主动求解（耗时 ${solveResult.solver_elapsed_ms}ms）`
   );
 
   // Stage 4: Construction Plan Enrichment (A-05~A-08)
@@ -476,6 +478,7 @@ export async function runSpatialPlanningV2(params: {
     macroIr: macroResult.ir,
     roomIrs: stage2Result.roomIrs,
     postTopology,
+    solveResult,
     warnings,
     llmCallCount: 1 + stage2Result.llmCallCount,
     fastPathRoomIds: stage2Result.fastPathRoomIds,
@@ -490,6 +493,7 @@ export interface RegenerateRoomV2Result {
   proposal: DesignProposal;
   regeneratedRoomIds: string[];
   roomIrs: Record<string, RoomSemanticLayoutIR>;
+  solveResult: WholeProposalSolveResultV2;
   warnings: string[];
   llmCallCount: number;
 }
@@ -571,33 +575,28 @@ export async function runRegenerateRoomV2(params: {
     `已完成 ${matchedPostRoomIds.length} 个目标房间的语义规划`
   );
 
-  // Stage 3: Solve ONLY target room blocks; keep all non-target room blocks untouched
-  onStageChange?.('layout_solve', 'running', '正在求解目标房间新家具坐标（非目标房间保持锁定）...');
-  const untouchedBlocks = (proposal.furniture_blocks || []).filter(
+  // Stage 3: Solve ONLY target room blocks via ergonomicSolverV2; non-target blocks pass through untouched
+  onStageChange?.('layout_solve', 'running', '正在执行目标房间四轨求解（非目标房间保持锁定）...');
+  const untouchedCount = (proposal.furniture_blocks || []).filter(
     (b) => !matchedAllIds.has(b.room_id)
-  );
+  ).length;
 
-  const newTargetBlocks: FurnitureBlock[] = [];
-  for (const room of matchedRooms) {
-    const ir = stage2Result.roomIrs[room.room_id];
-    if (!ir) continue;
-    newTargetBlocks.push(...materializeRoomSemanticIrToBlocks(room, ir));
-  }
-
-  // Solve only the target rooms' blocks in isolation so non-target rooms are 100% invariant
-  const targetOnlySolved = enforceAndSolveProposal(document.base_structure, {
-    ...proposal,
-    furniture_blocks: newTargetBlocks,
+  const solveResult = solveWholeProposalV2({
+    topology: postTopology,
+    roomIrs: stage2Result.roomIrs,
+    targetRoomIds: matchedPostRoomIds,
+    existingBlocks: proposal.furniture_blocks || [],
   });
 
   const mergedProposal: DesignProposal = {
     ...proposal,
-    furniture_blocks: [...untouchedBlocks, ...targetOnlySolved.furniture_blocks],
+    furniture_blocks: solveResult.furniture_blocks,
   };
+  const updatedTargetCount = solveResult.furniture_blocks.length - untouchedCount;
   onStageChange?.(
     'layout_solve',
     'completed',
-    `已更新目标房间 ${targetOnlySolved.furniture_blocks.length} 件家具，保留其余房间 ${untouchedBlocks.length} 件家具不变`
+    `已更新目标房间 ${updatedTargetCount} 件家具（耗时 ${solveResult.solver_elapsed_ms}ms），保留其余房间 ${untouchedCount} 件家具不变`
   );
 
   // Stage 4: Refresh A-05~A-08 while preserving manual MEP edits
@@ -614,6 +613,7 @@ export async function runRegenerateRoomV2(params: {
     proposal: enriched,
     regeneratedRoomIds: matchedPostRoomIds,
     roomIrs: stage2Result.roomIrs,
+    solveResult,
     warnings: stage2Result.warnings,
     llmCallCount: stage2Result.llmCallCount,
   };

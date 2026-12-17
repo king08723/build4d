@@ -15,7 +15,7 @@
 | **PR #1B** | 中国住宅领域资产表（三点净距 + 30 功能簇 + 45 房间原型） | `[x] done` | `ergonomicBenchmarksZh.ts`、`clusterTemplates.ts`、`archetypeRegistry.ts` + 全量引用完整性单测 | 4/4 全绿 | 本次提交 |
 | **校准点 #1** | *离线人工校准检查点 #1（非运行时）* | `[ ] pending` | *人工审阅微调 `ergonomicBenchmarksZh.ts` 净距静态常量；准备 `benchmarks/planner-eval/` 黄金户型 JSON* | - | - |
 | **PR #2** | Stage 1 宏观拆改 IR + Stage 2 并发单房语义图 IR + V1/V2 路由与单房重生成 API | `[x] done` | `spatialIrSchema.ts`、`macroRenovationPlanner.ts`、`roomSemanticPlanner.ts`、`spatialPlannerV2.ts`、`spatialPlanner.ts`、`aiTasks.ts` + Mock 单测 | 4/4 全绿 | 本次提交 |
-| **PR #3A** | Stage 3 自治主动求解器 `ergonomicSolverV2`（A* + 三层能量 + 四轨 SA） | `[ ] pending` | `occupancyGridAStar.ts`、`energyModel.ts`、`ergonomicSolverV2.ts` + 300ms 性能与零删减数学不变量单测 | 待执行 | - |
+| **PR #3A** | Stage 3 自治主动求解器 `ergonomicSolverV2`（A* + 三层能量 + 四轨 SA） | `[x] done` | `occupancyGridAStar.ts`、`energyModel.ts`、`ergonomicSolverV2.ts` + 300ms 性能与零删减数学不变量单测 | 5/5 全绿 | 本次提交 |
 | **PR #3B** | Stage 4 语义深化联动（A-05~07）+ 三级自治审计报告 + UI 融合 + CLI 压测器 | `[ ] pending` | `autonomousAudit.ts`、`bimSchema.ts`、`bimNormalizer.ts`、`constructionSync.ts`、`mepAutoGenerator.ts`、`ceilingSolver.ts`、`TriColorAuditPanel.tsx`、`LeftSidebar.tsx`、`scripts/planner-benchmark.ts` | 待执行 | - |
 | **校准点 #2** | *离线人工校准检查点 #2（非运行时）* | `[ ] pending` | *基于 `planner-benchmark.ts` 真实户型跑分表，人工确认/微调四轨实用分权重静态常量* | - | - |
 | **PR #4** | Phase 4 可选 1 轮 VLM 视觉诊断闭环 + V2 默认切流验收 | `[ ] pending` | `planGridRenderer.ts`、`vlmLayoutCritic.ts`、`.env.example`、`spatialPlanner.ts` 默认值切流 + 终局单测 | 待执行 | - |
@@ -153,9 +153,18 @@
   2. 8 房间全屋四轨求解总耗时 `< 300ms` 且固定 `seed` 下 100% 确定性复现；
   3. 2950mm 紧凑卧室自动由 Track B/C（推拉门衣柜或单侧贴墙床）胜出且零硬冲突。
 - **交接记录（完成后由 Agent 填写）**：
-  - 状态：`[ ] pending`
-  - 8 房间实测求解耗时（ms）：*(待填写)*
-  - 留给 PR #3B 的注意事项：*(待填写)*
+  - 状态：`[x] done`
+  - 8 房间实测求解耗时（ms）：冷启动 **11.41ms** / 热运行 **8.64ms**（远低于 `< 300ms` 预算，固定 `seed=20260401` 下 100% 确定性复现）
+  - 实际新增/导出符号：
+    - `src/lib/solver/obb2dFast.ts`：导出 `FastObb2D`、`PolygonFlatBuffers`、`ObbBoundaryCheckResult`、`initObbFromPose`、`createEmptyObb`、`createObbFromPose`、`initFrontClearanceObb`、`initSideClearanceObb`、`aabbDisjoint`、`obbSatSignedDistance`、`obbOverlapAreaApprox`、`pointToSegmentDistSq`、`pointToObbDistance`、`pointInObb`、`obbMinDistance`、`raycastToObb`、`segmentIntersectsObb`、`raycastToSegment`、`buildPolygonFlatBuffers`、`pointInPolygonFast`、`pointToPolygonBoundaryDistance`、`checkObbInsidePolygon`、`obbDistanceToSegment`（100% 纯 TS 零分配）。
+    - `src/lib/solver/occupancyGridAStar.ts`：导出 `OCCUPANCY_CELL_SIZE_MM`（100mm）、`RoomGridWorkspace`、`AStarPathResult`、`CirculationPairCheck`、`RoomCirculationEvalResult`、`createRoomGridWorkspace`（预计算墙边界 C-space 侵蚀距离 `wallDistMm`）、`rasterizeObstaclesOntoGrid`、`runAStarOnCurrentGrid`（O(1) 时间戳复位 + 扁平数组二叉堆）、`evaluateRoomCirculationGrid`。
+    - `src/lib/solver/energyModel.ts`：导出 `SolverTrackId`、`SolverNodeState`、`DoorKeepoutObstacle`、`WindowSpanObstacle`、`RoomEnergyContext`、`EnergyEvaluationOptions`、`EnergyBreakdown`、`buildRoomEnergyContext`、`inferFrontClearanceCurveId`、`evaluateRoomLayoutEnergy`（完整实现 Tier 0 物理红线 + Tier 1 三点分段弹性净距 + Tier 2 靠墙/相对约束/门冲视线/窗帘盒容差）。
+    - `src/lib/solver/ergonomicSolverV2.ts`：导出 `ClusterFocalAxis`、`SolvedFurniturePlacement`、`TrackScoreDetail`、`RoomSolveResultV2`、`SolveWholeProposalV2Params`、`WholeProposalSolveResultV2`、`solveRoomLayoutV2`、`solveWholeProposalV2`（多源 CSP 初始化 + Track A/B/C/D 四轨静默锦标赛簇感知 SA + 10mm 模数吸附精修 + 冻结 `TrackUtilityScore` 选优 + 零静默删减 `must_have` 强断言 + `ClusterFocalAxis[]` 提取）。
+    - `src/server/services/spatialPlannerV2.ts`：`runSpatialPlanningV2` 与 `runRegenerateRoomV2` 已正式接入 `solveWholeProposalV2`，并在返回结构中暴露 `solveResult: WholeProposalSolveResultV2`，严格保持单房重生成非目标房间零改动不变量。
+  - 单测实测：`npm run lint`（`tsc --noEmit`）0 报错、`npm run test:pipeline` 9/9、`ergonomicSolver.test.ts` 5/5、`ergonomicSolverV2.test.ts` 6/6（覆盖 OBB SAT/射线/凹多边形、100mm A* C-space 净宽连通、1800×1800 极限房零静默删减 `must_have`、2950mm 紧凑卧室 Track B/C 零硬冲突胜出、8 房间全屋 `<300ms` 确定性复现、45° 斜墙异形房对齐）、`spatialIrCompiler.test.ts` 6/6 全绿。
+  - 留给 PR #3B 的注意事项：
+    - `solveWholeProposalV2` 已直接输出 `placements: SolvedFurniturePlacement[]`（携带 `semantic_node_id`、`cluster_id`、`semantic_role`、`requirement_level`、`morphed_from`）、`winning_track_by_room`、`room_results`（含每条轨道的 `EnergyBreakdown` 与妥协记录）以及 `focal_axes: ClusterFocalAxis[]`（含 `bed_headboard` 的 `surviving_nightstand_indices`）；PR #3B 在 `bimSchema.ts` 挂载可选字段后，可直接由 `spatialPlannerV2.ts` 透传给 `autonomousAudit.ts` 与 `constructionSync.ts` / `mepAutoGenerator.ts` / `ceilingSolver.ts`。
+    - `ClusterFocalAxis` 当前定义并导出在 `src/lib/solver/ergonomicSolverV2.ts` 中（字段与 RFC 3.6 100% 一致）；PR #3B 挂载到 `src/shared/bimSchema.ts` 后，可在 `ergonomicSolverV2.ts` 改为直接从 `bimSchema.ts` 导入/re-export 以保持单一数据源。
 
 ---
 

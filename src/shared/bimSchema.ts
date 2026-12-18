@@ -879,6 +879,13 @@ export interface AutonomousProposalAudit {
   hard_conflicts: AutonomousAuditEntry[];
   tight_warnings: AutonomousAuditEntry[];
   practical_compromises: AutonomousAuditEntry[];
+  /** Phase 4 optional VLM visual-critique provenance (RFC §3.7). Absent when critique did not run. */
+  vlm_critique?: {
+    decision: 'accepted' | 'rolled_back' | 'not_triggered';
+    reason: string;
+    before_score: number;
+    after_score: number;
+  };
 }
 
 export interface ClusterFocalAxis {

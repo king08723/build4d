@@ -20,7 +20,7 @@
 | **校准点 #2** | 88.7㎡ 黄金样本入库（随 PR #5A 完成） | `[x] done` | `benchmarks/planner-eval/88sqm-sample.json`；真实户型跑分表见 PR #5A 交接记录，四轨实用分权重可按跑分表人工微调 | benchmark 全通过 | PR #5A 提交 |
 | **PR #4** | Phase 4 可选 1 轮 VLM 视觉诊断闭环 + V2 默认切流验收 | `[x] done` | `planGridRenderer.ts`、`vlmLayoutCritic.ts`、`.env.example`、`spatialPlanner.ts` 默认值切流 + 终局单测 | 11/11 全绿 | 本次提交 |
 | **PR #5A** | 诊断修复批次 A：拓扑内嵌墙 / 对位能量 / debug 快照收尾 | `[x] done` | 7 个 V2 文件 WIP 收尾 + `topologyCompiler.interiorStub.test.ts` + `benchmarks/planner-eval/88sqm-sample.json` | 已提交 | `feat(planner-v2): PR #5A 拓扑内嵌墙/对位能量修复` |
-| **PR #5B** | 诊断修复批次 B：Stage 1 校验 / 审计增项 / 交付修复 | `[ ] pending` | `macroRenovationPlanner.ts`、`autonomousAudit.ts`、`spatialPlannerV2.ts` + UI（#2/#5/#6） | - | - |
+| **PR #5B** | 诊断修复批次 B：Stage 1 校验 / 审计增项 / 交付修复 | `[x] done` | `macroRenovationPlanner.ts`、`autonomousAudit.ts`、`spatialPlannerV2.ts`、`bimSchema.ts`、`LeftSidebar.tsx` + `roomTopology.test.ts`（#2/#5/#6 + note②） | 见下方交接记录 | `feat(planner-v2): PR #5B Stage1 校验/审计增项/交付修复` |
 
 ---
 
@@ -298,6 +298,20 @@
     | **88sqm-sample（黄金样本）** | 11/26 | 23.13 | 0.30 | 24.9 | 新样本首跑 | 零删减 PASS；胜出轨道 A:7 B:1 C:1 D:2 |
   - **导出符号/关键改动**：`topologyCompiler.ts` — `matchHostWallsForRoomEdge()`（内部，返回全部重叠共线宿主墙按分排序；旧 `matchHostWallForRoomEdge` 保留为 `[0]` 包装）+ `projectOpeningsOntoInnerEdge()` 按 `hostWallIds` 集合融合开孔投影；`energyModel.ts` — tier 2.2b `facing_target` 跨簇对位能量（对齐项 × 横向 1400mm 衰减）+ SOFA 前净距曲线 `sofa_to_coffee_table`；`ergonomicSolverV2.ts` — `TrackBuildConfig`/`buildTrackCandidateState`/`optimizeSingleTrack`（均内部）对位候选生产与 CSP 扩展；`spatialIrSchema.ts` — `SemanticFacingTarget` kind 归一化（LLM 乱写时按 target_id 推断）；`clusterTemplates.ts` — `preserveMemberIds?: readonly string[]` 可选成员免删；`roomTopology.ts` — `applySubdividedPrivateRoomLabels`；`spatialPlannerV2.ts` — `room_function_override` 遍历全部 `base_room_ids` + `SPATIAL_PLANNER_DEBUG=1`/`SPATIAL_PLANNER_DEBUG_DIR` 全阶段 IR 快照（best-effort，落盘 `prism-data/planner-debug/<ts>_<proposalId>/`）；`.env.example` — 两个 debug 环境变量文档。
   - **交接注意事项（给 PR #5B）**：① 88sqm-sample 首跑综合分 24.9 属低分预期（4 异常修复的最小改动已入，能量权重微调留待校准点 #2 后续），四轨实用分权重可按本跑分表人工微调；② `applySubdividedPrivateRoomLabels`（#1）已入库但暂无专测，PR #5B 的 Stage 1 校验落地后建议补一条切割片改标单测；③ 本提交未 push，PR #5B 开工前先确认分支与上游状态；④ PR #5B 范围及验收见上文，本次会话不得提前动工。
+
+- **交接记录（2026-12-18，PR #5B 收尾四步完成）**：
+  - **门禁实测（全部一次通过）**：`npm run lint`（`tsc --noEmit`）✅ 全绿；`npm run test:pipeline` ✅ 9/9；新增 `roomTopology.test.ts` ✅ 6/6（`applySubdividedPrivateRoomLabels` 切割片改标回归，note②）；相关 mock 单测 `autonomousAuditAndSync.test.ts` ✅ 5/5、`vlmCritiqueLoop.test.ts` ✅ 9/9、`spatialIrCompiler.test.ts` ✅ 6/6；`scripts/planner-benchmark.ts` ✅ 5 案例零删减 PASS（max 求解 27.87ms ≤ 300ms，max 审计 1.07ms < 15ms）。
+  - **benchmark 跑分（vs PR #5A 基线）**：
+    | Case | 房间/家具 | 求解(ms) | 审计(ms) | 综合分 | PR #5A 基线 | 结论 |
+    | --- | --- | --- | --- | --- | --- | --- |
+    | compact_2br_68m2 | 4/14 | 27.87 | 1.07 | 68.7 | 68.7 | 持平（求解器无改动，审计增项未触发） |
+    | standard_3br_8rooms | 8/26 | 14.92 | 0.25 | 77.4 | 77.4 | 持平 |
+    | oblique_45deg_chamfer | 1/3 | 2.49 | 0.05 | 93.9 | 93.9 | 持平 |
+    | extreme_tight_1800 | 1/2 | 1.73 | 0.09 | **25.5** | 29.0 | 审计收紧 −3.5（见下：1 条新增 V2-WALL-01 真阳性） |
+    | 88sqm-sample（黄金样本） | 11/26 | 23.93 | 0.42 | 24.9 | 24.9 | 持平 |
+  - **`extreme_tight_1800` 分数下降定性结论（非退化、非误报）**：该内置案例为「1800×1800 零删减」应力样本，房间净内 1800mm 却强行容纳 1500×2000 榻榻米床 + 1200×620 衣柜，物理上必然超额。硬冲突由 PR #5A 的 6 条（V2-GEO-01 / V2-DOOR-01×2 / V2-OBB-01 / V2-CLR / V2-CIRC-01）增至 **7 条**，唯一新增为 `V2-WALL-01`「定制榻榻米床深入墙体内表面约 245mm（含门洞旁内嵌墙段）」——这是 #5 交付物的预期行为（家具 OBB × 墙段交叉，容差 30mm），且与既有 V2-GEO-01「超出净界 115mm」互证同一根因（床在 1800mm 房内放不下），为真阳性。求解器输出（seed 固定、家具位姿）完全未变，故不构成求解退化；分数下降仅为审计口径更严后的更真实自评。
+  - **导出符号/关键改动**：`macroRenovationPlanner.ts` — `detectAndValidateSubdividedClosetPieces()`（#2，Stage 1 编译期对小片分区做面积/门区/开启净宽校验，对「小面积、无窗、无独立门」切割片自动 emit `room_function_override` target_function=衣帽间/储物间；面积 <2㎡、无门、净宽 <650mm 各发 warning）；`autonomousAudit.ts` — `obbWallPenetration()` + 常量 `MAX_WALL_PENETRATION_TOL_MM=30`/`FACING_LATERAL_TOLERANCE_MM=1400`（#5，`V2-WALL-01` 家具 OBB × 墙段交叉硬冲突、`V2-FACE-01` 对位横向偏移 >1400mm 紧凑警告，口径与 solver tier 2.2b 一致）；`spatialPlannerV2.ts` — 终局交付加固（#6a/#6b：`warnings` 填充硬冲突摘要、VLM critique 决定持久化进 `audit_report.vlm_critique`）；`bimSchema.ts` — `AutonomousProposalAudit.vlm_critique?`（`decision`/`reason`/`before_score`/`after_score`）；`LeftSidebar.tsx` — `design_rationale` 版式数字降级 `unverified` 脚注；`roomTopology.ts` — `applySubdividedPrivateRoomLabels` 由 `function` 改 `export function`（note② 最小使能，便于直测）。
+  - **交接注意事项（给下一棒）**：① 本提交未 push，续棒前先确认分支与上游状态；② `V2-WALL-01` 的 30mm 容差与 `V2-FACE-01` 的 1400mm 口权限 solver tier 2.2b 一致，如需放宽/收紧请同时核对 `energyModel.ts` 对齐项 RANGE 常数以免口径漂移；③ 88sqm-sample 综合分仍为 24.9（4 异常最小修复优先，四轨实用分权重微调留待校准点 #2 后续），不属本批次回归项。
 
 ---
 

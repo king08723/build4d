@@ -101,6 +101,13 @@ function isStorageBlock(blockName: string): boolean {
   );
 }
 
+// V2-WALL-01: furniture may sit flush (0mm) to a wall's inner finish face, but
+// penetrating it beyond this tolerance means it is embedded in the wall build-up.
+const MAX_WALL_PENETRATION_TOL_MM = 30;
+// V2-FACE-01: lateral offset tolerance mirroring energyModel.ts tier 2.2b —
+// lateralTerm = max(0, 1 - lateralMm / 1400) reaches zero at 1400mm.
+const FACING_LATERAL_TOLERANCE_MM = 1400;
+
 function buildDoorKeepoutObbsForRoom(room: CompiledRoomTopology): Array<{
   opening_id: string;
   obb: FastObb2D;
@@ -137,6 +144,55 @@ function getRoomFocusPoint(room: CompiledRoomTopology): Point2D {
     Math.round((room.primary_clear_box.minX + room.primary_clear_box.maxX) / 2),
     Math.round((room.primary_clear_box.minY + room.primary_clear_box.maxY) / 2),
   ];
+}
+
+/**
+ * Maximum depth (mm) by which a furniture OBB penetrates past a wall's inner
+ * finish face, restricted to one solid wall span [s0, s1] along the wall.
+ * A non-positive depth means the OBB stays on the room side (flush or clear).
+ * Returns the deepest penetrating corner so findings can point at the clash.
+ */
+function obbWallPenetration(
+  obb: FastObb2D,
+  innerStart: Point2D,
+  innerEnd: Point2D,
+  inwardNormal: Point2D,
+  s0: number,
+  s1: number
+): { depthMm: number; corner: Point2D } {
+  const dx = innerEnd[0] - innerStart[0];
+  const dy = innerEnd[1] - innerStart[1];
+  const len = Math.max(1, Math.hypot(dx, dy));
+  const ux = dx / len;
+  const uy = dy / len;
+  const nx = inwardNormal[0];
+  const ny = inwardNormal[1];
+
+  // OBB corner offsets (same convention as `obbDistanceToSegment`)
+  const axW = obb.halfW * obb.cos;
+  const ayW = obb.halfW * obb.sin;
+  const axD = -obb.halfD * obb.sin;
+  const ayD = obb.halfD * obb.cos;
+
+  let depth = 0;
+  let corner: Point2D = [Math.round(obb.cx), Math.round(obb.cy)];
+  for (const sx of [1, -1]) {
+    for (const sy of [1, -1]) {
+      const cx = obb.cx + sx * axW + sy * axD;
+      const cy = obb.cy + sx * ayW + sy * ayD;
+      const relX = cx - innerStart[0];
+      const relY = cy - innerStart[1];
+      const proj = relX * ux + relY * uy;
+      if (proj < s0 || proj > s1) continue; // corner outside this solid span
+      const signed = relX * nx + relY * ny; // > 0 room side, < 0 inside wall
+      const pen = -signed;
+      if (pen > depth) {
+        depth = pen;
+        corner = [Math.round(cx), Math.round(cy)];
+      }
+    }
+  }
+  return { depthMm: depth, corner };
 }
 
 /**
@@ -404,6 +460,100 @@ export function evaluateAutonomousProposalAudit(
             summary_zh: `${room.label}「${getBlockLabel(bi.block_name)}」启用实用通道带：${curve.label_zh} ${minFrontMm}mm（舒适标准 ${curve.comfort_target_mm}mm），完整保住了核心家具与收纳体量`,
           });
         }
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // 2b. Tier 0 extension — furniture OBB × wall inner-face penetration
+    //     (solid spans only, so interior stub walls beside door reveals are caught)
+    // ------------------------------------------------------------------------
+    for (let i = 0; i < roomBlocks.length; i++) {
+      const bi = roomBlocks[i];
+      const oi = obbs[i];
+      let maxDepth = 0;
+      let deepestCorner: Point2D = [Math.round(oi.cx), Math.round(oi.cy)];
+      for (const seg of room.wall_segments) {
+        for (const span of seg.usable_solid_spans_mm) {
+          const r = obbWallPenetration(
+            oi,
+            seg.inner_start,
+            seg.inner_end,
+            seg.inward_normal,
+            span.s0,
+            span.s1
+          );
+          if (r.depthMm > maxDepth) {
+            maxDepth = r.depthMm;
+            deepestCorner = r.corner;
+          }
+        }
+      }
+      if (maxDepth > MAX_WALL_PENETRATION_TOL_MM) {
+        hardConflicts.push({
+          id: `v2_hc_wall_${room.room_id}_${i}`,
+          level: 'hard_conflict',
+          room_id: room.room_id,
+          room_label: room.label,
+          rule_code: 'V2-WALL-01',
+          winning_track: winningTrack,
+          actual_mm: -Math.round(maxDepth),
+          standard_mm: 0,
+          focus_point: deepestCorner,
+          related_block_names: [bi.block_name],
+          summary_zh: `${room.label}「${getBlockLabel(bi.block_name)}」深入墙体内表面约 ${Math.round(maxDepth)}mm（含门洞旁内嵌墙段）`,
+          suggested_manual_fix_zh: '建议将该家具向室内侧移动，或缩减定制深度/更换紧凑规格',
+        });
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // 2c. Tier 2 aesthetic — semantic facing_target lateral offset (> 1400mm),
+    //     mirroring energyModel.ts tier 2.2b tolerance exactly.
+    // ------------------------------------------------------------------------
+    const roomIr = roomIrs?.[room.room_id];
+    if (roomIr) {
+      const irNodeById = new Map(roomIr.nodes.map((nd) => [nd.node_id, nd]));
+      const blockIdxByNodeId = new Map<string, number>();
+      for (let i = 0; i < roomBlocks.length; i++) {
+        const nid = roomBlocks[i].semantic_node_id;
+        if (nid) blockIdxByNodeId.set(nid, i);
+      }
+      for (let i = 0; i < roomBlocks.length; i++) {
+        const bi = roomBlocks[i];
+        const ft = irNodeById.get(bi.semantic_node_id || '')?.facing_target;
+        if (!ft || !ft.target_id) continue;
+        const targetIdx = blockIdxByNodeId.get(ft.target_id);
+        if (targetIdx === undefined || targetIdx === i) continue;
+        const bj = roomBlocks[targetIdx];
+        if (bi.cluster_id && bj.cluster_id && bi.cluster_id === bj.cluster_id) continue;
+
+        const oi = obbs[i];
+        const fx = -oi.sin;
+        const fy = oi.cos;
+        const dx = bj.insert_point[0] - bi.insert_point[0];
+        const dy = bj.insert_point[1] - bi.insert_point[1];
+        const dist = Math.hypot(dx, dy);
+        if (dist < 1) continue;
+        if ((fx * dx + fy * dy) / dist <= 0) continue; // target not in front
+        const lateralMm = Math.abs(-fy * dx + fx * dy);
+        if (lateralMm <= FACING_LATERAL_TOLERANCE_MM) continue;
+        tightWarnings.push({
+          id: `v2_tw_face_${room.room_id}_${i}_${targetIdx}`,
+          level: 'tight_warning',
+          room_id: room.room_id,
+          room_label: room.label,
+          rule_code: 'V2-FACE-01',
+          winning_track: winningTrack,
+          actual_mm: Math.round(lateralMm),
+          standard_mm: FACING_LATERAL_TOLERANCE_MM,
+          focus_point: [
+            Math.round((bi.insert_point[0] + bj.insert_point[0]) / 2),
+            Math.round((bi.insert_point[1] + bj.insert_point[1]) / 2),
+          ],
+          related_block_names: [bi.block_name, bj.block_name],
+          summary_zh: `${room.label}「${getBlockLabel(bi.block_name)}」与「${getBlockLabel(bj.block_name)}」对位横向偏移约 ${Math.round(lateralMm)}mm，超过 ${FACING_LATERAL_TOLERANCE_MM}mm 容差`,
+          suggested_manual_fix_zh: '建议沿墙横向微调任一主体家具，使正面轴线与对位家具中心对齐',
+        });
       }
     }
 

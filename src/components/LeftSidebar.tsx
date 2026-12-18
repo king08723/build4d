@@ -2207,9 +2207,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               )}
             </div>
             {activeInfoProposal.design_rationale && (
-              <p className="text-[11px] text-slate-600 leading-relaxed">
-                {activeInfoProposal.design_rationale}
-              </p>
+              <div className="space-y-1">
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  {activeInfoProposal.design_rationale}
+                </p>
+                <p className="text-[9px] font-medium text-slate-400">
+                  设计说明由 AI 生成，其中数字未经实测（unverified）
+                </p>
+              </div>
             )}
             <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-slate-500">
               <span>

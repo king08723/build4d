@@ -475,18 +475,27 @@ export async function runSpatialPlanningV2(params: {
     document.meta
   );
 
-  // Apply Stage 1 room_function_overrides to matching post_rooms (any linked base room)
+  // Apply Stage 1 room_function_overrides to matching post_rooms. Piece-level
+  // overrides are keyed by the deterministic `pr_NN` room id (compiled from
+  // subdivided-closet detection); base-room overrides apply to any linked base room.
   for (const room of postTopology.rooms) {
     let override:
       | { function_kind: RoomFunctionKind; label: string }
       | undefined;
-    for (const baseId of room.base_room_ids || []) {
-      const candidate = macroResult.compiled.room_function_overrides[baseId];
-      if (candidate) {
-        override = candidate;
-        break;
+
+    const direct = macroResult.compiled.room_function_overrides[room.room_id];
+    if (direct) {
+      override = direct;
+    } else {
+      for (const baseId of room.base_room_ids || []) {
+        const candidate = macroResult.compiled.room_function_overrides[baseId];
+        if (candidate) {
+          override = candidate;
+          break;
+        }
       }
     }
+
     if (override) {
       room.function_kind = override.function_kind;
       room.label = override.label;
@@ -613,6 +622,38 @@ export async function runSpatialPlanningV2(params: {
       finalSolveResult = vlmCritique.solveResult;
       finalAuditReport = vlmCritique.auditReport;
     }
+  }
+
+  // PR #5B deliverable hardening:
+  // (a) persist the Phase-4 VLM critique decision into the audit report provenance so the
+  //     accepted / rolled-back / not-triggered outcome survives into the persisted report;
+  // (b) surface residual hard conflicts as a human-readable summary in the warnings deliverable.
+  if (vlmCritique) {
+    finalAuditReport = {
+      ...finalAuditReport,
+      vlm_critique: {
+        decision: vlmCritique.accepted
+          ? 'accepted'
+          : vlmCritique.rolledBack
+            ? 'rolled_back'
+            : 'not_triggered',
+        reason: vlmCritique.reason,
+        before_score: vlmCritique.beforeScore,
+        after_score: vlmCritique.afterScore,
+      },
+    };
+    finalProposal = { ...finalProposal, audit_report: finalAuditReport };
+  }
+  if (finalAuditReport.hard_conflicts.length > 0) {
+    const preview = finalAuditReport.hard_conflicts
+      .slice(0, 4)
+      .map((c) => `${c.room_label || c.room_id}·${c.summary_zh}`)
+      .join('；');
+    warnings.push(
+      `自治审计检出 ${finalAuditReport.hard_conflicts.length} 项硬冲突：${preview}${
+        finalAuditReport.hard_conflicts.length > 4 ? ' 等' : ''
+      }`
+    );
   }
 
   const critiqueSuffix = vlmCritique?.accepted

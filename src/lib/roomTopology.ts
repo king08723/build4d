@@ -534,7 +534,7 @@ function faceTouchesExteriorWindow(poly: Point2D[], base: BaseStructure): boolea
  * partitions is semantically a walk-in closet / storage room — not a second bedroom
  * (which would otherwise receive a duplicate bed/tatami layout in Stage 2).
  */
-function applySubdividedPrivateRoomLabels(
+export function applySubdividedPrivateRoomLabels(
   rooms: PostRenovationRoom[],
   base: BaseStructure
 ): void {

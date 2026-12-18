@@ -15,6 +15,7 @@ import {
   type BaseStructure,
   type BimDocument,
   type DemolishedWallSegment,
+  type DesignProposal,
   type NewWall,
   type Opening,
   type Point2D,
@@ -32,6 +33,8 @@ import {
   type CompiledFloorplanTopology,
   formatFloorplanTopologyForMacroPrompt,
 } from '../../lib/topologyCompiler';
+import { classifyRoomFunction, reconstructPostRenovationRooms } from '../../lib/roomTopology';
+import { getActiveOpenings } from '../../lib/wallGeometry';
 import type { ResolvedSlotRuntime, TaggedImageInput, VisionAdapter } from '../providers/types';
 import { defaultVisionAdapter } from '../providers/visionAdapter';
 import { renderPlanningGridPng } from './planGridRenderer';
@@ -435,6 +438,104 @@ function flipSwingDirection(cur: SwingDir): SwingDir {
   }
 }
 
+// Minimum usable walk-in closet dimensions. Openings narrower than 650mm are
+// navigation hazards; pieces smaller than 2㎡ read as cramped niches.
+const MIN_CLOSET_DOOR_CLEAR_MM = 650;
+const MIN_CLOSET_AREA_M2 = 2.0;
+
+function pointToPolygonBoundaryDistance(pt: Point2D, poly: Point2D[]): number {
+  if (poly.length < 2) return Infinity;
+  let best = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const d = pointToSegmentDistMm(pt, poly[i], poly[(i + 1) % poly.length]);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+/**
+ * Stage 1 compile-time validation for subdivided private-room pieces.
+ *
+ * Reuses the same half-edge room reconstruction as Stage 1.5 so the `pr_NN`
+ * piece ids are deterministic and identical to those produced downstream by
+ * `compileFloorplanTopology`. For each child piece carved out of a bedroom/
+ * study that the geometric relabel already classified as storage:
+ *   1. Emits a piece-level `room_function_override` (target 衣帽间/储物间),
+ *      mirroring `applySubdividedPrivateRoomLabels` without clobbering the
+ *      dominant (main) piece that keeps the sleeping label.
+ *   2. Emits `warnings` for degenerate pieces: too-small area, no independent
+ *      door opening, or a door with sub-650mm clear width.
+ */
+function detectAndValidateSubdividedClosetPieces(
+  base: BaseStructure,
+  demolished_walls: DemolishedWallSegment[],
+  new_walls: NewWall[],
+  new_openings: Opening[],
+  warnings: string[],
+  room_function_overrides: Record<string, { function_kind: RoomFunctionKind; label: string }>
+): void {
+  const proposal: DesignProposal = {
+    proposal_id: '__stage1_validation__',
+    proposal_name: '__stage1_validation__',
+    design_rationale: '',
+    demolished_walls,
+    new_walls,
+    new_openings,
+    furniture_blocks: [],
+  };
+
+  const postRooms = reconstructPostRenovationRooms(base, proposal);
+  const doorOpenings = getActiveOpenings(base, proposal, { includeNewOpenings: true }).filter(
+    (a) => !WINDOW_OPENING_TYPES.has(a.opening.type)
+  );
+
+  for (const piece of postRooms) {
+    const baseId = (piece.base_room_ids || [])[0];
+    if (!baseId) continue;
+    const baseRoom = base.rooms.find((r) => r.id === baseId);
+    if (!baseRoom) continue;
+    const baseFn = classifyRoomFunction(baseRoom.original_label || '', []);
+    if (baseFn !== 'bedroom' && baseFn !== 'study') continue;
+    if (piece.function_kind !== 'storage') continue;
+
+    // Auto-emit piece-level override keyed by the deterministic `pr_NN` id (not
+    // base_room_id, which would over-apply to the dominant main piece).
+    room_function_overrides[piece.id] = {
+      function_kind: 'storage',
+      label: baseFn === 'bedroom' ? '衣帽间' : '储物间',
+    };
+
+    if (piece.area_m2 < MIN_CLOSET_AREA_M2) {
+      warnings.push(
+        `切割片 ${piece.id}（${piece.label}）面积 ${piece.area_m2.toFixed(1)}㎡ 过小，建议并入相邻空间`
+      );
+    }
+
+    let bestDoorClearMm = 0;
+    for (const a of doorOpenings) {
+      const { opening: op, hostWall } = a;
+      const len = wallLengthMm(hostWall.start, hostWall.end);
+      if (len < 1) continue;
+      const s = op.offset_from_start + op.width * 0.5;
+      const mid: Point2D = [
+        hostWall.start[0] + ((hostWall.end[0] - hostWall.start[0]) / len) * s,
+        hostWall.start[1] + ((hostWall.end[1] - hostWall.start[1]) / len) * s,
+      ];
+      const onPieceBoundary =
+        pointToPolygonBoundaryDistance(mid, piece.polygon) <= Math.max(120, hostWall.thickness / 2 + 80);
+      if (onPieceBoundary && op.width > bestDoorClearMm) bestDoorClearMm = op.width;
+    }
+
+    if (bestDoorClearMm === 0) {
+      warnings.push(`切割片 ${piece.id}（${piece.label}）无独立门洞，建议改为开放式收纳`);
+    } else if (bestDoorClearMm < MIN_CLOSET_DOOR_CLEAR_MM) {
+      warnings.push(
+        `切割片 ${piece.id}（${piece.label}）门洞净宽 ${Math.round(bestDoorClearMm)}mm < ${MIN_CLOSET_DOOR_CLEAR_MM}mm，通行受限`
+      );
+    }
+  }
+}
+
 /**
  * Compiles a validated MacroRenovationIR into 10mm-snapped BIM wall/opening
  * modifications while enforcing load-bearing, exterior window, and MEP shaft redlines.
@@ -676,6 +777,17 @@ export function compileMacroIrToStructure(
       label: ov.target_label_zh,
     };
   }
+
+  // 5. Compile-time validation for subdivided private-room pieces: emit piece-level
+  //    function overrides + degenerate-piece warnings (area / door zone / clear width).
+  detectAndValidateSubdividedClosetPieces(
+    base,
+    demolished_walls,
+    new_walls,
+    new_openings,
+    warnings,
+    room_function_overrides
+  );
 
   return {
     demolished_walls,

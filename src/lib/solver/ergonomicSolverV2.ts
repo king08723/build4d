@@ -327,6 +327,65 @@ interface TrackBuildConfig {
   dropOptionalNodes: boolean;
 }
 
+function roleTokens(role: string): string[] {
+  return role
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function scoreClusterMemberMatch(
+  member: ClusterTemplate['members'][number],
+  irNode: SemanticFurnitureNode,
+  isFirstInCluster: boolean
+): number {
+  let score = 0;
+  if (
+    member.member_id === irNode.semantic_role ||
+    member.semantic_role === irNode.semantic_role
+  ) {
+    score += 100;
+  }
+  const tierBlock = member.tiers[irNode.size_tier];
+  if (tierBlock === irNode.block_name) score += 90;
+
+  const memberDef = CAD_BLOCK_LIBRARY[tierBlock];
+  const irDef = CAD_BLOCK_LIBRARY[irNode.block_name];
+  if (memberDef && irDef) {
+    if (
+      memberDef.family3d &&
+      irDef.family3d &&
+      memberDef.family3d === irDef.family3d
+    ) {
+      score += 70;
+    } else if (
+      memberDef.block_name.split('_')[0] === irDef.block_name.split('_')[0]
+    ) {
+      score += 45;
+    }
+  }
+
+  const memberTokens = new Set(roleTokens(member.semantic_role));
+  for (const tok of roleTokens(irNode.semantic_role)) {
+    if (memberTokens.has(tok)) score += 15;
+  }
+
+  const memberIdLower = member.member_id.toLowerCase();
+  const memberRoleLower = member.semantic_role.toLowerCase();
+  const irRoleLower = irNode.semantic_role.toLowerCase();
+  const mLeft =
+    memberIdLower.includes('left') || /(^|_)left($|_)/.test(memberRoleLower);
+  const mRight =
+    memberIdLower.includes('right') || /(^|_)right($|_)/.test(memberRoleLower);
+  const iLeft = /(^|_)left($|_)/.test(irRoleLower);
+  const iRight = /(^|_)right($|_)/.test(irRoleLower);
+  if ((mLeft && iRight) || (mRight && iLeft)) score -= 120;
+  if ((mLeft && iLeft) || (mRight && iRight)) score += 40;
+
+  if (member.is_anchor && isFirstInCluster) score += 5;
+  return score;
+}
+
 function buildTrackCandidateState(
   ir: RoomSemanticLayoutIR,
   config: TrackBuildConfig
@@ -337,124 +396,11 @@ function buildTrackCandidateState(
   const droppedOptionalRoles: string[] = [];
   const handledClusterIds = new Set<string>();
 
-  for (const irNode of ir.nodes) {
-    // 1. Registered parametric cluster template
-    if (irNode.cluster_id && CLUSTER_TEMPLATES[irNode.cluster_id]) {
-      if (handledClusterIds.has(irNode.cluster_id)) continue;
-      handledClusterIds.add(irNode.cluster_id);
-
-      const tpl = CLUSTER_TEMPLATES[irNode.cluster_id];
-      const effectiveTier: CatalogSizeTier = config.downgradeTier
-        ? dowgradeTier(irNode.size_tier)
-        : irNode.size_tier;
-
-      const isBedCluster = tpl.category === 'sleep';
-      const applyMorph = config.applyTrackBMorph && tpl.morph_variants.length > 0;
-      const expanded = expandClusterToLocalPlacements(tpl, effectiveTier, {
-        applyMorphVariantId: applyMorph ? 'first' : undefined,
-        wallHugSide: isBedCluster ? config.wallHugSide : undefined,
-        dropOptionalMembers: config.dropOptionalNodes,
-        snap10mm: false,
-      });
-
-      // Track dropped optional members for transparency
-      if (expanded.length < tpl.members.length) {
-        const presentIds = new Set(expanded.map((e) => e.member_id));
-        for (const tm of tpl.members) {
-          if (!presentIds.has(tm.member_id)) {
-            droppedOptionalRoles.push(tm.semantic_role);
-          }
-        }
-      }
-
-      const members: LocalMemberSpec[] = [];
-      let anchorNodeIndex = nodes.length;
-      let extentLeft = 0;
-      let extentRight = 0;
-
-      for (const exp of expanded) {
-        const nodeIdx = nodes.length;
-        if (exp.coupling === 'anchor') {
-          anchorNodeIndex = nodeIdx;
-        }
-        if (exp.morphed_from) {
-          morphedBlocks.push({ from: exp.morphed_from, to: exp.block_name });
-        }
-
-        const isAnchor = exp.coupling === 'anchor';
-        const effectiveAnchorMode: 'flush_wall' | 'freestanding_coupled' =
-          applyMorph && tpl.morph_variants[0]?.switches_to_wall_backed
-            ? 'flush_wall'
-            : tpl.anchor_mode;
-
-        nodes.push({
-          node_id: isAnchor ? irNode.node_id : `${irNode.node_id}__${exp.member_id}`,
-          cluster_id: tpl.cluster_id,
-          semantic_role: exp.semantic_role,
-          block_name: exp.block_name,
-          size_tier: exp.size_tier,
-          requirement_level: exp.requirement_level,
-          wall_anchor_mode: isAnchor ? effectiveAnchorMode : 'freestanding_coupled',
-          bound_segment_id: irNode.wall_anchor.preferred_segment_id ?? null,
-          morphed_from: exp.morphed_from,
-          clearance_curve_id: exp.clearance_curve_id,
-          mep_rule_id: exp.mep_rule_id,
-          relative_constraints: isAnchor ? irNode.relative_constraints : [],
-          cx: 0,
-          cy: 0,
-          rotation_deg: 0,
-          width: exp.width,
-          depth: exp.depth,
-          obb: createEmptyObb(),
-        });
-
-        members.push({
-          nodeIndex: nodeIdx,
-          localX: exp.local_x,
-          localY: exp.local_y,
-          relativeRotDeg: exp.relative_rotation_deg,
-          coupling: exp.coupling,
-        });
-
-        extentLeft = Math.max(extentLeft, -exp.local_x + exp.width * 0.5);
-        extentRight = Math.max(extentRight, exp.local_x + exp.width * 0.5);
-      }
-
-      if (members.length > 0) {
-        const effectiveAnchorMode: 'flush_wall' | 'freestanding_coupled' =
-          applyMorph && tpl.morph_variants[0]?.switches_to_wall_backed
-            ? 'flush_wall'
-            : tpl.anchor_mode;
-
-        groups.push({
-          groupId: `grp_${tpl.cluster_id}_${groups.length}`,
-          clusterId: tpl.cluster_id,
-          template: tpl,
-          anchorNodeIndex,
-          members,
-          anchorMode: effectiveAnchorMode,
-          preferredSegmentId: irNode.wall_anchor.preferred_segment_id ?? null,
-          fallbackSegmentIds: [...irNode.wall_anchor.fallback_segment_ids],
-          alongWallPref: irNode.wall_anchor.along_wall_preference,
-          boundSegmentId: null,
-          wallS: 0,
-          wallGapMm: 20,
-          cx: 0,
-          cy: 0,
-          rotationDeg: 0,
-          extentLeftMm: extentLeft,
-          extentRightMm: extentRight,
-          wallHugSide: isBedCluster ? config.wallHugSide : undefined,
-        });
-      }
-      continue;
-    }
-
-    // 2. Standalone semantic node
+  const addStandaloneNode = (irNode: SemanticFurnitureNode): void => {
     // Track D may drop optional standalone nodes, NEVER must_have!
     if (config.dropOptionalNodes && irNode.requirement_level === 'optional') {
       droppedOptionalRoles.push(irNode.semantic_role);
-      continue;
+      return;
     }
 
     let blockName = irNode.block_name;
@@ -481,7 +427,7 @@ function buildTrackCandidateState(
     }
 
     const def = CAD_BLOCK_LIBRARY[blockName] ?? CAD_BLOCK_LIBRARY[irNode.block_name];
-    if (!def) continue;
+    if (!def) return;
 
     const effectiveAnchorMode: 'flush_wall' | 'freestanding_coupled' = def.wallBackedSeat
       ? 'flush_wall'
@@ -498,6 +444,7 @@ function buildTrackCandidateState(
       wall_anchor_mode: effectiveAnchorMode,
       bound_segment_id: irNode.wall_anchor.preferred_segment_id ?? null,
       morphed_from: morphedFrom,
+      facing_target: irNode.facing_target ?? null,
       relative_constraints: irNode.relative_constraints,
       cx: 0,
       cy: 0,
@@ -534,6 +481,195 @@ function buildTrackCandidateState(
       extentLeftMm: def.defaultWidth * 0.5,
       extentRightMm: def.defaultWidth * 0.5,
     });
+  };
+
+  for (const irNode of ir.nodes) {
+    // 1. Registered parametric cluster template
+    if (irNode.cluster_id && CLUSTER_TEMPLATES[irNode.cluster_id]) {
+      if (handledClusterIds.has(irNode.cluster_id)) continue;
+      handledClusterIds.add(irNode.cluster_id);
+
+      const tpl = CLUSTER_TEMPLATES[irNode.cluster_id];
+      const clusterIrNodes = ir.nodes.filter((n) => n.cluster_id === irNode.cluster_id);
+
+      // Reconcile ALL IR nodes sharing this cluster_id against template members
+      // one-to-one (e.g. sofa_l + coffee_table, tatami_bed + attached_desk).
+      const memberToIr = new Map<string, SemanticFurnitureNode>();
+      const matchedIrNodeIds = new Set<string>();
+      for (const member of tpl.members) {
+        let bestNode: SemanticFurnitureNode | null = null;
+        let bestScore = -Infinity;
+        for (let ci = 0; ci < clusterIrNodes.length; ci++) {
+          const cand = clusterIrNodes[ci];
+          if (matchedIrNodeIds.has(cand.node_id)) continue;
+          const sc = scoreClusterMemberMatch(member, cand, ci === 0);
+          if (sc > bestScore) {
+            bestScore = sc;
+            bestNode = cand;
+          }
+        }
+        if (bestNode && (bestScore > 0 || tpl.members.length === 1)) {
+          memberToIr.set(member.member_id, bestNode);
+          matchedIrNodeIds.add(bestNode.node_id);
+        }
+      }
+
+      const anchorTplMember = tpl.members.find((m) => m.is_anchor) ?? tpl.members[0];
+      const anchorIrNode =
+        (anchorTplMember && memberToIr.get(anchorTplMember.member_id)) || clusterIrNodes[0];
+
+      // Track D trims optional nodes. If every IR node represented by this cluster is
+      // optional (e.g. accent reading chair), drop the whole optional cluster cleanly.
+      if (
+        config.dropOptionalNodes &&
+        anchorIrNode.requirement_level === 'optional' &&
+        !clusterIrNodes.some((n) => n.requirement_level === 'must_have')
+      ) {
+        for (const tm of tpl.members) droppedOptionalRoles.push(tm.semantic_role);
+        continue;
+      }
+
+      const effectiveTier: CatalogSizeTier = config.downgradeTier
+        ? dowgradeTier(anchorIrNode.size_tier)
+        : anchorIrNode.size_tier;
+
+      const preserveMemberIds: string[] = [];
+      for (const [memberId, matchedNode] of memberToIr.entries()) {
+        if (matchedNode.requirement_level === 'must_have') preserveMemberIds.push(memberId);
+      }
+
+      const isBedCluster = tpl.category === 'sleep';
+      const applyMorph = config.applyTrackBMorph && tpl.morph_variants.length > 0;
+      const expanded = expandClusterToLocalPlacements(tpl, effectiveTier, {
+        applyMorphVariantId: applyMorph ? 'first' : undefined,
+        wallHugSide: isBedCluster ? config.wallHugSide : undefined,
+        dropOptionalMembers: config.dropOptionalNodes,
+        preserveMemberIds,
+        snap10mm: false,
+      });
+
+      // Track dropped optional members for transparency
+      if (expanded.length < tpl.members.length) {
+        const presentIds = new Set(expanded.map((e) => e.member_id));
+        for (const tm of tpl.members) {
+          if (!presentIds.has(tm.member_id)) {
+            droppedOptionalRoles.push(tm.semantic_role);
+          }
+        }
+      }
+
+      const morphWallBacked =
+        applyMorph && Boolean(tpl.morph_variants[0]?.switches_to_wall_backed);
+      let effectiveAnchorMode: 'flush_wall' | 'freestanding_coupled' = morphWallBacked
+        ? 'flush_wall'
+        : tpl.anchor_mode;
+      // Honor explicit semantic flush_wall anchor from IR for non-dining clusters
+      // (e.g. reading chair corner template defaults freestanding, but IR requests wall).
+      if (
+        effectiveAnchorMode === 'freestanding_coupled' &&
+        anchorIrNode.wall_anchor.mode === 'flush_wall' &&
+        tpl.category !== 'dining'
+      ) {
+        effectiveAnchorMode = 'flush_wall';
+      }
+
+      const members: LocalMemberSpec[] = [];
+      let anchorNodeIndex = nodes.length;
+      let extentLeft = 0;
+      let extentRight = 0;
+
+      for (const exp of expanded) {
+        const matched = memberToIr.get(exp.member_id) ?? null;
+        const nodeIdx = nodes.length;
+        if (exp.coupling === 'anchor') {
+          anchorNodeIndex = nodeIdx;
+        }
+        if (exp.morphed_from) {
+          morphedBlocks.push({ from: exp.morphed_from, to: exp.block_name });
+        }
+
+        const isAnchor = exp.coupling === 'anchor';
+        const fallbackNodeId = isAnchor
+          ? anchorIrNode.node_id
+          : `${anchorIrNode.node_id}__${exp.member_id}`;
+        const facingTarget = matched
+          ? matched.facing_target ?? null
+          : isAnchor
+            ? anchorIrNode.facing_target ?? null
+            : null;
+        const relConstraints = matched
+          ? matched.relative_constraints
+          : isAnchor
+            ? anchorIrNode.relative_constraints
+            : [];
+
+        nodes.push({
+          node_id: matched ? matched.node_id : fallbackNodeId,
+          cluster_id: tpl.cluster_id,
+          semantic_role: exp.semantic_role,
+          block_name: exp.block_name,
+          size_tier: exp.size_tier,
+          requirement_level: matched ? matched.requirement_level : exp.requirement_level,
+          wall_anchor_mode: isAnchor ? effectiveAnchorMode : 'freestanding_coupled',
+          bound_segment_id: anchorIrNode.wall_anchor.preferred_segment_id ?? null,
+          morphed_from: exp.morphed_from,
+          clearance_curve_id: exp.clearance_curve_id,
+          mep_rule_id: exp.mep_rule_id,
+          facing_target: facingTarget,
+          relative_constraints: relConstraints,
+          cx: 0,
+          cy: 0,
+          rotation_deg: 0,
+          width: exp.width,
+          depth: exp.depth,
+          obb: createEmptyObb(),
+        });
+
+        members.push({
+          nodeIndex: nodeIdx,
+          localX: exp.local_x,
+          localY: exp.local_y,
+          relativeRotDeg: exp.relative_rotation_deg,
+          coupling: exp.coupling,
+        });
+
+        extentLeft = Math.max(extentLeft, -exp.local_x + exp.width * 0.5);
+        extentRight = Math.max(extentRight, exp.local_x + exp.width * 0.5);
+      }
+
+      if (members.length > 0) {
+        groups.push({
+          groupId: `grp_${tpl.cluster_id}_${groups.length}`,
+          clusterId: tpl.cluster_id,
+          template: tpl,
+          anchorNodeIndex,
+          members,
+          anchorMode: effectiveAnchorMode,
+          preferredSegmentId: anchorIrNode.wall_anchor.preferred_segment_id ?? null,
+          fallbackSegmentIds: [...anchorIrNode.wall_anchor.fallback_segment_ids],
+          alongWallPref: anchorIrNode.wall_anchor.along_wall_preference,
+          boundSegmentId: null,
+          wallS: 0,
+          wallGapMm: 20,
+          cx: 0,
+          cy: 0,
+          rotationDeg: 0,
+          extentLeftMm: extentLeft,
+          extentRightMm: extentRight,
+          wallHugSide: isBedCluster ? config.wallHugSide : undefined,
+        });
+      }
+
+      // Any explicit IR nodes left unmatched inside this cluster_id must not be
+      // silently ignored — place them as standalone semantic nodes.
+      for (const n of clusterIrNodes) {
+        if (!matchedIrNodeIds.has(n.node_id)) addStandaloneNode(n);
+      }
+      continue;
+    }
+
+    // 2. Standalone semantic node
+    addStandaloneNode(irNode);
   }
 
   return { nodes, groups, morphedBlocks, droppedOptionalRoles };
@@ -686,6 +822,117 @@ function applyCspInitializationVariant(
   }
 }
 
+function projectPointOntoFlushGroupWall(
+  ctx: RoomEnergyContext,
+  group: SolverClusterGroup,
+  point: Point2D
+): { rawS: number; clampedS: number; feasible: boolean } | null {
+  if (group.anchorMode !== 'flush_wall' || !group.boundSegmentId) return null;
+  const seg = ctx.segById.get(group.boundSegmentId);
+  if (!seg) return null;
+  const dx = seg.inner_end[0] - seg.inner_start[0];
+  const dy = seg.inner_end[1] - seg.inner_start[1];
+  const len = Math.max(1, Math.hypot(dx, dy));
+  const ux = dx / len;
+  const uy = dy / len;
+  const rawS =
+    (point[0] - seg.inner_start[0]) * ux + (point[1] - seg.inner_start[1]) * uy;
+  const minS = Math.min(len * 0.5, group.extentLeftMm + 10);
+  const maxS = Math.max(minS, len - group.extentRightMm - 10);
+  const clampedS = clamp(rawS, minS, maxS);
+  return {
+    rawS,
+    clampedS,
+    feasible: Math.abs(clampedS - rawS) <= 1,
+  };
+}
+
+function setFlushGroupWallS(
+  ctx: RoomEnergyContext,
+  state: TrackCandidateState,
+  group: SolverClusterGroup,
+  newS: number
+): boolean {
+  if (Math.abs(newS - group.wallS) < 0.5) return false;
+  group.wallS = newS;
+  updateGroupWorldPoses(group, state.nodes, ctx.segById, false);
+  return true;
+}
+
+/**
+ * Deterministically slides flush-wall groups along their bound wall so nodes with
+ * an explicit semantic `facing_target` line up with the target center laterally
+ * (e.g. west-wall sofa facing east-wall TV console -> shared Y axis).
+ * Also nudges a flush-wall target group toward a freestanding facing partner.
+ */
+function applyFacingAlignmentSweep(
+  ctx: RoomEnergyContext,
+  state: TrackCandidateState
+): void {
+  if (state.groups.length < 2) return;
+  const groupIndexByNode = new Map<number, number>();
+  for (let gi = 0; gi < state.groups.length; gi++) {
+    for (const m of state.groups[gi].members) {
+      groupIndexByNode.set(m.nodeIndex, gi);
+    }
+  }
+  const nodeIndexById = new Map<string, number>();
+  for (let ni = 0; ni < state.nodes.length; ni++) {
+    nodeIndexById.set(state.nodes[ni].node_id, ni);
+  }
+
+  for (let pass = 0; pass < 2; pass++) {
+    for (let gi = 0; gi < state.groups.length; gi++) {
+      const g = state.groups[gi];
+      const anchorNode = state.nodes[g.anchorNodeIndex];
+      const ft = anchorNode.facing_target;
+      if (!ft || !ft.target_id) continue;
+      const targetIdx = nodeIndexById.get(ft.target_id);
+      if (targetIdx === undefined || targetIdx === g.anchorNodeIndex) continue;
+      const targetGi = groupIndexByNode.get(targetIdx);
+      if (targetGi === gi) continue;
+      const targetGroup = targetGi !== undefined ? state.groups[targetGi] : null;
+      // Never collapse two groups bound to the same wall into each other.
+      if (
+        targetGroup &&
+        targetGroup.boundSegmentId &&
+        g.boundSegmentId &&
+        targetGroup.boundSegmentId === g.boundSegmentId
+      ) {
+        continue;
+      }
+
+      const targetNode = state.nodes[targetIdx];
+      if (g.anchorMode === 'flush_wall' && g.boundSegmentId) {
+        const projG = projectPointOntoFlushGroupWall(ctx, g, [targetNode.cx, targetNode.cy]);
+        if (projG && projG.feasible) {
+          setFlushGroupWallS(ctx, state, g, projG.clampedS);
+        } else if (targetGroup && targetGroup.anchorMode === 'flush_wall') {
+          const projT = projectPointOntoFlushGroupWall(ctx, targetGroup, [
+            anchorNode.cx,
+            anchorNode.cy,
+          ]);
+          if (projT && projT.feasible) {
+            setFlushGroupWallS(ctx, state, targetGroup, projT.clampedS);
+          } else if (projG) {
+            setFlushGroupWallS(ctx, state, g, projG.clampedS);
+          }
+        } else if (projG) {
+          setFlushGroupWallS(ctx, state, g, projG.clampedS);
+        }
+      } else if (targetGroup && targetGroup.anchorMode === 'flush_wall') {
+        const projT = projectPointOntoFlushGroupWall(ctx, targetGroup, [
+          anchorNode.cx,
+          anchorNode.cy,
+        ]);
+        if (projT && projT.feasible) {
+          setFlushGroupWallS(ctx, state, targetGroup, projT.clampedS);
+        }
+      }
+    }
+  }
+}
+
 // ============================================================================
 // Pose Snapshot Helpers for SA Rollback & Best-State Tracking
 // ============================================================================
@@ -789,6 +1036,7 @@ function optimizeSingleTrack(
   const numVariants = Math.min(3, Math.max(1, ctx.room.wall_segments.length));
   for (let v = 0; v < numVariants; v++) {
     applyCspInitializationVariant(ctx, state, candidateWallsByGroup, v);
+    applyFacingAlignmentSweep(ctx, state);
     const ev = evaluateRoomLayoutEnergy(ctx, state.nodes, {
       track,
       allowSingleSideBedHug,
@@ -912,8 +1160,24 @@ function optimizeSingleTrack(
     }
   }
 
-  // 3. Restore best pose & perform 10mm modular snap + fast coordinate-descent polish
+  // 3. Restore best pose & perform deterministic facing alignment, 10mm modular snap
+  // and fast coordinate-descent polish
   restorePoseSnapshot(state, bestSnap);
+  capturePoseSnapshot(state, prevSnap);
+  applyFacingAlignmentSweep(ctx, state);
+  {
+    const sweptEnergy = evaluateRoomLayoutEnergy(ctx, state.nodes, {
+      track,
+      allowSingleSideBedHug,
+      includeAStar: false,
+    });
+    if (sweptEnergy.totalEnergy + 1e-6 < bestEnergy.totalEnergy) {
+      bestEnergy = sweptEnergy;
+      capturePoseSnapshot(state, bestSnap);
+    } else {
+      restorePoseSnapshot(state, prevSnap);
+    }
+  }
   for (const group of state.groups) {
     updateGroupWorldPoses(group, state.nodes, ctx.segById, true);
   }
@@ -946,6 +1210,27 @@ function optimizeSingleTrack(
       } else {
         restorePoseSnapshot(state, prevSnap);
       }
+    }
+  }
+
+  // One final facing sweep + snap; accept only if energy improves
+  restorePoseSnapshot(state, bestSnap);
+  capturePoseSnapshot(state, prevSnap);
+  applyFacingAlignmentSweep(ctx, state);
+  for (const group of state.groups) {
+    updateGroupWorldPoses(group, state.nodes, ctx.segById, true);
+  }
+  {
+    const sweptEnergy = evaluateRoomLayoutEnergy(ctx, state.nodes, {
+      track,
+      allowSingleSideBedHug,
+      includeAStar: false,
+    });
+    if (sweptEnergy.totalEnergy + 1e-6 < bestEnergy.totalEnergy) {
+      bestEnergy = sweptEnergy;
+      capturePoseSnapshot(state, bestSnap);
+    } else {
+      restorePoseSnapshot(state, prevSnap);
     }
   }
 

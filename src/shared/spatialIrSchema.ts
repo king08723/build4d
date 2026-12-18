@@ -873,20 +873,19 @@ export function validateAndRepairRoomSemanticIr(
     });
   }
 
-  // Second pass: prune dangling node_id / segment_id / portal_id references
+  // Second pass: prune/normalize dangling node_id / segment_id / portal_id references
   for (const node of repairedNodes) {
     if (node.facing_target) {
-      if (
-        node.facing_target.kind === 'node' &&
-        (!node.facing_target.target_id ||
-          !usedNodeIds.has(node.facing_target.target_id) ||
-          node.facing_target.target_id === node.node_id)
-      ) {
-        node.facing_target = { kind: 'room_interior', target_id: null };
-      } else if (
-        node.facing_target.kind === 'wall_segment' &&
-        (!node.facing_target.target_id || !segById.has(node.facing_target.target_id))
-      ) {
+      const ft = node.facing_target;
+      const tid = ft.target_id;
+      // LLMs frequently emit kind='room_interior' (or 'wall_segment') while still
+      // putting a valid sibling node_id in target_id. Normalize by resolved target type
+      // so downstream consumers (solver Tier 2, VLM critic) can trust `kind`.
+      if (tid && tid !== node.node_id && usedNodeIds.has(tid)) {
+        node.facing_target = { kind: 'node', target_id: tid };
+      } else if (tid && segById.has(tid)) {
+        node.facing_target = { kind: 'wall_segment', target_id: tid };
+      } else {
         node.facing_target = { kind: 'room_interior', target_id: null };
       }
     }

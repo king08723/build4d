@@ -17,6 +17,7 @@ import type { MepNodeType, Point2D } from '../../shared/bimSchema';
 import { CAD_BLOCK_LIBRARY, type CadBlockDefinition } from '../../shared/cadBlocks';
 import type {
   RoomSemanticLayoutIR,
+  SemanticFacingTarget,
   SemanticRelativeConstraint,
 } from '../../shared/spatialIrSchema';
 import type { CompiledRoomTopology, SemanticWallSegment } from '../topologyCompiler';
@@ -63,6 +64,7 @@ export interface SolverNodeState {
   morphed_from?: string;
   clearance_curve_id?: ClearanceCurveId;
   mep_rule_id?: MepDistanceRuleId;
+  facing_target?: SemanticFacingTarget | null;
   relative_constraints: SemanticRelativeConstraint[];
   /** Mutable pose optimized by SA */
   cx: number;
@@ -627,7 +629,18 @@ export function evaluateRoomLayoutEnergy(
     }
 
     // 3. Standard front operating clearance (wardrobes, toilet, vanity, shower, fridge, kitchen, desk, sofa)
-    const frontCurveId = inferFrontClearanceCurveId(node, def);
+    let frontCurveId = inferFrontClearanceCurveId(node, def);
+    if (frontCurveId === 'primary_ldk_walkway' && name.startsWith('SOFA_') && node.cluster_id) {
+      // When a coffee table is present in the same living cluster, the sofa's front
+      // ray hits the coffee table first; evaluate the sofa-to-coffee-table curve
+      // rather than the wider primary walkway curve.
+      const hasCoffeeTable = nodes.some(
+        (other) =>
+          other.cluster_id === node.cluster_id &&
+          other.block_name.toUpperCase().startsWith('COFFEE_TABLE')
+      );
+      if (hasCoffeeTable) frontCurveId = 'sofa_to_coffee_table';
+    }
     if (frontCurveId) {
       const frontClear = measureDirectionalClearanceMm(
         i,
@@ -663,7 +676,19 @@ export function evaluateRoomLayoutEnergy(
     for (let i = 0; i < n; i++) {
       const node = nodes[i];
       if (node.requirement_level !== 'must_have') continue;
-      const obb = node.obb;
+      let obb = node.obb;
+      // A sofa with a same-cluster coffee table has a narrow sofa-to-coffee gap
+      // (e.g. 450mm) that is an ergonomic seated zone, not a 700mm+ main walkway.
+      // Route the accessibility target to the front of the coffee table instead.
+      if (node.block_name.toUpperCase().startsWith('SOFA_') && node.cluster_id) {
+        const coffee = nodes.find(
+          (other) =>
+            other !== node &&
+            other.cluster_id === node.cluster_id &&
+            other.block_name.toUpperCase().startsWith('COFFEE_TABLE')
+        );
+        if (coffee) obb = coffee.obb;
+      }
       const opPt: Point2D = [
         obb.cx - obb.sin * (obb.halfD + 220),
         obb.cy + obb.cos * (obb.halfD + 220),
@@ -772,6 +797,42 @@ export function evaluateRoomLayoutEnergy(
       tier2EarnedPoints += score;
       tier2Penalty += (1 - score) * 20;
     }
+  }
+
+  // 2.2b Semantic facing_target alignment (e.g. sofa <-> TV console, dining table <-> sideboard)
+  for (let i = 0; i < n; i++) {
+    const node = nodes[i];
+    const ft = node.facing_target;
+    if (!ft || !ft.target_id) continue;
+    const targetIdx = nodeIndexById.get(ft.target_id);
+    if (targetIdx === undefined || targetIdx === i) continue;
+    const target = nodes[targetIdx];
+    // Intra-cluster rigid template offsets already encode local relationships
+    // (e.g. coffee table centered in front of sofa shares the sofa's front axis).
+    if (node.cluster_id && target.cluster_id && node.cluster_id === target.cluster_id) continue;
+
+    tier2MaxPoints += 1;
+    // Front direction is local +Y: (-sin, cos)
+    const fx = -node.obb.sin;
+    const fy = node.obb.cos;
+    const dx = target.cx - node.cx;
+    const dy = target.cy - node.cy;
+    const dist = Math.hypot(dx, dy);
+    let score = 0;
+    if (dist < 1) {
+      score = 1;
+    } else {
+      const frontAlign = (fx * dx + fy * dy) / dist;
+      if (frontAlign > 0) {
+        // Perpendicular distance from target center to the node's front ray
+        const lateralMm = Math.abs(-fy * dx + fx * dy);
+        const alignTerm = Math.min(1, frontAlign);
+        const lateralTerm = Math.max(0, 1 - lateralMm / 1400);
+        score = alignTerm * lateralTerm;
+      }
+    }
+    tier2EarnedPoints += score;
+    tier2Penalty += (1 - score) * 20;
   }
 
   // 2.3 Portal sightline privacy check (bed / toilet directly facing entry portal)

@@ -302,6 +302,165 @@ function fallbackFromBaseRooms(
   });
 }
 
+function pointToSegmentDistance(pt: Point2D, a: Point2D, b: Point2D): number {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-6) return Math.hypot(pt[0] - a[0], pt[1] - a[1]);
+  const t = Math.max(0, Math.min(1, ((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dy) / lenSq));
+  return Math.hypot(pt[0] - (a[0] + t * dx), pt[1] - (a[1] + t * dy));
+}
+
+function pointToPolygonBoundaryDistance(pt: Point2D, poly: Point2D[]): number {
+  if (poly.length < 2) return Infinity;
+  let best = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const d = pointToSegmentDistance(pt, poly[i], poly[(i + 1) % poly.length]);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+/**
+ * Balconies are wet/exterior-envelope zones and must remain enclosed even when the
+ * source CAD omits a wall segment between two collinear facade wall stubs.
+ * Adds a virtual closure only for gaps that:
+ *   - sit on a balcony base-room boundary,
+ *   - are not covered by any base wall (including intentionally demolished walls),
+ *   - do not overlap any active opening span.
+ */
+function appendBalconyBoundaryGapClosures(
+  walls: Wall[],
+  activeWalls: ActiveWallSegment[],
+  base: BaseStructure,
+  activeOpenings: ReturnType<typeof getActiveOpenings>
+): void {
+  const balconyRooms = base.rooms.filter((r) => {
+    const kind = classifyRoomFunction(r.original_label || '');
+    return kind === 'balcony' || r.room_type === 'balcony';
+  });
+  if (balconyRooms.length === 0 || activeWalls.length < 2) return;
+
+  const baseWallCovered = (pt: Point2D): boolean =>
+    base.walls.some((w) => pointToSegmentDistance(pt, w.start, w.end) <= Math.max(150, w.thickness / 2 + 80));
+
+  const openingOverlapsGap = (g0: Point2D, g1: Point2D, gapLen: number): boolean => {
+    const gx = (g1[0] - g0[0]) / Math.max(1, gapLen);
+    const gy = (g1[1] - g0[1]) / Math.max(1, gapLen);
+    const gMid: Point2D = [(g0[0] + g1[0]) * 0.5, (g0[1] + g1[1]) * 0.5];
+    for (const item of activeOpenings) {
+      const hw = item.hostWall;
+      const wLen = Math.hypot(hw.end[0] - hw.start[0], hw.end[1] - hw.start[1]);
+      if (wLen < 10) continue;
+      const wx = (hw.end[0] - hw.start[0]) / wLen;
+      const wy = (hw.end[1] - hw.start[1]) / wLen;
+      if (Math.abs(wx * gx + wy * gy) < 0.97) continue;
+      const perp = Math.abs((gMid[0] - hw.start[0]) * -wy + (gMid[1] - hw.start[1]) * wx);
+      if (perp > Math.max(180, hw.thickness + 60)) continue;
+      const op = item.opening;
+      const o0 = op.offset_from_start;
+      const o1 = op.offset_from_start + op.width;
+      const t0 = (hw.start[0] - g0[0]) * gx + (hw.start[1] - g0[1]) * gy;
+      const t1 = t0 + wx * gx * wLen + wy * gy * wLen;
+      // Host wall projected span on gap axis; only consider opening portion
+      const s0 = t0 + Math.min(wx * gx, wy * gy) * 0;
+      const dirSign = wx * gx + wy * gy >= 0 ? 1 : -1;
+      const hostStartT = t0;
+      const opStartT = hostStartT + dirSign * o0;
+      const opEndT = hostStartT + dirSign * o1;
+      const ov = Math.min(gapLen, Math.max(opStartT, opEndT)) - Math.max(0, Math.min(opStartT, opEndT));
+      void s0;
+      if (ov > 80) return true;
+    }
+    return false;
+  };
+
+  let closeCount = 1;
+  const addedKeys = new Set<string>();
+
+  for (let i = 0; i < activeWalls.length; i++) {
+    const a = activeWalls[i];
+    const lenA = Math.hypot(a.end[0] - a.start[0], a.end[1] - a.start[1]);
+    if (lenA < 80) continue;
+    const ux = (a.end[0] - a.start[0]) / lenA;
+    const uy = (a.end[1] - a.start[1]) / lenA;
+
+    for (let j = i + 1; j < activeWalls.length; j++) {
+      const b = activeWalls[j];
+      if (a.id === b.id) continue;
+      const lenB = Math.hypot(b.end[0] - b.start[0], b.end[1] - b.start[1]);
+      if (lenB < 80) continue;
+      const vx = (b.end[0] - b.start[0]) / lenB;
+      const vy = (b.end[1] - b.start[1]) / lenB;
+      if (Math.abs(ux * vx + uy * vy) < 0.985) continue;
+
+      const perpB = Math.abs((b.start[0] - a.start[0]) * -uy + (b.start[1] - a.start[1]) * ux);
+      if (perpB > 110) continue;
+
+      const tB0 = (b.start[0] - a.start[0]) * ux + (b.start[1] - a.start[1]) * uy;
+      const tB1 = (b.end[0] - a.start[0]) * ux + (b.end[1] - a.start[1]) * uy;
+      const bMin = Math.min(tB0, tB1);
+      const bMax = Math.max(tB0, tB1);
+
+      let g0: Point2D;
+      let g1: Point2D;
+      if (bMin >= lenA) {
+        const gap = bMin - lenA;
+        if (gap < 80 || gap > 3500) continue;
+        g0 = a.end;
+        g1 = tB0 <= tB1 ? b.start : b.end;
+      } else if (bMax <= 0) {
+        const gap = -bMax;
+        if (gap < 80 || gap > 3500) continue;
+        const bNearest = tB0 >= tB1 ? b.start : b.end;
+        g0 = bNearest;
+        g1 = a.start;
+      } else {
+        continue;
+      }
+
+      const gapLen = Math.hypot(g1[0] - g0[0], g1[1] - g0[1]);
+      if (gapLen < 80 || gapLen > 3500) continue;
+
+      const mid: Point2D = [(g0[0] + g1[0]) * 0.5, (g0[1] + g1[1]) * 0.5];
+      const nearBalcony = balconyRooms.some(
+        (r) => pointToPolygonBoundaryDistance(mid, r.polygon) <= 240
+      );
+      if (!nearBalcony) continue;
+
+      // Sample gap: do not close if covered by any base wall (active or demolished) or opening.
+      const coveredByBaseWall = [0.2, 0.5, 0.8].some((f) =>
+        baseWallCovered([g0[0] + (g1[0] - g0[0]) * f, g0[1] + (g1[1] - g0[1]) * f])
+      );
+      if (coveredByBaseWall) continue;
+      if (openingOverlapsGap(g0, g1, gapLen)) continue;
+
+      const key = `${Math.round(mid[0] / 50)}:${Math.round(mid[1] / 50)}`;
+      if (addedKeys.has(key)) continue;
+      const alreadyCovered = walls.some((w) => {
+        const wLen = Math.hypot(w.end[0] - w.start[0], w.end[1] - w.start[1]);
+        if (wLen < 40) return false;
+        const wx = (w.end[0] - w.start[0]) / wLen;
+        const wy = (w.end[1] - w.start[1]) / wLen;
+        if (Math.abs(wx * ux + wy * uy) < 0.97) return false;
+        const wMid: Point2D = [(w.start[0] + w.end[0]) * 0.5, (w.start[1] + w.end[1]) * 0.5];
+        return pointToSegmentDistance(wMid, g0, g1) < 40 && wLen > gapLen * 0.5;
+      });
+      if (alreadyCovered) continue;
+
+      addedKeys.add(key);
+      walls.push({
+        id: `__balcony_boundary_close_${closeCount++}`,
+        start: [Math.round(g0[0]), Math.round(g0[1])],
+        end: [Math.round(g1[0]), Math.round(g1[1])],
+        thickness: Math.max(a.thickness, b.thickness),
+        is_load_bearing: false,
+        demolishable: false,
+      });
+    }
+  }
+}
+
 function buildPlanarWallSegmentsForReconstruction(
   base: BaseStructure,
   proposal: DesignProposal | null,
@@ -342,7 +501,77 @@ function buildPlanarWallSegmentsForReconstruction(
     });
   }
 
+  appendBalconyBoundaryGapClosures(walls, activeWalls, base, activeOpenings);
+
   return walls;
+}
+
+const EXTERIOR_WINDOW_TYPES = new Set(['window', 'bay_window', 'french_window']);
+
+function faceTouchesExteriorWindow(poly: Point2D[], base: BaseStructure): boolean {
+  for (const op of base.openings || []) {
+    if (!EXTERIOR_WINDOW_TYPES.has(op.type)) continue;
+    const wall = base.walls.find((w) => w.id === op.wall_id);
+    if (!wall) continue;
+    const len = Math.hypot(wall.end[0] - wall.start[0], wall.end[1] - wall.start[1]);
+    if (len < 1) continue;
+    const s = op.offset_from_start + op.width * 0.5;
+    const mid: Point2D = [
+      wall.start[0] + ((wall.end[0] - wall.start[0]) / len) * s,
+      wall.start[1] + ((wall.end[1] - wall.start[1]) / len) * s,
+    ];
+    if (pointToPolygonBoundaryDistance(mid, poly) <= Math.max(120, wall.thickness / 2 + 80)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * When a private room (bedroom/study) is partitioned into multiple post-renovation
+ * faces sharing the same dominant base room, only the largest face keeps the
+ * original sleeping label. Any smaller, windowless child piece carved by new
+ * partitions is semantically a walk-in closet / storage room — not a second bedroom
+ * (which would otherwise receive a duplicate bed/tatami layout in Stage 2).
+ */
+function applySubdividedPrivateRoomLabels(
+  rooms: PostRenovationRoom[],
+  base: BaseStructure
+): void {
+  const piecesByBase = new Map<string, PostRenovationRoom[]>();
+  for (const room of rooms) {
+    const ids = room.base_room_ids ?? [];
+    if (ids.length === 0) continue;
+    const dominantBaseId = ids[0];
+    const baseRoom = base.rooms.find((r) => r.id === dominantBaseId);
+    if (!baseRoom) continue;
+    const baseFn = classifyRoomFunction(baseRoom.original_label || '', []);
+    if (baseFn !== 'bedroom' && baseFn !== 'study') continue;
+    const list = piecesByBase.get(dominantBaseId) ?? [];
+    list.push(room);
+    piecesByBase.set(dominantBaseId, list);
+  }
+
+  for (const [baseId, pieces] of piecesByBase) {
+    if (pieces.length < 2) continue;
+    const baseRoom = base.rooms.find((r) => r.id === baseId);
+    if (!baseRoom) continue;
+    const baseFn = classifyRoomFunction(baseRoom.original_label || '', []);
+    const totalArea = pieces.reduce((sum, p) => sum + p.area_m2, 0);
+    if (totalArea < 1) continue;
+    const main = pieces.reduce((best, p) => (p.area_m2 > best.area_m2 ? p : best), pieces[0]);
+
+    for (const piece of pieces) {
+      if (piece === main) continue;
+      if (piece.area_m2 / totalArea > 0.45) continue;
+      if (piece.area_m2 > 12) continue;
+      if (faceTouchesExteriorWindow(piece.polygon, base)) continue;
+      const label = baseFn === 'bedroom' ? '衣帽间' : '储物间';
+      piece.label = label;
+      piece.function_kind = classifyRoomFunction(label, []);
+      piece.is_wet_zone = isWetRoomFunction(piece.function_kind);
+    }
+  }
 }
 
 function mapFacePolygonsToPostRooms(
@@ -497,6 +726,7 @@ function mapFacePolygonsToPostRooms(
     });
   }
 
+  applySubdividedPrivateRoomLabels(reconstructed, base);
   return reconstructed;
 }
 

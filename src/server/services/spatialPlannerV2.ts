@@ -14,11 +14,14 @@
  * without modifying any non-target room's existing furniture layout.
  */
 
+import fs from 'fs';
+import path from 'path';
 import type {
   BimDocument,
   DesignProposal,
   FurnitureBlock,
   Point2D,
+  RoomFunctionKind,
 } from '../../shared/bimSchema';
 import { CAD_BLOCK_LIBRARY } from '../../shared/cadBlocks';
 import type {
@@ -333,6 +336,84 @@ export interface SpatialPlanningV2Result {
   fastPathRoomIds: string[];
 }
 
+// ============================================================================
+// Optional planner debug snapshot dump (off by default)
+//
+// Set `SPATIAL_PLANNER_DEBUG=1` (or `SPATIAL_PLANNER_DEBUG_DIR=/abs/path`) to
+// persist every run's intermediate IRs — `macroIr` (Stage 1), `roomIrs`
+// (Stage 2), `postTopology`, `solveResult` (Stage 3), `audit_report` — as JSON
+// under `<dataDir>/planner-debug/<timestamp>_<proposalId>/`. These are the
+// "排期快照" artifacts that are otherwise memory-only and lost after the job
+// completes. Writes are best-effort and never affect planning results.
+// ============================================================================
+
+interface PlannerDebugSnapshotInput {
+  proposalId: string;
+  kind: 'generate-proposals' | 'regenerate-room';
+  meta: unknown;
+  baseStructure: unknown;
+  macroIr?: unknown;
+  macroCompiled?: unknown;
+  roomIrs: unknown;
+  postTopology: unknown;
+  solveResult: unknown;
+  auditReport: unknown;
+  proposal: unknown;
+  vlmCritique?: unknown;
+  warnings: string[];
+  llmCallCount: number;
+  fastPathRoomIds: string[];
+}
+
+function resolvePlannerDebugDir(): string | null {
+  if (process.env.SPATIAL_PLANNER_DEBUG !== '1' && !process.env.SPATIAL_PLANNER_DEBUG_DIR) {
+    return null;
+  }
+  if (process.env.SPATIAL_PLANNER_DEBUG_DIR) {
+    return path.resolve(process.env.SPATIAL_PLANNER_DEBUG_DIR);
+  }
+  const base = process.env.DATA_DIR || 'data';
+  return path.resolve(base, 'planner-debug');
+}
+
+function dumpPlannerDebugSnapshot(input: PlannerDebugSnapshotInput): void {
+  const root = resolvePlannerDebugDir();
+  if (!root) return;
+  try {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const dir = path.join(root, `${stamp}_${input.proposalId}`);
+    fs.mkdirSync(dir, { recursive: true });
+    const write = (name: string, data: unknown) => {
+      try {
+        fs.writeFileSync(path.join(dir, name), JSON.stringify(data, null, 2));
+      } catch {
+        // Best-effort: a single unserializable artifact must never break planning.
+      }
+    };
+    write('meta.json', input.meta);
+    write('base_structure.json', input.baseStructure);
+    if (input.macroIr !== undefined) write('macro_ir.json', input.macroIr);
+    if (input.macroCompiled !== undefined) write('macro_compiled.json', input.macroCompiled);
+    write('room_semantic_irs.json', input.roomIrs);
+    write('post_topology.json', input.postTopology);
+    write('solve_result.json', input.solveResult);
+    write('audit_report.json', input.auditReport);
+    if (input.vlmCritique !== undefined) write('vlm_critique.json', input.vlmCritique);
+    write('proposal.json', input.proposal);
+    write('summary.json', {
+      kind: input.kind,
+      proposalId: input.proposalId,
+      capturedAt: new Date().toISOString(),
+      llmCallCount: input.llmCallCount,
+      fastPathRoomIds: input.fastPathRoomIds,
+      warnings: input.warnings,
+      files: fs.readdirSync(dir).sort(),
+    });
+  } catch {
+    // Best-effort: never let debug writes break the planning pipeline.
+  }
+}
+
 export async function runSpatialPlanningV2(params: {
   document: BimDocument;
   clientBrief?: string;
@@ -394,12 +475,18 @@ export async function runSpatialPlanningV2(params: {
     document.meta
   );
 
-  // Apply Stage 1 room_function_overrides to matching post_rooms
+  // Apply Stage 1 room_function_overrides to matching post_rooms (any linked base room)
   for (const room of postTopology.rooms) {
-    const primaryBaseId = room.base_room_ids[0];
-    const override = primaryBaseId
-      ? macroResult.compiled.room_function_overrides[primaryBaseId]
-      : undefined;
+    let override:
+      | { function_kind: RoomFunctionKind; label: string }
+      | undefined;
+    for (const baseId of room.base_room_ids || []) {
+      const candidate = macroResult.compiled.room_function_overrides[baseId];
+      if (candidate) {
+        override = candidate;
+        break;
+      }
+    }
     if (override) {
       room.function_kind = override.function_kind;
       room.label = override.label;
@@ -539,6 +626,24 @@ export async function runSpatialPlanningV2(params: {
     'completed',
     `已完成施工图深化同步与自治审计（综合自评 ${finalAuditReport.scores.overall} 分，残余硬冲突 ${finalAuditReport.hard_conflicts.length} 项${critiqueSuffix}）`
   );
+
+  dumpPlannerDebugSnapshot({
+    proposalId,
+    kind: 'generate-proposals',
+    meta: document.meta,
+    baseStructure: document.base_structure,
+    macroIr: macroResult.ir,
+    macroCompiled: macroResult.compiled,
+    roomIrs: finalRoomIrs,
+    postTopology,
+    solveResult: finalSolveResult,
+    auditReport: finalAuditReport,
+    proposal: finalProposal,
+    vlmCritique,
+    warnings,
+    llmCallCount: 1 + stage2Result.llmCallCount + (vlmCritique?.llmCalls ?? 0),
+    fastPathRoomIds: stage2Result.fastPathRoomIds,
+  });
 
   return {
     proposals: [finalProposal],
@@ -703,6 +808,21 @@ export async function runRegenerateRoomV2(params: {
     planner_engine: 'v2',
   };
   onStageChange?.('construction_sync', 'completed', '局部重生成、施工深化同步与自治审计完成');
+
+  dumpPlannerDebugSnapshot({
+    proposalId: proposal.proposal_id,
+    kind: 'regenerate-room',
+    meta: document.meta,
+    baseStructure: document.base_structure,
+    roomIrs: stage2Result.roomIrs,
+    postTopology,
+    solveResult,
+    auditReport,
+    proposal: enriched,
+    warnings: stage2Result.warnings,
+    llmCallCount: stage2Result.llmCallCount,
+    fastPathRoomIds: stage2Result.fastPathRoomIds,
+  });
 
   return {
     proposal: enriched,

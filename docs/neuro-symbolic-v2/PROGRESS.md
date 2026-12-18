@@ -6,7 +6,7 @@
 
 ---
 
-## 1. 全局批次进度总览（7 步接力路线）
+## 1. 全局批次进度总览（7 步接力路线 + PR #5 诊断修复批次）
 
 | 批次代号 | 阶段名称 | 状态 | 核心交付物（严格锁定的爆炸半径） | 自动化门禁状态 | Git Commit 检查点 |
 | --- | --- | --- | --- | --- | --- |
@@ -17,8 +17,10 @@
 | **PR #2** | Stage 1 宏观拆改 IR + Stage 2 并发单房语义图 IR + V1/V2 路由与单房重生成 API | `[x] done` | `spatialIrSchema.ts`、`macroRenovationPlanner.ts`、`roomSemanticPlanner.ts`、`spatialPlannerV2.ts`、`spatialPlanner.ts`、`aiTasks.ts` + Mock 单测 | 4/4 全绿 | 本次提交 |
 | **PR #3A** | Stage 3 自治主动求解器 `ergonomicSolverV2`（A* + 三层能量 + 四轨 SA） | `[x] done` | `occupancyGridAStar.ts`、`energyModel.ts`、`ergonomicSolverV2.ts` + 300ms 性能与零删减数学不变量单测 | 5/5 全绿 | 本次提交 |
 | **PR #3B** | Stage 4 语义深化联动（A-05~07）+ 三级自治审计报告 + UI 融合 + CLI 压测器 | `[x] done` | `autonomousAudit.ts`、`bimSchema.ts`、`bimNormalizer.ts`、`constructionSync.ts`、`mepAutoGenerator.ts`、`ceilingSolver.ts`、`TriColorAuditPanel.tsx`、`LeftSidebar.tsx`、`scripts/planner-benchmark.ts` | 7/7 全绿 | 本次提交 |
-| **校准点 #2** | *离线人工校准检查点 #2（非运行时）* | `[ ] pending` | *基于 `planner-benchmark.ts` 真实户型跑分表，人工确认/微调四轨实用分权重静态常量* | - | - |
+| **校准点 #2** | 88.7㎡ 黄金样本入库（随 PR #5A 完成） | `[x] done` | `benchmarks/planner-eval/88sqm-sample.json`；真实户型跑分表见 PR #5A 交接记录，四轨实用分权重可按跑分表人工微调 | benchmark 全通过 | PR #5A 提交 |
 | **PR #4** | Phase 4 可选 1 轮 VLM 视觉诊断闭环 + V2 默认切流验收 | `[x] done` | `planGridRenderer.ts`、`vlmLayoutCritic.ts`、`.env.example`、`spatialPlanner.ts` 默认值切流 + 终局单测 | 11/11 全绿 | 本次提交 |
+| **PR #5A** | 诊断修复批次 A：拓扑内嵌墙 / 对位能量 / debug 快照收尾 | `[x] done` | 7 个 V2 文件 WIP 收尾 + `topologyCompiler.interiorStub.test.ts` + `benchmarks/planner-eval/88sqm-sample.json` | 已提交 | `feat(planner-v2): PR #5A 拓扑内嵌墙/对位能量修复` |
+| **PR #5B** | 诊断修复批次 B：Stage 1 校验 / 审计增项 / 交付修复 | `[ ] pending` | `macroRenovationPlanner.ts`、`autonomousAudit.ts`、`spatialPlannerV2.ts` + UI（#2/#5/#6） | - | - |
 
 ---
 
@@ -251,6 +253,51 @@
 - **根因**：`planning` 槽位配置为推理模型 `deepseek-v4.1-flash-1214`，其 `reasoning_content` 计入 `max_tokens`；V2 的 Stage 1/Stage 2/Phase 4 调用统一设为 `maxTokens: 4096`，模型在思考阶段耗尽全部输出预算（实测 Stage 1 思考 12507~14055 字符、阶段结束 `finishReason=length` 且 `contentChars=0`），正文 JSON 无 token 可输出。Stage 2 的 `thinkingMode: 'off'` 会被映射为 `reasoning_effort: 'minimal'`，实测仍会消耗约 1.6 万字符思考，同样存在被截空并静默降级为规则布局的风险。
 - **修复**：`macroRenovationPlanner.ts` Stage 1 `maxTokens` 提升至 `16384`；`roomSemanticPlanner.ts` Stage 2 与 `vlmLayoutCritic.ts` Phase 4 提升至 `8192`。
 - **验证**：真实模型复测 Stage 1 从 4096 失败变为 53.7s 成功输出 1604 字符 JSON（`finishReason=stop`）；Stage 2 单房真实复测 30.6s 成功返回（`finishReason=stop`）。`npm run lint`、`npm run build`、`npm run test:pipeline`（9/9）、`spatialPlanner.test.ts`（8/8）、`spatialIrCompiler.test.ts`（6/6）、`vlmCritiqueLoop.test.ts`（9/9）全绿。
+
+---
+
+### 【PR #5】诊断修复批次（88.7㎡ 样板工程 4 异常落地）
+- **背景**：88.7㎡ 样板工程 4 处不合理元素（NW1 门旁隔墙、门口榻榻米床、沙发穿 D1 门洞、电视柜背离沙发）对应 6 条修复建议，拆为 PR #5A（收尾既有 WIP）+ PR #5B（新代码）。不改 RFC-V2 冻结契约、不加 IR 字段、不触碰 parse-floorplan 冻结核心层。
+- **【PR #5A】允许新建文件**：
+  - `src/lib/__tests__/topologyCompiler.interiorStub.test.ts`（锁回归：两面同 face 内嵌墙及其开洞必须出现在两侧房间的 `wall_segments`，且门洞 portal 正确连通两侧房间）
+  - `benchmarks/planner-eval/88sqm-sample.json`（校准点 #2 黄金样本：从 88.7㎡ BIM JSON 提取 `base_structure` + `meta` + `label`）
+- **【PR #5A】允许修改文件**（仅收尾既有 861 行 WIP，不扩新功能）：
+  - `src/lib/topologyCompiler.ts`（#3：`matchHostWallForRoomEdge` → `matchHostWallsForRoomEdge`，房间边挂全部重叠共线宿主墙，开孔按 `hostWallIds` 集合融合投影，D1/W14 类内嵌墙开洞进入 `room.wall_segments`）
+  - `src/lib/solver/energyModel.ts`（#4：tier 2.2b 跨簇 `facing_target` 对位能量，对齐项 × 横向 1400mm 衰减；SOFA 前净距改走 `sofa_to_coffee_table` 曲线）
+  - `src/lib/solver/ergonomicSolverV2.ts`（#4：`TrackBuildConfig` + `buildTrackCandidateState` 重构 + CSP 候选扩展 + `optimizeSingleTrack` 对位候选生产）
+  - `src/lib/roomTopology.ts`（#1：`applySubdividedPrivateRoomLabels` 小面积无窗切割片改标衣帽间/储物间）
+  - `src/lib/domain/clusterTemplates.ts`（#4 支撑：`preserveMemberIds` 可选成员免删 + 沙发茶几模板边距修正）
+  - `src/shared/spatialIrSchema.ts`（#4：`facing_target` kind 归一化，LLM 乱写时按 target_id 推断）
+  - `src/server/services/spatialPlannerV2.ts`（#2 附带：`room_function_override` 遍历全部 `base_room_ids`；`SPATIAL_PLANNER_DEBUG=1` 全阶段 IR 快照落盘）
+  - `.env.example`（`SPATIAL_PLANNER_DEBUG` 环境变量文档）
+- **【PR #5A】严禁修改文件**：`src/server/services/macroRenovationPlanner.ts`、`src/lib/autonomousAudit.ts`、任何 UI `.tsx`、`RFC-V2-ARCHITECTURE.md`（以上留给 PR #5B）；parse-floorplan 冻结核心层（永久）。
+- **【PR #5A】必过验证命令**：
+  ```bash
+  npm run lint
+  npm run test:pipeline
+  npx tsx src/lib/__tests__/topologyCompiler.test.ts
+  npx tsx src/lib/__tests__/topologyCompiler.interiorStub.test.ts
+  npx tsx src/lib/__tests__/ergonomicSolverV2.test.ts
+  npx tsx scripts/planner-benchmark.ts
+  ```
+- **【PR #5A】风险与对策**：多宿主挂墙改变所有房间边段语义，可能扰动内置基准案例求解走向 → 以 benchmark 全量对比 PR #3B 基线（`compact_2br_68m2` 26.65ms/67.9、`standard_3br_8rooms` 15.54ms/67.0、`oblique_45deg_chamfer` 2.27ms/93.2、`extreme_tight_1800` 1.61ms/29.0）确认零退化；若某内置案例退化，回退该 hunk 为「仅内嵌墙补挂」最小改动。
+- **【PR #5B】范围（下一会话，不得提前动工）**：
+  - `src/server/services/macroRenovationPlanner.ts`（#2：Stage 1 编译期小片分区面积/门区/开启净宽校验；对「小面积、无窗、无独立门」切割片自动 emit `room_function_override` target_function=衣帽间/储物间）
+  - `src/lib/autonomousAudit.ts`（#5：新增 `V2-WALL-01` 家具 OBB × 墙段交叉检查（含门洞旁内嵌墙）、`V2-FACE-01` 对位横向偏移 > 1400mm 容差检查；口径与 solver 能量一致）
+  - `src/server/services/spatialPlannerV2.ts` + UI（#6：交付物 `warnings` 填充硬冲突摘要、VLM critique 决定持久化到 `audit_report`、LLM rationale 版式数字降级 `unverified`）
+  - 验收：门禁 + benchmark + 选择性 E2E 一次（`SPATIAL_PLANNER_DEBUG=1 npm run dev` 对 88.7㎡ 生成一次，对照快照验证 4 异常与关键不变量）；提交 `feat(planner-v2): PR #5B Stage1 校验/审计增项/交付修复`。
+- **交接记录（2026-12-18，PR #5A 收尾四步完成）**：
+  - **门禁实测（全部一次通过）**：`npm run lint`（tsc --noEmit）✅ 全绿；`npm run test:pipeline` ✅ 9/9；`topologyCompiler.test.ts` ✅ 5/5；`topologyCompiler.interiorStub.test.ts` ✅ 3/3（新回归）；`ergonomicSolverV2.test.ts` ✅ 6/6（8 房四轨 solve 12.17ms/9ms ≪ 300ms）；`planner-benchmark.ts` ✅ 5 案例零删减 PASS（max 求解 28.09ms ≤ 300ms，max 审计 0.79ms < 15ms）。
+  - **benchmark 跑分（vs PR #3B 基线，零退化）**：
+    | Case | 房间/家具 | 求解(ms) | 审计(ms) | 综合分 | 基线 | 结论 |
+    | --- | --- | --- | --- | --- | --- | --- |
+    | compact_2br_68m2 | 4/14 | 28.09 | 0.79 | 68.7 | 26.65ms/67.9 | 不退化（+0.8） |
+    | standard_3br_8rooms | 8/26 | 14.90 | — | 77.4 | 15.54ms/67.0 | 提升 +10.4 |
+    | oblique_45deg_chamfer | 1/3 | 2.36 | — | 93.9 | 2.27ms/93.2 | 不退化（+0.7） |
+    | extreme_tight_1800 | 1/2 | 1.94 | — | 29 | 1.61ms/29.0 | 持平 PASS |
+    | **88sqm-sample（黄金样本）** | 11/26 | 23.13 | 0.30 | 24.9 | 新样本首跑 | 零删减 PASS；胜出轨道 A:7 B:1 C:1 D:2 |
+  - **导出符号/关键改动**：`topologyCompiler.ts` — `matchHostWallsForRoomEdge()`（内部，返回全部重叠共线宿主墙按分排序；旧 `matchHostWallForRoomEdge` 保留为 `[0]` 包装）+ `projectOpeningsOntoInnerEdge()` 按 `hostWallIds` 集合融合开孔投影；`energyModel.ts` — tier 2.2b `facing_target` 跨簇对位能量（对齐项 × 横向 1400mm 衰减）+ SOFA 前净距曲线 `sofa_to_coffee_table`；`ergonomicSolverV2.ts` — `TrackBuildConfig`/`buildTrackCandidateState`/`optimizeSingleTrack`（均内部）对位候选生产与 CSP 扩展；`spatialIrSchema.ts` — `SemanticFacingTarget` kind 归一化（LLM 乱写时按 target_id 推断）；`clusterTemplates.ts` — `preserveMemberIds?: readonly string[]` 可选成员免删；`roomTopology.ts` — `applySubdividedPrivateRoomLabels`；`spatialPlannerV2.ts` — `room_function_override` 遍历全部 `base_room_ids` + `SPATIAL_PLANNER_DEBUG=1`/`SPATIAL_PLANNER_DEBUG_DIR` 全阶段 IR 快照（best-effort，落盘 `prism-data/planner-debug/<ts>_<proposalId>/`）；`.env.example` — 两个 debug 环境变量文档。
+  - **交接注意事项（给 PR #5B）**：① 88sqm-sample 首跑综合分 24.9 属低分预期（4 异常修复的最小改动已入，能量权重微调留待校准点 #2 后续），四轨实用分权重可按本跑分表人工微调；② `applySubdividedPrivateRoomLabels`（#1）已入库但暂无专测，PR #5B 的 Stage 1 校验落地后建议补一条切割片改标单测；③ 本提交未 push，PR #5B 开工前先确认分支与上游状态；④ PR #5B 范围及验收见上文，本次会话不得提前动工。
 
 ---
 

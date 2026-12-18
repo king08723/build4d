@@ -586,17 +586,24 @@ function resolveRoomsForCompilation(
     });
 }
 
-function matchHostWallForRoomEdge(
+interface HostWallEdgeMatch {
+  wall: ActiveWallSegment;
+  overlapMm: number;
+  score: number;
+}
+
+function matchHostWallsForRoomEdge(
   pA: Point2D,
   pB: Point2D,
   activeWalls: ActiveWallSegment[]
-): { wall: ActiveWallSegment; overlapMm: number } | null {
+): HostWallEdgeMatch[] {
   const edgeLen = wallLengthMm(pA, pB);
-  if (edgeLen < 100) return null;
+  if (edgeLen < 100) return [];
   const ex = (pB[0] - pA[0]) / edgeLen;
   const ey = (pB[1] - pA[1]) / edgeLen;
+  const midEdge: Point2D = [(pA[0] + pB[0]) / 2, (pA[1] + pB[1]) / 2];
 
-  let best: { wall: ActiveWallSegment; overlapMm: number; score: number } | null = null;
+  const matches: HostWallEdgeMatch[] = [];
 
   for (const w of activeWalls) {
     const wLen = wallLengthMm(w.start, w.end);
@@ -607,7 +614,6 @@ function matchHostWallForRoomEdge(
     if (align < 0.94) continue;
 
     // Perpendicular distance between wall centerline and room edge
-    const midEdge: Point2D = [(pA[0] + pB[0]) / 2, (pA[1] + pB[1]) / 2];
     const perpDist = Math.abs((midEdge[0] - w.start[0]) * -wy + (midEdge[1] - w.start[1]) * wx);
     const maxPerp = Math.max(180, w.thickness + 40);
     if (perpDist > maxPerp) continue;
@@ -619,11 +625,18 @@ function matchHostWallForRoomEdge(
     if (ov < Math.min(edgeLen * 0.35, 220)) continue;
 
     const score = ov - perpDist * 1.5;
-    if (!best || score > best.score) {
-      best = { wall: w, overlapMm: ov, score };
-    }
+    matches.push({ wall: w, overlapMm: ov, score });
   }
 
+  return matches.sort((a, b) => b.score - a.score);
+}
+
+function matchHostWallForRoomEdge(
+  pA: Point2D,
+  pB: Point2D,
+  activeWalls: ActiveWallSegment[]
+): { wall: ActiveWallSegment; overlapMm: number } | null {
+  const best = matchHostWallsForRoomEdge(pA, pB, activeWalls)[0];
   return best ? { wall: best.wall, overlapMm: best.overlapMm } : null;
 }
 
@@ -632,15 +645,16 @@ function projectOpeningsOntoInnerEdge(
   innerEnd: Point2D,
   clearLen: number,
   inwardNormal: Point2D,
-  matchedWall: ActiveWallSegment,
+  matchedWalls: ActiveWallSegment[],
   activeOpenings: ResolvedActiveOpening[]
 ): WallOpeningInterval[] {
   const ex = (innerEnd[0] - innerStart[0]) / (clearLen || 1);
   const ey = (innerEnd[1] - innerStart[1]) / (clearLen || 1);
   const out: WallOpeningInterval[] = [];
+  const hostWallIds = new Set(matchedWalls.map((w) => w.sourceWallId));
 
   for (const item of activeOpenings) {
-    if (item.hostWall.id !== matchedWall.sourceWallId) continue;
+    if (!hostWallIds.has(item.hostWall.id)) continue;
     const op = item.opening;
     const hw = item.hostWall;
     const wLen = wallLengthMm(hw.start, hw.end);
@@ -771,10 +785,10 @@ export function compileFloorplanTopology(
         inwardNormal = pointInPolygon2D(deep1, poly) ? n1 : n2;
       }
 
-      const matched = matchHostWallForRoomEdge(pA, pB, activeWalls);
-      if (!matched) continue; // Open span without solid wall
+      const matchedWalls = matchHostWallsForRoomEdge(pA, pB, activeWalls);
+      if (matchedWalls.length === 0) continue; // Open span without solid wall
 
-      const w = matched.wall;
+      const w = matchedWalls[0].wall;
       const cardinal = cardinalFromInwardNormal(inwardNormal);
       const backRotationDeg = backRotationFromInwardNormal(inwardNormal);
 
@@ -797,7 +811,7 @@ export function compileFloorplanTopology(
         innerEnd,
         clearLen,
         inwardNormal,
-        w,
+        matchedWalls.map((m) => m.wall),
         activeOpenings
       );
 

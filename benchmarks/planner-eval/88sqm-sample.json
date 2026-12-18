@@ -1,0 +1,1893 @@
+{
+  "label": "88.7㎡ 三房两卫样板工程",
+  "meta": {
+    "unit": "mm",
+    "north_angle_deg": 0,
+    "usable_area_m2": 141,
+    "scale_mm_per_px": 12.6744,
+    "project_name": "88.7㎡ 三房两卫样板工程",
+    "baseline_locked": true,
+    "pipeline_used": "semantic_cv_v2",
+    "measurement_mode": "estimated",
+    "registration": {
+      "imageWidthPx": 2048,
+      "imageHeightPx": 1637,
+      "scaleMmPerPx": 12.6744,
+      "offsetXMm": -5424,
+      "offsetYMm": -3214,
+      "sourceType": "cad",
+      "autoRectified": true,
+      "purifierApplied": true,
+      "underlayAlignMatrix": [
+        12.674362,
+        0,
+        -5423.998621,
+        0,
+        12.674362,
+        -3213.537944
+      ]
+    },
+    "calibration": {
+      "mmPerPixel": 12.6744,
+      "source": "user_calibrated",
+      "confidence": 1,
+      "referenceSummary": "已由人工精确锁尺"
+    },
+    "slab_height_mm": 2800,
+    "floor_buildup_mm": 50,
+    "schema_version": 2
+  },
+  "base_structure": {
+    "walls": [
+      {
+        "id": "W1",
+        "start": [
+          460,
+          4645
+        ],
+        "end": [
+          795,
+          4645
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "manual",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": true,
+        "phase": "demolition"
+      },
+      {
+        "id": "W2",
+        "start": [
+          475,
+          9625
+        ],
+        "end": [
+          795,
+          9625
+        ],
+        "thickness": 200,
+        "is_load_bearing": true,
+        "demolishable": false,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "load_bearing_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W3",
+        "start": [
+          795,
+          4645
+        ],
+        "end": [
+          3675,
+          4645
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W4",
+        "start": [
+          795,
+          275
+        ],
+        "end": [
+          3755,
+          275
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "manual",
+        "pixel_alignment_score": 0.577,
+        "structural_role": "partition_wall",
+        "user_verified": true,
+        "phase": "demolition"
+      },
+      {
+        "id": "W5",
+        "start": [
+          3755,
+          610
+        ],
+        "end": [
+          5285,
+          610
+        ],
+        "thickness": 200,
+        "is_load_bearing": true,
+        "demolishable": false,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 0.682,
+        "structural_role": "load_bearing_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W6",
+        "start": [
+          795,
+          11095
+        ],
+        "end": [
+          6180,
+          11095
+        ],
+        "thickness": 240,
+        "is_load_bearing": true,
+        "demolishable": false,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "load_bearing_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W7",
+        "start": [
+          6180,
+          11095
+        ],
+        "end": [
+          7640,
+          11095
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W8",
+        "start": [
+          5285,
+          260
+        ],
+        "end": [
+          8180,
+          260
+        ],
+        "thickness": 200,
+        "is_load_bearing": true,
+        "demolishable": false,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 0.5,
+        "structural_role": "load_bearing_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W9",
+        "start": [
+          5285,
+          4795
+        ],
+        "end": [
+          8275,
+          4795
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W10",
+        "start": [
+          8180,
+          610
+        ],
+        "end": [
+          9875,
+          610
+        ],
+        "thickness": 240,
+        "is_load_bearing": true,
+        "demolishable": false,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 0.75,
+        "structural_role": "load_bearing_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W11",
+        "start": [
+          475,
+          7045
+        ],
+        "end": [
+          9875,
+          7045
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W12",
+        "start": [
+          3675,
+          8640
+        ],
+        "end": [
+          9880,
+          8640
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W13",
+        "start": [
+          5015,
+          13115
+        ],
+        "end": [
+          9880,
+          13115
+        ],
+        "thickness": 240,
+        "is_load_bearing": true,
+        "demolishable": false,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "load_bearing_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W14",
+        "start": [
+          9875,
+          2285
+        ],
+        "end": [
+          11320,
+          2285
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W15",
+        "start": [
+          9880,
+          14390
+        ],
+        "end": [
+          11890,
+          14390
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W16",
+        "start": [
+          9875,
+          0
+        ],
+        "end": [
+          14740,
+          0
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W17",
+        "start": [
+          11365,
+          11995
+        ],
+        "end": [
+          14740,
+          11995
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W18",
+        "start": [
+          13235,
+          2280
+        ],
+        "end": [
+          14740,
+          2280
+        ],
+        "thickness": 200,
+        "is_load_bearing": true,
+        "demolishable": false,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "load_bearing_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W19",
+        "start": [
+          468,
+          6055
+        ],
+        "end": [
+          795,
+          6045
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W20",
+        "start": [
+          14740,
+          0
+        ],
+        "end": [
+          14740,
+          2280
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W21",
+        "start": [
+          14740,
+          2280
+        ],
+        "end": [
+          14740,
+          4825
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "manual",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": true,
+        "phase": "demolition"
+      },
+      {
+        "id": "W22",
+        "start": [
+          795,
+          275
+        ],
+        "end": [
+          795,
+          4645
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "manual",
+        "pixel_alignment_score": 0.924,
+        "structural_role": "partition_wall",
+        "user_verified": true,
+        "phase": "demolition"
+      },
+      {
+        "id": "W23",
+        "start": [
+          795,
+          6045
+        ],
+        "end": [
+          795,
+          7045
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W24",
+        "start": [
+          9875,
+          0
+        ],
+        "end": [
+          9875,
+          610
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W25",
+        "start": [
+          9875,
+          610
+        ],
+        "end": [
+          9875,
+          4900
+        ],
+        "thickness": 240,
+        "is_load_bearing": true,
+        "demolishable": false,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "load_bearing_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W26",
+        "start": [
+          9875,
+          4900
+        ],
+        "end": [
+          9875,
+          7045
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W27",
+        "start": [
+          5285,
+          260
+        ],
+        "end": [
+          5285,
+          3880
+        ],
+        "thickness": 200,
+        "is_load_bearing": true,
+        "demolishable": false,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "load_bearing_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W28",
+        "start": [
+          5285,
+          3880
+        ],
+        "end": [
+          5285,
+          7045
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W29",
+        "start": [
+          8275,
+          4795
+        ],
+        "end": [
+          8275,
+          7045
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W30",
+        "start": [
+          3675,
+          4645
+        ],
+        "end": [
+          3675,
+          8640
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W31",
+        "start": [
+          475,
+          7045
+        ],
+        "end": [
+          475,
+          9625
+        ],
+        "thickness": 200,
+        "is_load_bearing": true,
+        "demolishable": false,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 0.524,
+        "structural_role": "load_bearing_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W32",
+        "start": [
+          7640,
+          8640
+        ],
+        "end": [
+          7640,
+          11095
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W33",
+        "start": [
+          5260,
+          8640
+        ],
+        "end": [
+          5260,
+          11095
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 0.887,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W34",
+        "start": [
+          795,
+          9625
+        ],
+        "end": [
+          795,
+          11095
+        ],
+        "thickness": 240,
+        "is_load_bearing": true,
+        "demolishable": false,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "load_bearing_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W35",
+        "start": [
+          14740,
+          4795
+        ],
+        "end": [
+          14740,
+          11995
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W36",
+        "start": [
+          5015,
+          11095
+        ],
+        "end": [
+          5015,
+          13115
+        ],
+        "thickness": 200,
+        "is_load_bearing": true,
+        "demolishable": false,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "load_bearing_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W37",
+        "start": [
+          7105,
+          11095
+        ],
+        "end": [
+          7105,
+          13115
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 0.789,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W38",
+        "start": [
+          9880,
+          8640
+        ],
+        "end": [
+          9880,
+          11780
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W39",
+        "start": [
+          9880,
+          11780
+        ],
+        "end": [
+          9880,
+          13115
+        ],
+        "thickness": 200,
+        "is_load_bearing": true,
+        "demolishable": false,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "load_bearing_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W40",
+        "start": [
+          9880,
+          13115
+        ],
+        "end": [
+          9880,
+          14390
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W41",
+        "start": [
+          11890,
+          11995
+        ],
+        "end": [
+          11890,
+          14390
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W42",
+        "start": [
+          8180,
+          260
+        ],
+        "end": [
+          8180,
+          610
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "W43",
+        "start": [
+          3755,
+          275
+        ],
+        "end": [
+          3755,
+          610
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "load_bearing_source": "pixel_verified",
+        "pixel_alignment_score": 1,
+        "structural_role": "partition_wall",
+        "user_verified": false,
+        "phase": "demolition"
+      },
+      {
+        "id": "w_44",
+        "start": [
+          460,
+          4810
+        ],
+        "end": [
+          468,
+          6055
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "phase": "demolition"
+      },
+      {
+        "id": "w_45",
+        "start": [
+          460,
+          4645
+        ],
+        "end": [
+          468,
+          6055
+        ],
+        "thickness": 120,
+        "is_load_bearing": false,
+        "demolishable": true,
+        "phase": "demolition"
+      }
+    ],
+    "openings": [
+      {
+        "id": "D1",
+        "wall_id": "W14",
+        "type": "sliding_door",
+        "offset_from_start": 670,
+        "width": 790,
+        "height": 2100,
+        "sill_height_ld": 0,
+        "swing_dir": null,
+        "trim_width_mm": 70,
+        "handle_depth_mm": 60,
+        "source": "verified",
+        "phase": "installation"
+      },
+      {
+        "id": "D2",
+        "wall_id": "W18",
+        "type": "sliding_door",
+        "offset_from_start": 0,
+        "width": 830,
+        "height": 2100,
+        "sill_height_ld": 0,
+        "swing_dir": null,
+        "trim_width_mm": 70,
+        "handle_depth_mm": 60,
+        "source": "verified",
+        "phase": "installation"
+      },
+      {
+        "id": "D3",
+        "wall_id": "W30",
+        "type": "door",
+        "offset_from_start": 200,
+        "width": 920,
+        "height": 2100,
+        "sill_height_ld": 0,
+        "swing_dir": "left_in",
+        "trim_width_mm": 70,
+        "handle_depth_mm": 60,
+        "source": "extracted",
+        "phase": "installation"
+      },
+      {
+        "id": "D4",
+        "wall_id": "W11",
+        "type": "door",
+        "offset_from_start": 3440,
+        "width": 1160,
+        "height": 2100,
+        "sill_height_ld": 0,
+        "swing_dir": "left_out",
+        "trim_width_mm": 70,
+        "handle_depth_mm": 60,
+        "source": "extracted",
+        "phase": "installation"
+      },
+      {
+        "id": "D5",
+        "wall_id": "W11",
+        "type": "door",
+        "offset_from_start": 8030,
+        "width": 1130,
+        "height": 2100,
+        "sill_height_ld": 0,
+        "swing_dir": "right_out",
+        "trim_width_mm": 70,
+        "handle_depth_mm": 60,
+        "source": "extracted",
+        "phase": "installation"
+      },
+      {
+        "id": "D6",
+        "wall_id": "W11",
+        "type": "door",
+        "offset_from_start": 6450,
+        "width": 1120,
+        "height": 2100,
+        "sill_height_ld": 0,
+        "swing_dir": "right_out",
+        "trim_width_mm": 70,
+        "handle_depth_mm": 60,
+        "source": "extracted",
+        "phase": "installation"
+      },
+      {
+        "id": "D7",
+        "wall_id": "W12",
+        "type": "door",
+        "offset_from_start": 240,
+        "width": 1150,
+        "height": 2100,
+        "sill_height_ld": 0,
+        "swing_dir": "left_in",
+        "trim_width_mm": 70,
+        "handle_depth_mm": 60,
+        "source": "extracted",
+        "phase": "installation"
+      },
+      {
+        "id": "D8",
+        "wall_id": "W12",
+        "type": "door",
+        "offset_from_start": 2900,
+        "width": 880,
+        "height": 2100,
+        "sill_height_ld": 0,
+        "swing_dir": "right_in",
+        "trim_width_mm": 70,
+        "handle_depth_mm": 60,
+        "source": "extracted",
+        "phase": "installation"
+      },
+      {
+        "id": "D9",
+        "wall_id": "W38",
+        "type": "door",
+        "offset_from_start": 220,
+        "width": 1130,
+        "height": 2100,
+        "sill_height_ld": 0,
+        "swing_dir": "left_in",
+        "trim_width_mm": 70,
+        "handle_depth_mm": 60,
+        "source": "extracted",
+        "phase": "installation"
+      },
+      {
+        "id": "D10",
+        "wall_id": "W37",
+        "type": "sliding_door",
+        "offset_from_start": 360,
+        "width": 1000,
+        "height": 2100,
+        "sill_height_ld": 0,
+        "swing_dir": null,
+        "trim_width_mm": 70,
+        "handle_depth_mm": 60,
+        "source": "extracted",
+        "phase": "installation"
+      },
+      {
+        "id": "D11",
+        "wall_id": "W15",
+        "type": "entry_door",
+        "offset_from_start": 270,
+        "width": 1450,
+        "height": 2100,
+        "sill_height_ld": 0,
+        "swing_dir": "right_in",
+        "trim_width_mm": 70,
+        "handle_depth_mm": 60,
+        "source": "extracted",
+        "phase": "installation"
+      },
+      {
+        "id": "WIN1",
+        "wall_id": "W4",
+        "type": "bay_window",
+        "offset_from_start": 680,
+        "width": 2120,
+        "height": 1600,
+        "sill_height_ld": 500,
+        "swing_dir": null,
+        "source": "extracted",
+        "phase": "installation"
+      },
+      {
+        "id": "WIN2",
+        "wall_id": "W8",
+        "type": "bay_window",
+        "offset_from_start": 120,
+        "width": 2610,
+        "height": 1600,
+        "sill_height_ld": 500,
+        "swing_dir": null,
+        "source": "extracted",
+        "phase": "installation"
+      },
+      {
+        "id": "WIN3",
+        "wall_id": "W16",
+        "type": "french_window",
+        "offset_from_start": 170,
+        "width": 4540,
+        "height": 2100,
+        "sill_height_ld": 100,
+        "swing_dir": null,
+        "source": "extracted",
+        "phase": "installation"
+      },
+      {
+        "id": "WIN4",
+        "wall_id": "W5",
+        "type": "window",
+        "offset_from_start": 170,
+        "width": 710,
+        "height": 1500,
+        "sill_height_ld": 900,
+        "swing_dir": null,
+        "source": "extracted",
+        "phase": "installation"
+      },
+      {
+        "id": "WIN5",
+        "wall_id": "W10",
+        "type": "window",
+        "offset_from_start": 170,
+        "width": 590,
+        "height": 1500,
+        "sill_height_ld": 900,
+        "swing_dir": null,
+        "source": "extracted",
+        "phase": "installation"
+      },
+      {
+        "id": "WIN7",
+        "wall_id": "W31",
+        "type": "bay_window",
+        "offset_from_start": 0,
+        "width": 2320,
+        "height": 1600,
+        "sill_height_ld": 500,
+        "swing_dir": null,
+        "source": "verified",
+        "phase": "installation"
+      },
+      {
+        "id": "WIN8",
+        "wall_id": "W6",
+        "type": "window",
+        "offset_from_start": 4560,
+        "width": 820,
+        "height": 1500,
+        "sill_height_ld": 900,
+        "swing_dir": null,
+        "source": "extracted",
+        "phase": "installation"
+      },
+      {
+        "id": "WIN9",
+        "wall_id": "W36",
+        "type": "window",
+        "offset_from_start": 150,
+        "width": 1690,
+        "height": 1500,
+        "sill_height_ld": 900,
+        "swing_dir": null,
+        "source": "extracted",
+        "phase": "installation"
+      },
+      {
+        "id": "win_20",
+        "wall_id": "w_45",
+        "type": "bay_window",
+        "offset_from_start": 0,
+        "width": 1400,
+        "height": 1600,
+        "sill_height_ld": 500,
+        "swing_dir": null,
+        "source": "verified",
+        "phase": "installation"
+      }
+    ],
+    "beams": [
+      {
+        "id": "beam_01",
+        "start": [
+          795,
+          4645
+        ],
+        "end": [
+          5260,
+          4645
+        ],
+        "width_lk": 240,
+        "height_lg": 360,
+        "source": "verified",
+        "is_custom": true
+      }
+    ],
+    "mep_nodes": [
+      {
+        "id": "MEP6",
+        "type": "flue",
+        "center": [
+          9425,
+          12700
+        ],
+        "radius": 210,
+        "movable": false,
+        "source": "extracted",
+        "is_suggested_ghost": false,
+        "polygon": [
+          [
+            7365,
+            9455
+          ],
+          [
+            6935,
+            9445
+          ],
+          [
+            6925,
+            9815
+          ],
+          [
+            7365,
+            9820
+          ]
+        ],
+        "room_id": "R9"
+      },
+      {
+        "id": "pipe_02",
+        "type": "floor_drain",
+        "center": [
+          14450,
+          1950
+        ],
+        "radius": 55,
+        "movable": false,
+        "source": "verified"
+      },
+      {
+        "id": "pipe_03",
+        "type": "sewage_stack",
+        "center": [
+          3250,
+          6400
+        ],
+        "radius": 55,
+        "movable": false,
+        "source": "verified"
+      },
+      {
+        "id": "pipe_04",
+        "type": "sewage_stack",
+        "center": [
+          7300,
+          10800
+        ],
+        "radius": 55,
+        "movable": false,
+        "source": "verified"
+      }
+    ],
+    "rooms": [
+      {
+        "id": "R1",
+        "original_label": "阳台",
+        "room_type": "balcony",
+        "polygon": [
+          [
+            10065,
+            195
+          ],
+          [
+            10085,
+            2375
+          ],
+          [
+            11275,
+            2305
+          ],
+          [
+            14630,
+            2305
+          ],
+          [
+            14540,
+            195
+          ]
+        ],
+        "elevation_mm": -20,
+        "elevation_source": "estimated",
+        "adjacent_room_ids": [
+          "R2",
+          "R4"
+        ],
+        "finish_offset": {
+          "wall_mm": 25,
+          "floor_mm": 40,
+          "ceiling_mm": 150,
+          "source": "estimated"
+        }
+      },
+      {
+        "id": "R2",
+        "original_label": "卧室",
+        "room_type": "bedroom",
+        "polygon": [
+          [
+            5420,
+            765
+          ],
+          [
+            5440,
+            4660
+          ],
+          [
+            8380,
+            4660
+          ],
+          [
+            8400,
+            6925
+          ],
+          [
+            8470,
+            6940
+          ],
+          [
+            8485,
+            6820
+          ],
+          [
+            9545,
+            6820
+          ],
+          [
+            9655,
+            6830
+          ],
+          [
+            9670,
+            6925
+          ],
+          [
+            9760,
+            6925
+          ],
+          [
+            9760,
+            4910
+          ],
+          [
+            9680,
+            4885
+          ],
+          [
+            9680,
+            820
+          ],
+          [
+            8925,
+            800
+          ],
+          [
+            8915,
+            765
+          ]
+        ],
+        "elevation_mm": 0,
+        "elevation_source": "estimated",
+        "adjacent_room_ids": [
+          "R3",
+          "R6",
+          "R1",
+          "R4",
+          "R5",
+          "R7"
+        ],
+        "finish_offset": {
+          "wall_mm": 15,
+          "floor_mm": 25,
+          "ceiling_mm": 0,
+          "source": "estimated"
+        }
+      },
+      {
+        "id": "R3",
+        "original_label": "主卧室",
+        "room_type": "bedroom",
+        "polygon": [
+          [
+            1500,
+            780
+          ],
+          [
+            1485,
+            830
+          ],
+          [
+            995,
+            830
+          ],
+          [
+            995,
+            4520
+          ],
+          [
+            3800,
+            4505
+          ],
+          [
+            3820,
+            6925
+          ],
+          [
+            3880,
+            6925
+          ],
+          [
+            3880,
+            6840
+          ],
+          [
+            3965,
+            6820
+          ],
+          [
+            4970,
+            6820
+          ],
+          [
+            5095,
+            6830
+          ],
+          [
+            5105,
+            6925
+          ],
+          [
+            5150,
+            6925
+          ],
+          [
+            5105,
+            830
+          ],
+          [
+            4615,
+            830
+          ],
+          [
+            4600,
+            780
+          ]
+        ],
+        "elevation_mm": 0,
+        "elevation_source": "estimated",
+        "adjacent_room_ids": [
+          "R5",
+          "R2",
+          "R6",
+          "R4",
+          "R7"
+        ],
+        "finish_offset": {
+          "wall_mm": 15,
+          "floor_mm": 25,
+          "ceiling_mm": 0,
+          "source": "estimated"
+        }
+      },
+      {
+        "id": "R4",
+        "original_label": "客餐厅",
+        "room_type": "ldk",
+        "polygon": [
+          [
+            11355,
+            2380
+          ],
+          [
+            11320,
+            2495
+          ],
+          [
+            10065,
+            2505
+          ],
+          [
+            10035,
+            7205
+          ],
+          [
+            3820,
+            7205
+          ],
+          [
+            3820,
+            8495
+          ],
+          [
+            10055,
+            8495
+          ],
+          [
+            10065,
+            11035
+          ],
+          [
+            9925,
+            11045
+          ],
+          [
+            9925,
+            11425
+          ],
+          [
+            10065,
+            11445
+          ],
+          [
+            10065,
+            11815
+          ],
+          [
+            10130,
+            11815
+          ],
+          [
+            10145,
+            11905
+          ],
+          [
+            11330,
+            11905
+          ],
+          [
+            11340,
+            11805
+          ],
+          [
+            14540,
+            11805
+          ],
+          [
+            14540,
+            2480
+          ],
+          [
+            13205,
+            2480
+          ],
+          [
+            13195,
+            2380
+          ]
+        ],
+        "elevation_mm": 0,
+        "elevation_source": "verified",
+        "adjacent_room_ids": [
+          "R2",
+          "R3",
+          "R5",
+          "R6",
+          "R7",
+          "R8",
+          "R9",
+          "R1",
+          "R11",
+          "R10"
+        ],
+        "finish_offset": {
+          "wall_mm": 15,
+          "floor_mm": 45,
+          "ceiling_mm": 0,
+          "source": "estimated"
+        }
+      },
+      {
+        "id": "R5",
+        "original_label": "主卫",
+        "room_type": "bathroom",
+        "polygon": [
+          [
+            3540,
+            4760
+          ],
+          [
+            995,
+            4765
+          ],
+          [
+            995,
+            6880
+          ],
+          [
+            3540,
+            6885
+          ]
+        ],
+        "elevation_mm": -20,
+        "elevation_source": "estimated",
+        "adjacent_room_ids": [
+          "R3",
+          "R2",
+          "R4",
+          "R6",
+          "R7"
+        ],
+        "finish_offset": {
+          "wall_mm": 35,
+          "floor_mm": 45,
+          "ceiling_mm": 260,
+          "source": "estimated"
+        }
+      },
+      {
+        "id": "R6",
+        "original_label": "储物间",
+        "room_type": "storage",
+        "polygon": [
+          [
+            5440,
+            4920
+          ],
+          [
+            5440,
+            6940
+          ],
+          [
+            8140,
+            6925
+          ],
+          [
+            8140,
+            4920
+          ]
+        ],
+        "elevation_mm": 0,
+        "elevation_source": "estimated",
+        "adjacent_room_ids": [
+          "R2",
+          "R3",
+          "R4",
+          "R5",
+          "R7"
+        ],
+        "finish_offset": {
+          "wall_mm": 15,
+          "floor_mm": 25,
+          "ceiling_mm": 0,
+          "source": "estimated"
+        }
+      },
+      {
+        "id": "R7",
+        "original_label": "卧室",
+        "room_type": "bedroom",
+        "polygon": [
+          [
+            1000,
+            7205
+          ],
+          [
+            995,
+            10895
+          ],
+          [
+            5135,
+            10895
+          ],
+          [
+            5135,
+            8775
+          ],
+          [
+            3555,
+            8775
+          ],
+          [
+            3540,
+            7205
+          ]
+        ],
+        "elevation_mm": 0,
+        "elevation_source": "estimated",
+        "adjacent_room_ids": [
+          "R8",
+          "R10",
+          "R2",
+          "R3",
+          "R4",
+          "R5",
+          "R6",
+          "R9"
+        ],
+        "finish_offset": {
+          "wall_mm": 15,
+          "floor_mm": 25,
+          "ceiling_mm": 0,
+          "source": "estimated"
+        }
+      },
+      {
+        "id": "R8",
+        "original_label": "公卫",
+        "room_type": "bathroom",
+        "polygon": [
+          [
+            7510,
+            8765
+          ],
+          [
+            5385,
+            8775
+          ],
+          [
+            5375,
+            8930
+          ],
+          [
+            5385,
+            10895
+          ],
+          [
+            5485,
+            10895
+          ],
+          [
+            5505,
+            10960
+          ],
+          [
+            7510,
+            10960
+          ]
+        ],
+        "elevation_mm": -20,
+        "elevation_source": "estimated",
+        "adjacent_room_ids": [
+          "R7",
+          "R10",
+          "R9",
+          "R4"
+        ],
+        "finish_offset": {
+          "wall_mm": 35,
+          "floor_mm": 45,
+          "ceiling_mm": 260,
+          "source": "estimated"
+        }
+      },
+      {
+        "id": "R9",
+        "original_label": "厨房",
+        "room_type": "kitchen",
+        "polygon": [
+          [
+            9710,
+            8775
+          ],
+          [
+            7755,
+            8775
+          ],
+          [
+            7755,
+            11245
+          ],
+          [
+            7305,
+            11275
+          ],
+          [
+            7305,
+            12925
+          ],
+          [
+            9140,
+            12925
+          ],
+          [
+            9195,
+            12980
+          ],
+          [
+            9710,
+            12945
+          ],
+          [
+            9745,
+            12475
+          ],
+          [
+            9680,
+            12460
+          ]
+        ],
+        "elevation_mm": 0,
+        "elevation_source": "estimated",
+        "adjacent_room_ids": [
+          "R8",
+          "R10",
+          "R4",
+          "R7",
+          "R11"
+        ],
+        "finish_offset": {
+          "wall_mm": 35,
+          "floor_mm": 45,
+          "ceiling_mm": 260,
+          "source": "estimated"
+        }
+      },
+      {
+        "id": "R10",
+        "original_label": "生活阳台",
+        "room_type": "balcony",
+        "polygon": [
+          [
+            6920,
+            11295
+          ],
+          [
+            5185,
+            11290
+          ],
+          [
+            5185,
+            12925
+          ],
+          [
+            5350,
+            12925
+          ],
+          [
+            5360,
+            12980
+          ],
+          [
+            5520,
+            12925
+          ],
+          [
+            6905,
+            12925
+          ]
+        ],
+        "elevation_mm": -20,
+        "elevation_source": "estimated",
+        "adjacent_room_ids": [
+          "R7",
+          "R8",
+          "R9",
+          "R11",
+          "R4"
+        ],
+        "finish_offset": {
+          "wall_mm": 25,
+          "floor_mm": 40,
+          "ceiling_mm": 150,
+          "source": "estimated"
+        }
+      },
+      {
+        "id": "R11",
+        "original_label": "玄关",
+        "room_type": "entry",
+        "polygon": [
+          [
+            10140,
+            12085
+          ],
+          [
+            10140,
+            12185
+          ],
+          [
+            10065,
+            12195
+          ],
+          [
+            10065,
+            14185
+          ],
+          [
+            11690,
+            14185
+          ],
+          [
+            11690,
+            12185
+          ],
+          [
+            11340,
+            12185
+          ],
+          [
+            11330,
+            12085
+          ]
+        ],
+        "elevation_mm": 0,
+        "elevation_source": "estimated",
+        "adjacent_room_ids": [
+          "R9",
+          "R10",
+          "R4"
+        ],
+        "finish_offset": {
+          "wall_mm": 15,
+          "floor_mm": 45,
+          "ceiling_mm": 0,
+          "source": "estimated"
+        }
+      }
+    ]
+  }
+}

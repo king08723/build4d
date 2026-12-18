@@ -119,6 +119,11 @@ export interface ExpandClusterOptions {
   wallHugSide?: 'left' | 'right';
   /** Exclude all optional members (Track D fallback) */
   dropOptionalMembers?: boolean;
+  /**
+   * Member IDs explicitly required by the room semantic IR (must_have) that must
+   * never be dropped by `dropOptionalMembers` or `wallHugSide`.
+   */
+  preserveMemberIds?: readonly string[];
   /** Snap world coordinates to 10mm grid (default true) */
   snap10mm?: boolean;
 }
@@ -256,9 +261,8 @@ export const CLUSTER_TEMPLATES: Record<string, ClusterTemplate> = {
           generous: 'COFFEE_TABLE_1400',
         },
         coupling: 'semi_rigid',
-        offset_mode: 'center_offset',
-        gap_mm: -380,
-        offset_y_mm: 720,
+        offset_mode: 'edge_gap_front',
+        gap_mm: 450,
         relative_rotation_deg: 0,
         clearance_curve_id: 'sofa_to_coffee_table',
       },
@@ -1777,9 +1781,11 @@ export function expandClusterToLocalPlacements(
   const anchorD = anchorDef.defaultDepth;
 
   const placements: ExpandedClusterMemberLocal[] = [];
+  const preservedMemberIds = new Set(options.preserveMemberIds ?? []);
 
   for (const member of template.members) {
-    if (!member.is_anchor && member.requirement_level === 'optional') {
+    const isPreserved = preservedMemberIds.has(member.member_id);
+    if (!member.is_anchor && member.requirement_level === 'optional' && !isPreserved) {
       if (options.dropOptionalMembers) continue;
       if (options.wallHugSide && member.droppable_on_wall_side === options.wallHugSide) {
         continue;
